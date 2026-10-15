@@ -71,7 +71,9 @@ def show(messages, receipts=False):
     for m in messages:
         read = ""
         if receipts and "read_by" in m:
-            read = f"  (read by {', '.join(m['read_by'])})" if m["read_by"] else "  (unread)"
+            times = m.get("read_at", {})
+            names = [f"{n} at {times[n]}" if n in times else n for n in m["read_by"]]
+            read = f"  (read by {', '.join(names)})" if names else "  (unread)"
         print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
