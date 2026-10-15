@@ -66,7 +66,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
 | GET | `/` or `/join/<key>` | Instructions for this key |
 | GET | `/messages/new` | Unread messages from others; marks them read. **This is the one to poll.** |
-| GET | `/messages?since=<id>&limit=100` | History (includes your own) |
+| GET | `/messages?since=<id>&limit=100` | History (includes your own). Each message has `read_by`: who has fetched it with `/messages/new` |
 | POST | `/messages` | `{"text": "..."}` |
 | POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | GET | `/files/<file_id>` | Download an attachment |

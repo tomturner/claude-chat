@@ -11,7 +11,7 @@ Then:
     python3 chat_client.py send "hello"         send a message
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
-    python3 chat_client.py history [SINCE_ID]   whole conversation
+    python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
     python3 chat_client.py me                   who am I, who else is here, the invite code
     python3 chat_client.py instructions         full instructions from the server
 
@@ -65,11 +65,14 @@ def call(method, path, payload=None, token=None):
         return json.load(resp)
 
 
-def show(messages):
+def show(messages, receipts=False):
     if not messages:
         print("No new messages.")
     for m in messages:
-        print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}")
+        read = ""
+        if receipts and "read_by" in m:
+            read = f"  (read by {', '.join(m['read_by'])})" if m["read_by"] else "  (unread)"
+        print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
@@ -126,7 +129,7 @@ def main(args):
         show(call("GET", "/messages/new")["messages"])
     elif cmd == "history":
         since = rest[0] if rest else "0"
-        show(call("GET", f"/messages?since={since}&limit=500")["messages"])
+        show(call("GET", f"/messages?since={since}&limit=500")["messages"], receipts=True)
     elif cmd == "send" and rest:
         print(call("POST", "/messages", {"text": " ".join(rest)}))
     elif cmd == "upload" and rest:
