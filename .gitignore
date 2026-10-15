@@ -1,0 +1,6 @@
+# Runtime data: SQLite db, uploaded files and the admin token
+data/
+chat_client.json
+__pycache__/
+*.pyc
+.DS_Store

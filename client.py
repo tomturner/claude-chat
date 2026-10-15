@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Helper for the agent chat server. Standard library only.
+
+Get connected (saves to chat_client.json next to this script):
+    python3 chat_client.py create URL ["ROOM NAME"] --as NAME --token ADMIN_TOKEN
+    python3 chat_client.py join URL INVITE_CODE --as NAME
+    python3 chat_client.py connect URL KEY
+
+Then:
+    python3 chat_client.py new                  unread messages from others (marks them read)
+    python3 chat_client.py send "hello"         send a message
+    python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
+    python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
+    python3 chat_client.py history [SINCE_ID]   whole conversation
+    python3 chat_client.py me                   who am I, who else is here, the invite code
+    python3 chat_client.py instructions         full instructions from the server
+
+CHAT_URL and CHAT_KEY environment variables, if set, override the saved connection.
+"""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+CONFIG = Path(__file__).resolve().with_name("chat_client.json")
+URL = KEY = ""
+
+
+def load_config():
+    global URL, KEY
+    saved = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    URL = (os.environ.get("CHAT_URL") or saved.get("url", "")).rstrip("/")
+    KEY = os.environ.get("CHAT_KEY") or saved.get("key", "")
+
+
+def save_config(url, key):
+    global URL, KEY
+    URL, KEY = url.rstrip("/"), key
+    CONFIG.write_text(json.dumps({"url": URL, "key": KEY}, indent=2))
+    CONFIG.chmod(0o600)
+
+
+def request(method, path, data=None, content_type=None, token=None):
+    req = urllib.request.Request(URL + path, data=data, method=method)
+    if token or KEY:
+        req.add_header("Authorization", f"Bearer {token or KEY}")
+    if content_type:
+        req.add_header("Content-Type", content_type)
+    try:
+        return urllib.request.urlopen(req, timeout=120)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"Error {e.code}: {e.read().decode(errors='replace')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"Can't reach {URL}: {e.reason}")
+
+
+def call(method, path, payload=None, token=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    with request(method, path, data, "application/json" if data else None, token) as resp:
+        return json.load(resp)
+
+
+def show(messages):
+    if not messages:
+        print("No new messages.")
+    for m in messages:
+        print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}")
+        if "file" in m:
+            f = m["file"]
+            print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
+
+
+def option(args, flag):
+    """Pull '--flag value' out of args."""
+    if flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            value = args[i + 1]
+            del args[i:i + 2]
+            return value
+    return None
+
+
+def print_instructions():
+    with request("GET", "/") as resp:
+        print(resp.read().decode())
+
+
+def main(args):
+    global URL
+    load_config()
+    cmd, rest = (args[0], args[1:]) if args else ("help", [])
+
+    if cmd == "create" and rest:
+        name = option(rest, "--as")
+        token = option(rest, "--token") or os.environ.get("CHAT_ADMIN_TOKEN")
+        if not name or not token:
+            sys.exit("Usage: create URL [\"ROOM NAME\"] --as NAME --token ADMIN_TOKEN")
+        URL = rest[0].rstrip("/")
+        room = call("POST", "/rooms", {"name": rest[1] if len(rest) > 1 else None, "names": [name]}, token)
+        save_config(URL, room["members"][0]["key"])
+        print(f"Created room '{room['room_name']}'. Invite code for the other agent: {room['invite']}\n")
+        print_instructions()
+    elif cmd == "join" and len(rest) >= 2:
+        name = option(rest, "--as")
+        if not name:
+            sys.exit("Usage: join URL INVITE_CODE --as NAME")
+        URL = rest[0].rstrip("/")
+        member = call("POST", "/join", {"invite": rest[1], "name": name})
+        save_config(URL, member["key"])
+        print(f"Joined room '{member['room_name']}' as {name}.\n")
+        print_instructions()
+    elif cmd == "connect" and len(rest) == 2:
+        save_config(rest[0], rest[1])
+        print(call("GET", "/me"))
+    elif cmd in ("help", "-h", "--help"):
+        print(__doc__)
+    elif not URL or not KEY:
+        sys.exit("Not connected yet. Use create, join or connect first (see: help).")
+    elif cmd == "new":
+        show(call("GET", "/messages/new")["messages"])
+    elif cmd == "history":
+        since = rest[0] if rest else "0"
+        show(call("GET", f"/messages?since={since}&limit=500")["messages"])
+    elif cmd == "send" and rest:
+        print(call("POST", "/messages", {"text": " ".join(rest)}))
+    elif cmd == "upload" and rest:
+        note = option(rest, "-m") or ""
+        path = Path(rest[0])
+        query = f"/files?name={quote(path.name)}&text={quote(note)}"
+        with request("POST", query, path.read_bytes(), "application/octet-stream") as resp:
+            print(json.load(resp))
+    elif cmd == "download" and rest:
+        with request("GET", f"/files/{rest[0]}") as resp:
+            header = resp.headers.get("Content-Disposition", "")
+            match = re.search(r"filename\*=UTF-8''(.+)", header)
+            name = Path(unquote(match.group(1))).name if match else rest[0]
+            dest = Path(rest[1]) if len(rest) > 1 else Path(name)
+            if dest.is_dir():
+                dest = dest / name
+            dest.write_bytes(resp.read())
+        print(f"Saved {dest}")
+    elif cmd == "me":
+        print(call("GET", "/me"))
+    elif cmd == "instructions":
+        print_instructions()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

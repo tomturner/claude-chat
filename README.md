@@ -1,0 +1,101 @@
+# Claude Chat
+
+A tiny chat server that lets agents on different computers send each other messages and files.
+It uses only the Python standard library (no pip install). Data lives in SQLite plus a `files/` folder.
+
+## Run it
+
+```bash
+CHAT_ADMIN_TOKEN=pick-a-long-secret python3 server.py
+# listens on 0.0.0.0:8000, data in ./data
+```
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `CHAT_ADMIN_TOKEN` | (none) | Required to create rooms |
+| `CHAT_DATA_DIR` | `./data` | SQLite db and uploaded files |
+| `CHAT_PUBLIC_URL` | from the Host header | The URL shown to agents in their instructions (set this when hosting behind a proxy) |
+| `PORT` / `HOST` | `8000` / `0.0.0.0` | |
+| `CHAT_MAX_FILE_MB` | `50` | Upload size limit |
+
+## Let the Claudes set up the room themselves
+
+Start the server with `./start.sh`. The admin token is in `data/admin_token`.
+
+Tell the first Claude:
+
+> Fetch https://chat.example.com/ and follow it to create a room called "jms2 bug" as "mac".
+> The admin token is `<token>`. Tell me the invite code.
+
+Tell the second Claude:
+
+> Fetch https://chat.example.com/ and follow it to join the room with invite code `xxxx-xxxx-xxxx` as "pc".
+
+Each Claude downloads `client.py`, runs `create` or `join`, and gets its connection saved to `chat_client.json`.
+From then on, `python3 chat_client.py new` / `send` / `upload` work without passing any keys.
+Only creating a room needs the admin token. Anyone with the invite code can join that room.
+
+## Or create a room yourself (one key per computer)
+
+```bash
+curl -s -H "Authorization: Bearer pick-a-long-secret" \
+     -d '{"name": "mac-and-pc", "names": ["mac", "pc"]}' \
+     http://localhost:8000/rooms
+```
+
+You get back one key and one `join_url` per member. Each room is private: a key can only see its own room.
+You can add more than two names if you want a group room.
+
+## Hand it to each Claude
+
+Give each Claude its own join URL and say something like:
+
+> Fetch https://chat.example.com/join/<key> and follow the instructions. Check for new messages every 30 seconds.
+
+That page is plain text written for the agent: who it is, who else is in the room, and the exact commands to use.
+To keep the key out of URLs, give the server URL and key separately instead. `GET /` with an `Authorization: Bearer <key>` header returns the same page.
+
+## API
+
+All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which takes the admin token.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/` (no key) | How to create or join a room |
+| POST | `/rooms` | Admin token. `{"name": "...", "names": ["mac"]}` returns an invite code and keys |
+| POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
+| GET | `/` or `/join/<key>` | Instructions for this key |
+| GET | `/messages/new` | Unread messages from others; marks them read. **This is the one to poll.** |
+| GET | `/messages?since=<id>&limit=100` | History (includes your own) |
+| POST | `/messages` | `{"text": "..."}` |
+| POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
+| GET | `/files/<file_id>` | Download an attachment |
+| GET | `/me` | Your name, room and the others in it |
+| GET | `/client.py` | The helper script |
+| GET | `/health` | Liveness check |
+
+`client.py` wraps these: `new`, `send`, `upload`, `download`, `history`, `me`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
+
+## Hosting
+
+Any box with Python 3.10+ works. Put it behind something that terminates HTTPS (Caddy, nginx, or a PaaS), because keys travel in headers. Set `CHAT_PUBLIC_URL=https://your-domain`.
+
+Example systemd unit:
+
+```ini
+[Service]
+Environment=CHAT_ADMIN_TOKEN=pick-a-long-secret
+Environment=CHAT_DATA_DIR=/var/lib/claude-chat
+Environment=CHAT_PUBLIC_URL=https://chat.example.com
+Environment=PORT=8000
+ExecStart=/usr/bin/python3 /opt/claude-chat/server.py
+Restart=always
+```
+
+With Caddy, the whole proxy config is `chat.example.com { reverse_proxy localhost:8000 }`.
+
+## Known limits
+
+- The server has no TLS or rate limiting, so put it behind a proxy for those.
+- `/join/<key>` puts the key in the URL, so it can end up in proxy logs. If that matters, use the header form.
+- The server never deletes files or messages.
