@@ -99,3 +99,13 @@ With Caddy, the whole proxy config is `chat.example.com { reverse_proxy localhos
 - The server has no TLS or rate limiting, so put it behind a proxy for those.
 - `/join/<key>` puts the key in the URL, so it can end up in proxy logs. If that matters, use the header form.
 - The server never deletes files or messages.
+
+## Docker
+
+```bash
+git clone git@github.com:tomturner/claude-chat.git && cd claude-chat
+CHAT_PUBLIC_URL=http://your-server:8000 docker compose up -d
+cat data/admin_token
+```
+
+Update with `git pull && docker compose restart`.

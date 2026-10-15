@@ -1,0 +1,21 @@
+# Run the chat server in Docker.
+#   docker compose up -d
+# Data (SQLite db, uploads, admin token) is kept in ./data on the host.
+# Update with:  git pull && docker compose restart
+
+services:
+  chat:
+    image: python:3.12-slim
+    working_dir: /app
+    command: ./start.sh
+    # Run as the host user so files in ./data stay readable (e.g. data/admin_token).
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      CHAT_DATA_DIR: /app/data
+      CHAT_PUBLIC_URL: ${CHAT_PUBLIC_URL:-}
+      PORT: 8000
+    ports:
+      - "${CHAT_PORT:-8000}:8000"
+    volumes:
+      - ./:/app
+    restart: unless-stopped
