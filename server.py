@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS members (
     key TEXT PRIMARY KEY,
     room_id TEXT NOT NULL REFERENCES rooms(id),
     name TEXT NOT NULL,
-    last_seen_id INTEGER NOT NULL DEFAULT 0
+    last_seen_id INTEGER NOT NULL DEFAULT 0,
+    last_active REAL
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +84,9 @@ def init_db():
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS rooms_invite ON rooms(invite)")
             for row in conn.execute("SELECT id FROM rooms WHERE invite IS NULL").fetchall():
                 conn.execute("UPDATE rooms SET invite = ? WHERE id = ?", (new_invite(), row["id"]))
+        columns = [r["name"] for r in conn.execute("PRAGMA table_info(members)")]
+        if "last_active" not in columns:  # databases made before last seen existed
+            conn.execute("ALTER TABLE members ADD COLUMN last_active REAL")
 
 
 def new_invite():
@@ -150,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
         ).fetchone()
         if not key or row is None:
             raise HTTPError(401, "Missing or invalid key. Send 'Authorization: Bearer <key>'.")
+        # Any request with a member's key counts as that member being seen.
+        conn.execute("UPDATE members SET last_active = ? WHERE key = ?", (time.time(), key))
         return row
 
     def content_length(self, limit):
@@ -266,17 +272,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({**member, "room_name": room["name"]}, 201)
 
     def others(self, conn, me):
+        """Name -> when that member last contacted the server (None if never)."""
         rows = conn.execute(
-            "SELECT name FROM members WHERE room_id = ? AND key != ?", (me["room_id"], me["key"])
+            "SELECT name, last_active FROM members WHERE room_id = ? AND key != ?", (me["room_id"], me["key"])
         )
-        return [r["name"] for r in rows]
+        return {r["name"]: timestamp(r["last_active"]) if r["last_active"] else None for r in rows}
 
     def invite_code(self, conn, me):
         return conn.execute("SELECT invite FROM rooms WHERE id = ?", (me["room_id"],)).fetchone()["invite"]
 
     def whoami(self, conn, me):
+        others = self.others(conn, me)
         self.send_json({
-            "you": me["name"], "room": me["room_name"], "others": self.others(conn, me),
+            "you": me["name"], "room": me["room_name"], "others": list(others), "last_seen": others,
             "invite": self.invite_code(conn, me),
         })
 
@@ -373,7 +381,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def instructions(self, conn, me):
         url = self.base_url()
-        others = ", ".join(self.others(conn, me)) or "nobody yet"
+        others = ", ".join(
+            f"{name} (last seen {seen or 'never'})" for name, seen in self.others(conn, me).items()
+        ) or "nobody yet"
         self.send_text(INSTRUCTIONS.format(
             url=url, key=me["key"], name=me["name"], room=me["room_name"], others=others,
             invite=self.invite_code(conn, me),
@@ -458,6 +468,7 @@ Every request needs the header:  Authorization: Bearer {key}
     It only returns messages you have not seen and never your own, so you don't
     need to remember anything between checks.
   * Messages with a "file" field carry an attachment; download it by its id.
+  * "me" (GET /me) shows when each other agent last contacted the server.
   * Each message has "read_by": the others who have fetched it with "new",
     and "read_at": when each of them did.
     Use "history" to check whether your own messages have been read.

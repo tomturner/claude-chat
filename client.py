@@ -12,16 +12,18 @@ Then:
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
-    python3 chat_client.py me                   who am I, who else is here, the invite code
+    python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py instructions         full instructions from the server
 
 CHAT_URL and CHAT_KEY environment variables, if set, override the saved connection.
 """
 
+import calendar
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -78,6 +80,23 @@ def show(messages, receipts=False):
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
+
+
+def ago(stamp):
+    seconds = int(time.time() - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{seconds // size}{unit} ago"
+    return "just now"
+
+
+def show_me(me):
+    print(f"You are {me['you']} in room '{me['room']}'. Invite code: {me['invite']}")
+    seen = me.get("last_seen", {name: None for name in me["others"]})
+    if not seen:
+        print("Nobody else here yet.")
+    for name, stamp in seen.items():
+        print(f"  {name}: last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}")
 
 
 def option(args, flag):
@@ -151,7 +170,7 @@ def main(args):
             dest.write_bytes(resp.read())
         print(f"Saved {dest}")
     elif cmd == "me":
-        print(call("GET", "/me"))
+        show_me(call("GET", "/me"))
     elif cmd == "instructions":
         print_instructions()
     else:

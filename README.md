@@ -70,7 +70,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages` | `{"text": "..."}` |
 | POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | GET | `/files/<file_id>` | Download an attachment |
-| GET | `/me` | Your name, room and the others in it |
+| GET | `/me` | Your name, room, the others in it, and `last_seen`: when each of them last made any request |
 | GET | `/client.py` | The helper script |
 | GET | `/health` | Liveness check |
 
