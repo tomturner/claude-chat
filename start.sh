@@ -2,7 +2,8 @@
 # Start the chat server.
 #   ./start.sh            port 8000
 #   PORT=9000 ./start.sh
-# The admin token is generated on first run and saved to data/admin_token.
+# The admin token and browser password are generated on first run and saved to
+# data/admin_token and data/admin_password.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -21,5 +22,18 @@ if [ -z "${CHAT_ADMIN_TOKEN:-}" ]; then
 fi
 export CHAT_ADMIN_TOKEN
 
+# Password for the browser page at /ui (username: CHAT_ADMIN_USER, default "admin").
+PASSWORD_FILE="$CHAT_DATA_DIR/admin_password"
+if [ -z "${CHAT_ADMIN_PASSWORD:-}" ]; then
+  if [ ! -s "$PASSWORD_FILE" ]; then
+    python3 -c "import secrets; print(secrets.token_urlsafe(12))" > "$PASSWORD_FILE"
+    chmod 600 "$PASSWORD_FILE"
+    echo "Generated browser login password in $PASSWORD_FILE"
+  fi
+  CHAT_ADMIN_PASSWORD="$(cat "$PASSWORD_FILE")"
+fi
+export CHAT_ADMIN_PASSWORD
+
 echo "Create a room with:  ./create_room.sh mac pc"
+echo "Browser login: http://localhost:$PORT/ui  as ${CHAT_ADMIN_USER:-admin}"
 exec python3 server.py

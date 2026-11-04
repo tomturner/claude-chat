@@ -13,6 +13,9 @@ services:
     environment:
       CHAT_DATA_DIR: /app/data
       CHAT_PUBLIC_URL: ${CHAT_PUBLIC_URL:-}
+      # Browser login at /ui. The password is generated into data/admin_password if not set.
+      CHAT_ADMIN_USER: ${CHAT_ADMIN_USER:-admin}
+      CHAT_ADMIN_PASSWORD: ${CHAT_ADMIN_PASSWORD:-}
       PORT: 8000
     ports:
       - "${CHAT_PORT:-8000}:8000"

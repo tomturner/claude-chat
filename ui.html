@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Chat</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --text:#1f1f1d; --muted:#6b6b66; --line:#e3e2dd; --accent:#c96442; --mine:#fbeee8; --theirs:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1d1d1b; --panel:#262624; --text:#ecebe6; --muted:#9c9b95; --line:#3a3a37; --accent:#d97757; --mine:#3a2c26; --theirs:#2e2e2b; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 6px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input, textarea { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%; }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); font-size: 13px; }
+  #login { max-width: 340px; margin: 12vh auto; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: grid; gap: 12px; }
+  #login h1 { margin: 0; font-size: 20px; }
+  #error { color: #c0392b; min-height: 1em; font-size: 13px; }
+  #app { display: grid; grid-template-columns: 260px 1fr; height: 100%; }
+  #side { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  #side header { padding: 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
+  #rooms { overflow-y: auto; flex: 1; }
+  .room { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .room.active { background: var(--mine); }
+  .room .name { font-weight: 600; }
+  .room.unread .name::after { content: " ●"; color: var(--accent); }
+  #main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  #roomhead { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; gap: 12px; align-items: center; }
+  #roomhead .back { display: none; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: min(720px, 85%); background: var(--theirs); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; align-self: flex-start; }
+  .msg.mine { background: var(--mine); align-self: flex-end; }
+  .msg .meta { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .msg .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg img { max-width: 100%; max-height: 420px; border-radius: 8px; display: block; margin-top: 6px; cursor: zoom-in; }
+  .msg a { color: var(--accent); }
+  #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
+  #pending { display: flex; gap: 8px; flex-wrap: wrap; }
+  #pending .chip { position: relative; }
+  #pending img { height: 72px; border-radius: 6px; border: 1px solid var(--line); }
+  #pending .chip span { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  #pending .chip button { position: absolute; top: -8px; right: -8px; padding: 0 6px; border-radius: 50%; }
+  #composer .row { display: flex; gap: 8px; align-items: flex-end; }
+  #text { resize: none; min-height: 42px; max-height: 200px; }
+  #empty { margin: auto; color: var(--muted); text-align: center; padding: 16px; }
+  #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+  #zoom img { max-width: 96vw; max-height: 96vh; }
+  #main.drag { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  @media (max-width: 700px) {
+    #app { grid-template-columns: 1fr; }
+    #app.in-room #side { display: none; }
+    #app:not(.in-room) #main { display: none; }
+    #roomhead .back { display: inline-block; }
+    #composer, #messages { padding-left: 16px; padding-right: 16px; }
+  }
+</style>
+</head>
+<body>
+
+<form id="login" class="hidden">
+  <h1>Claude Chat</h1>
+  <input id="user" placeholder="Username" autocomplete="username" required>
+  <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button class="primary" type="submit">Log in</button>
+  <div id="error"></div>
+</form>
+
+<div id="app" class="hidden">
+  <aside id="side">
+    <header>
+      <strong id="whoami"></strong>
+      <span><button id="newroom" title="New room">+ Room</button> <button id="logout">Log out</button></span>
+    </header>
+    <div id="rooms"></div>
+  </aside>
+  <section id="main">
+    <div id="roomhead">
+      <button class="back" id="back">←</button>
+      <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
+    </div>
+    <div id="messages"><div id="empty">Pick a room on the left.</div></div>
+    <form id="composer" class="hidden">
+      <div id="pending"></div>
+      <div class="row">
+        <textarea id="text" rows="1" placeholder="Message… (paste a screenshot with Ctrl/Cmd+V)"></textarea>
+        <input id="filepick" type="file" multiple class="hidden">
+        <button type="button" id="attach" title="Attach a file">📎</button>
+        <button class="primary" type="submit" id="send">Send</button>
+      </div>
+      <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them.</div>
+    </form>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map() };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { credentials: 'same-origin', ...opts });
+  if (res.status === 401 && path.startsWith('/ui/')) { showLogin(); throw new Error('Not logged in'); }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+const keyed = (path, opts = {}) => api(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + state.key } });
+
+function showLogin() {
+  clearInterval(state.poll);
+  $('app').classList.add('hidden');
+  $('login').classList.remove('hidden');
+  $('user').focus();
+}
+
+$('login').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('error').textContent = '';
+  try {
+    await api('/ui/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: $('user').value, password: $('password').value }) });
+    $('password').value = '';
+    start();
+  } catch (err) { $('error').textContent = err.message; }
+});
+
+$('logout').addEventListener('click', async () => {
+  await api('/ui/logout', { method: 'POST' }).catch(() => {});
+  location.hash = '';
+  showLogin();
+});
+
+$('newroom').addEventListener('click', async () => {
+  const name = window.prompt('Room name');
+  if (!name || !name.trim()) return;
+  const room = await api('/ui/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+  await loadRooms();
+  openRoom(room.id);
+});
+
+$('back').addEventListener('click', () => { location.hash = ''; closeRoom(); });
+
+async function start() {
+  try { await loadRooms(); } catch (e) { return; }
+  $('login').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  $('whoami').textContent = state.user;
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (id && state.rooms.some(r => r.id === id)) openRoom(id);
+  clearInterval(state.poll);
+  state.poll = setInterval(tick, 3000);
+}
+
+async function loadRooms() {
+  const data = await api('/ui/rooms');
+  state.user = data.user;
+  state.rooms = data.rooms;
+  renderRooms();
+}
+
+function renderRooms() {
+  const box = $('rooms');
+  box.innerHTML = '';
+  if (!state.rooms.length) box.innerHTML = '<div class="room muted">No rooms yet. Press + Room.</div>';
+  for (const r of state.rooms) {
+    const el = document.createElement('div');
+    el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '');
+    el.innerHTML = '<div class="name"></div><div class="muted"></div>';
+    el.querySelector('.name').textContent = r.name;
+    el.querySelector('.muted').textContent = (r.members.join(', ') || 'no agents yet') + (r.last_message ? ' · ' + ago(r.last_message) : '');
+    el.addEventListener('click', () => openRoom(r.id));
+    box.appendChild(el);
+  }
+}
+
+function closeRoom() {
+  state.room = null; state.key = null;
+  $('app').classList.remove('in-room');
+  $('composer').classList.add('hidden');
+  $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
+  $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
+  renderRooms();
+}
+
+async function openRoom(id) {
+  const room = state.rooms.find(r => r.id === id);
+  if (!room) return;
+  const { key } = await api('/ui/rooms/' + encodeURIComponent(id) + '/key', { method: 'POST' }).catch(err => { alertBar(err.message); return {}; });
+  if (!key) return;
+  state.room = room; state.key = key; state.lastId = 0; state.pending = [];
+  history.replaceState(null, '', '#' + encodeURIComponent(id));
+  $('app').classList.add('in-room');
+  $('roomname').textContent = room.name;
+  $('messages').innerHTML = '';
+  $('composer').classList.remove('hidden');
+  renderPending();
+  renderRooms();
+  await refreshInfo();
+  await fetchMessages();
+  $('text').focus();
+}
+
+function alertBar(text) {
+  $('messages').innerHTML = '';
+  const div = document.createElement('div'); div.id = 'empty'; div.textContent = text;
+  $('messages').appendChild(div);
+}
+
+async function refreshInfo() {
+  if (!state.key) return;
+  const me = await keyed('/me');
+  const seen = Object.entries(me.last_seen).filter(([n]) => !me.humans.includes(n))
+    .map(([n, t]) => `${n} (${t ? 'seen ' + ago(t) : 'never seen'})`);
+  $('roominfo').textContent = (seen.join(', ') || 'no agents yet') + ' · invite ' + me.invite;
+}
+
+async function fetchMessages() {
+  const room = state.room;
+  for (;;) {
+    const data = await keyed(`/messages?since=${state.lastId}&limit=500`);
+    if (room !== state.room) return;  // switched rooms meanwhile
+    const box = $('messages');
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    for (const m of data.messages) { addMessage(m); state.lastId = m.id; }
+    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user))) box.scrollTop = box.scrollHeight;
+    if (data.messages.length < 500) break;
+  }
+  keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
+}
+
+async function refreshReceipts() {
+  // Re-read the last few messages so "read by" stays current.
+  const box = $('messages');
+  const mine = [...box.querySelectorAll('.msg.mine')].slice(-5);
+  if (!mine.length) return;
+  const first = Number(mine[0].dataset.id) - 1;
+  const data = await keyed(`/messages?since=${first}&limit=500`);
+  for (const m of data.messages) {
+    const el = box.querySelector(`.msg[data-id="${m.id}"] .receipt`);
+    if (el) el.textContent = receipt(m);
+  }
+}
+
+function receipt(m) {
+  return m.from === state.user ? (m.read_by.length ? ' · read by ' + m.read_by.join(', ') : ' · unread') : '';
+}
+
+function addMessage(m) {
+  const box = $('messages');
+  if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
+  const el = document.createElement('div');
+  el.className = 'msg' + (m.from === state.user ? ' mine' : '');
+  el.dataset.id = m.id;
+  const meta = document.createElement('div'); meta.className = 'meta';
+  meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
+  const rc = document.createElement('span'); rc.className = 'receipt'; rc.textContent = receipt(m);
+  meta.appendChild(rc);
+  el.appendChild(meta);
+  if (m.text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = m.text; el.appendChild(t); }
+  if (m.file) {
+    if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
+      const img = document.createElement('img'); img.alt = m.file.name;
+      el.appendChild(img);
+      fileUrl(m.file.id).then(u => { img.src = u; img.onload = () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 500) box.scrollTop = box.scrollHeight; }; });
+      img.addEventListener('click', () => zoom(img.src));
+    }
+    const a = document.createElement('a'); a.href = '#'; a.textContent = `⬇ ${m.file.name} (${size(m.file.size)})`;
+    a.addEventListener('click', async e => {
+      e.preventDefault();
+      const link = document.createElement('a'); link.href = await fileUrl(m.file.id); link.download = m.file.name; link.click();
+    });
+    const d = document.createElement('div'); d.appendChild(a); el.appendChild(d);
+  }
+  box.appendChild(el);
+}
+
+async function fileUrl(id) {
+  if (!state.imgCache.has(id)) {
+    state.imgCache.set(id, fetch('/files/' + id, { headers: { Authorization: 'Bearer ' + state.key } })
+      .then(r => { if (!r.ok) throw new Error('download failed'); return r.blob(); })
+      .then(b => URL.createObjectURL(b)));
+  }
+  return state.imgCache.get(id);
+}
+
+function zoom(src) {
+  const z = document.createElement('div'); z.id = 'zoom';
+  const i = document.createElement('img'); i.src = src; z.appendChild(i);
+  z.addEventListener('click', () => z.remove());
+  document.body.appendChild(z);
+}
+
+async function tick() {
+  try {
+    await loadRooms();
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshInfo(); }
+  } catch (e) { console.warn(e); }
+}
+
+// ---- composing ----
+
+function addPending(file) {
+  let f = file;
+  if (!f.name || f.name === 'image.png') {
+    const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    f = new File([f], `screenshot-${stamp}-${state.pending.length + 1}.${ext}`, { type: f.type });
+  }
+  state.pending.push(f);
+  renderPending();
+}
+
+function renderPending() {
+  const box = $('pending');
+  box.innerHTML = '';
+  state.pending.forEach((f, i) => {
+    const chip = document.createElement('div'); chip.className = 'chip';
+    if (f.type.startsWith('image/')) { const img = document.createElement('img'); img.src = URL.createObjectURL(f); chip.appendChild(img); }
+    else { const s = document.createElement('span'); s.textContent = f.name; chip.appendChild(s); }
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = '×';
+    x.addEventListener('click', () => { state.pending.splice(i, 1); renderPending(); });
+    chip.appendChild(x);
+    box.appendChild(chip);
+  });
+}
+
+document.addEventListener('paste', e => {
+  if (!state.room) return;
+  const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  if (files.length) { e.preventDefault(); files.forEach(addPending); $('text').focus(); }
+});
+
+$('main').addEventListener('dragover', e => { if (state.room) { e.preventDefault(); $('main').classList.add('drag'); } });
+$('main').addEventListener('dragleave', () => $('main').classList.remove('drag'));
+$('main').addEventListener('drop', e => {
+  $('main').classList.remove('drag');
+  if (!state.room) return;
+  e.preventDefault();
+  [...e.dataTransfer.files].forEach(addPending);
+});
+
+$('attach').addEventListener('click', () => $('filepick').click());
+$('filepick').addEventListener('change', e => { [...e.target.files].forEach(addPending); e.target.value = ''; });
+
+$('text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); }
+});
+$('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; });
+
+$('composer').addEventListener('submit', async e => {
+  e.preventDefault();
+  const text = $('text').value.trim();
+  const files = state.pending.slice();
+  if (!text && !files.length) return;
+  $('send').disabled = true;
+  try {
+    if (files.length) {
+      // The note goes on the first attachment, so the agent gets the text and the picture together.
+      for (const [i, f] of files.entries()) {
+        const note = i === 0 ? text : '';
+        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}`, { method: 'POST', body: f });
+      }
+    } else {
+      await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    }
+    $('text').value = ''; $('text').style.height = 'auto';
+    state.pending = []; renderPending();
+    await fetchMessages();
+  } catch (err) { window.alert('Could not send: ' + err.message); }
+  finally { $('send').disabled = false; $('text').focus(); }
+});
+
+// ---- helpers ----
+
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+}
+function size(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+
+start();
+</script>
+</body>
+</html>
