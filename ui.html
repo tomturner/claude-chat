@@ -36,6 +36,8 @@
   .msg .text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg img { max-width: 100%; max-height: 420px; border-radius: 8px; display: block; margin-top: 6px; cursor: zoom-in; }
   .msg a { color: var(--accent); }
+  .msg .receipt { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .msg .receipt:empty { display: none; }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
   #pending { display: flex; gap: 8px; flex-wrap: wrap; }
   #pending .chip { position: relative; }
@@ -233,20 +235,34 @@ async function fetchMessages() {
 }
 
 async function refreshReceipts() {
-  // Re-read the last few messages so "read by" stays current.
+  // Re-read the last 50 messages so "Seen by" stays current.
   const box = $('messages');
-  const mine = [...box.querySelectorAll('.msg.mine')].slice(-5);
-  if (!mine.length) return;
-  const first = Number(mine[0].dataset.id) - 1;
+  const recent = [...box.querySelectorAll('.msg')].slice(-50);
+  if (!recent.length) return;
+  const first = Number(recent[0].dataset.id) - 1;
   const data = await keyed(`/messages?since=${first}&limit=500`);
   for (const m of data.messages) {
     const el = box.querySelector(`.msg[data-id="${m.id}"] .receipt`);
-    if (el) el.textContent = receipt(m);
+    if (el) setReceipt(el, m);
   }
 }
 
-function receipt(m) {
-  return m.from === state.user ? (m.read_by.length ? ' · read by ' + m.read_by.join(', ') : ' · unread') : '';
+// Who has seen a message, other than you and whoever sent it, with when they first fetched it.
+function setReceipt(el, m) {
+  const readers = m.read_by.filter(n => n !== state.user);
+  if (!readers.length) {
+    el.textContent = m.from === state.user ? 'Not seen yet' : '';
+    el.title = '';
+    return;
+  }
+  el.textContent = 'Seen by ' + readers.map(n => m.read_at[n] ? `${n} ${shortTime(m.read_at[n])}` : n).join(', ');
+  el.title = readers.map(n => `${n}: ${m.read_at[n] ? new Date(m.read_at[n]).toLocaleString() : 'time not recorded'}`).join('\n');
+}
+
+function shortTime(iso) {
+  const d = new Date(iso), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
 }
 
 function addMessage(m) {
@@ -257,8 +273,6 @@ function addMessage(m) {
   el.dataset.id = m.id;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
-  const rc = document.createElement('span'); rc.className = 'receipt'; rc.textContent = receipt(m);
-  meta.appendChild(rc);
   el.appendChild(meta);
   if (m.text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = m.text; el.appendChild(t); }
   if (m.file) {
@@ -275,6 +289,8 @@ function addMessage(m) {
     });
     const d = document.createElement('div'); d.appendChild(a); el.appendChild(d);
   }
+  const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
+  el.appendChild(rc);
   box.appendChild(el);
 }
 
