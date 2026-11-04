@@ -38,6 +38,11 @@
   .msg a { color: var(--accent); }
   .msg .receipt { font-size: 12px; color: var(--muted); margin-top: 4px; }
   .msg .receipt:empty { display: none; }
+  .msg .del { float: right; margin-left: 12px; font-size: 12px; color: var(--muted); background: none; border: none; padding: 0; visibility: hidden; }
+  .msg:hover .del, .msg .del:focus { visibility: visible; }
+  .msg .del:hover { color: #c0392b; }
+  .msg.deleted .text { font-style: italic; color: var(--muted); }
+  @media (hover: none) { .msg .del { visibility: visible; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
   #pending { display: flex; gap: 8px; flex-wrap: wrap; }
   #pending .chip { position: relative; }
@@ -242,8 +247,10 @@ async function refreshReceipts() {
   const first = Number(recent[0].dataset.id) - 1;
   const data = await keyed(`/messages?since=${first}&limit=500`);
   for (const m of data.messages) {
-    const el = box.querySelector(`.msg[data-id="${m.id}"] .receipt`);
-    if (el) setReceipt(el, m);
+    const el = box.querySelector(`.msg[data-id="${m.id}"]`);
+    if (!el) continue;
+    if (m.deleted && !el.classList.contains('deleted')) { el.replaceWith(buildMessage(m)); continue; }
+    setReceipt(el.querySelector('.receipt'), m);
   }
 }
 
@@ -268,13 +275,27 @@ function shortTime(iso) {
 function addMessage(m) {
   const box = $('messages');
   if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
+  box.appendChild(buildMessage(m));
+}
+
+function buildMessage(m) {
+  const box = $('messages');
   const el = document.createElement('div');
-  el.className = 'msg' + (m.from === state.user ? ' mine' : '');
+  el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '');
   el.dataset.id = m.id;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
+  if (m.from === state.user && !m.deleted) {
+    const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete';
+    del.title = 'Delete this message for everyone';
+    del.addEventListener('click', () => deleteMessage(m, el));
+    meta.prepend(del);
+  }
   el.appendChild(meta);
-  if (m.text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = m.text; el.appendChild(t); }
+  if (m.deleted) {
+    const t = document.createElement('div'); t.className = 'text'; t.textContent = 'Message deleted';
+    el.appendChild(t);
+  } else if (m.text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = m.text; el.appendChild(t); }
   if (m.file) {
     if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
       const img = document.createElement('img'); img.alt = m.file.name;
@@ -291,7 +312,17 @@ function addMessage(m) {
   }
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
-  box.appendChild(el);
+  return el;
+}
+
+async function deleteMessage(m, el) {
+  const seen = m.read_by.filter(n => n !== state.user);
+  const warn = seen.length ? `\n\n${seen.join(', ')} already saw it, so they may still have a copy.` : '';
+  if (!window.confirm('Delete this message for everyone?' + warn)) return;
+  try {
+    await keyed('/messages/' + m.id, { method: 'DELETE' });
+    el.replaceWith(buildMessage({ ...m, deleted: new Date().toISOString(), text: '', file: undefined }));
+  } catch (err) { window.alert('Could not delete: ' + err.message); }
 }
 
 async function fileUrl(id) {

@@ -12,6 +12,7 @@ Then:
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
+    python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py instructions         full instructions from the server
 
@@ -76,6 +77,9 @@ def show(messages, receipts=False):
             times = m.get("read_at", {})
             names = [f"{n} at {times[n]}" if n in times else n for n in m["read_by"]]
             read = f"  (read by {', '.join(names)})" if names else "  (unread)"
+        if m.get("deleted"):
+            print(f"[{m['id']}] {m['time']} {m['from']}: (deleted){read}")
+            continue
         print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
@@ -169,6 +173,8 @@ def main(args):
                 dest = dest / name
             dest.write_bytes(resp.read())
         print(f"Saved {dest}")
+    elif cmd == "delete" and rest:
+        print(call("DELETE", f"/messages/{rest[0]}"))
     elif cmd == "me":
         show_me(call("GET", "/me"))
     elif cmd == "instructions":
