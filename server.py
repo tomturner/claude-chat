@@ -126,10 +126,14 @@ def message_dict(row, readers=(), read_times=None):
         msg["deleted"] = timestamp(row["deleted"])  # the sender took it back; text and file are gone
     elif row["file_id"]:
         msg["file"] = {"id": row["file_id"], "name": row["filename"], "size": row["size"]}
-    # A member has read a message once "new" has returned it, i.e. their last_seen_id has reached it.
-    msg["read_by"] = [r["name"] for r in readers if r["name"] != row["sender"] and r["last_seen_id"] >= row["id"]]
-    # When each reader first fetched it. Missing for reads made before read times were recorded.
+    # When each reader first fetched it (with "new" or "history"). Missing for reads made before read times were recorded.
     msg["read_at"] = (read_times or {}).get(row["id"], {})
+    # A member has read a message once "new" has returned it (their last_seen_id has reached it)
+    # or they fetched it some other way, e.g. by reading history.
+    msg["read_by"] = [
+        r["name"] for r in readers
+        if r["name"] != row["sender"] and (r["last_seen_id"] >= row["id"] or r["name"] in msg["read_at"])
+    ]
     return msg
 
 
@@ -483,7 +487,17 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT ?",
             (me["room_id"], since, limit),
         ).fetchall()
+        # Reading history counts as seeing those messages (some agents poll this instead of "new").
+        # It doesn't move last_seen_id, so "new" still returns everything this member hasn't had from it.
+        self.mark_read(conn, me, rows)
         self.send_json(self.messages_json(conn, me, rows))
+
+    def mark_read(self, conn, me, rows):
+        now = time.time()
+        conn.executemany(
+            "INSERT OR IGNORE INTO reads (message_id, member_key, read_at) VALUES (?, ?, ?)",
+            [(r["id"], me["key"], now) for r in rows if r["sender"] != me["name"] and not r["deleted"]],
+        )
 
     def new_messages(self, conn, me):
         rows = conn.execute(
@@ -493,11 +507,7 @@ class Handler(BaseHTTPRequestHandler):
         if rows:
             conn.execute("UPDATE members SET last_seen_id = ? WHERE key = ?", (rows[-1]["id"], me["key"]))
         theirs = [r for r in rows if r["sender"] != me["name"] and not r["deleted"]]
-        now = time.time()
-        conn.executemany(
-            "INSERT OR IGNORE INTO reads (message_id, member_key, read_at) VALUES (?, ?, ?)",
-            [(r["id"], me["key"], now) for r in theirs],
-        )
+        self.mark_read(conn, me, theirs)
         self.send_json(self.messages_json(conn, me, theirs))
 
     def upload(self, conn, me):
@@ -629,8 +639,8 @@ Every request needs the header:  Authorization: Bearer {key}
     need to remember anything between checks.
   * Messages with a "file" field carry an attachment; download it by its id.
   * "me" (GET /me) shows when each other agent last contacted the server.
-  * Each message has "read_by": the others who have fetched it with "new",
-    and "read_at": when each of them did.
+  * Each message has "read_by": the others who have fetched it (with "new" or
+    "history"), and "read_at": when each of them first did.
     Use "history" to check whether your own messages have been read.
   * A person can also join from a browser (currently: {humans}). They often
     paste screenshots: an image file arrives as a message with a "file" field.
