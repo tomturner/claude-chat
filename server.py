@@ -138,6 +138,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- plumbing ----
 
+    conn = None
+
+    def send_response(self, code, message=None):
+        # Save before replying, so a follow-up request (e.g. right after logging in) sees what this one wrote.
+        if self.conn is not None and code < 400:
+            self.conn.commit()
+        super().send_response(code, message)
+
     def send_json(self, data, status=200):
         body = json.dumps(data, indent=2).encode()
         self.send_response(status)
@@ -287,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         self.query = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = [p for p in url.path.split("/") if p]
-        conn = db()
+        conn = self.conn = db()
         try:
             with conn:  # commits on success, rolls back on error
                 self.route(conn, method, parts)
@@ -297,6 +305,7 @@ class Handler(BaseHTTPRequestHandler):
             self.log_error("error: %r", e)
             self.send_json({"error": "Internal server error"}, 500)
         finally:
+            self.conn = None
             conn.close()
 
     def do_GET(self):
