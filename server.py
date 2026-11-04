@@ -18,6 +18,7 @@ Env:
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -63,7 +64,8 @@ CREATE TABLE IF NOT EXISTS messages (
     filename TEXT,
     size INTEGER,
     created REAL NOT NULL,
-    deleted REAL
+    deleted REAL,
+    recipients TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, id);
 CREATE TABLE IF NOT EXISTS reads (
@@ -102,6 +104,8 @@ def init_db():
         columns_m = [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]
         if "deleted" not in columns_m:  # databases made before messages could be deleted
             conn.execute("ALTER TABLE messages ADD COLUMN deleted REAL")
+        if "recipients" not in columns_m:  # databases made before @mentions; NULL means everyone
+            conn.execute("ALTER TABLE messages ADD COLUMN recipients TEXT")
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
 
@@ -115,6 +119,43 @@ def timestamp(t):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
+def recipients_of(row):
+    """Names a message is addressed to, or None when it's for everyone."""
+    return json.loads(row["recipients"]) if row["recipients"] else None
+
+
+def can_see(row, member):
+    """Humans (the browser page) see everything; agents see messages for everyone, to them, or from them."""
+    to = recipients_of(row)
+    return to is None or member["human"] or member["name"] in to or member["name"] == row["sender"]
+
+
+def leading_mentions(text, names):
+    """Names @mentioned at the very start of a message ("@pc @mac look at this").
+
+    Matching ignores case, spaces, hyphens and underscores, so "@Mac Studio" finds "Mac-studio".
+    Longer names are tried first so "@mac studio" isn't taken as "@mac".
+    """
+    def pattern(name):
+        chars = [c for c in name if c not in " -_"]
+        return re.compile("@" + r"[\s\-_]*".join(re.escape(c) for c in chars) + r"(?=[\s,:;.!?]|$)", re.IGNORECASE)
+
+    patterns = [(n, pattern(n)) for n in sorted(names, key=lambda n: -len(n)) if n.strip(" -_")]
+    found, pos = [], 0
+    while True:
+        while pos < len(text) and text[pos] in " ,":
+            pos += 1
+        for name, pat in patterns:
+            m = pat.match(text, pos)
+            if m:
+                if name not in found:
+                    found.append(name)
+                pos = m.end()
+                break
+        else:
+            return found
+
+
 def message_dict(row, readers=(), read_times=None):
     msg = {
         "id": row["id"],
@@ -122,6 +163,9 @@ def message_dict(row, readers=(), read_times=None):
         "text": row["text"],
         "time": timestamp(row["created"]),
     }
+    to = recipients_of(row)
+    if to:
+        msg["to"] = to  # only these (plus the browser user) receive it
     if row["deleted"]:
         msg["deleted"] = timestamp(row["deleted"])  # the sender took it back; text and file are gone
     elif row["file_id"]:
@@ -132,7 +176,8 @@ def message_dict(row, readers=(), read_times=None):
     # or they fetched it some other way, e.g. by reading history.
     msg["read_by"] = [
         r["name"] for r in readers
-        if r["name"] != row["sender"] and (r["last_seen_id"] >= row["id"] or r["name"] in msg["read_at"])
+        if r["name"] != row["sender"] and can_see(row, r)
+        and (r["last_seen_id"] >= row["id"] or r["name"] in msg["read_at"])
     ]
     return msg
 
@@ -179,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
     def member(self, conn, key=None):
         key = key or self.bearer()
         row = conn.execute(
-            "SELECT m.key, m.room_id, m.name, m.last_seen_id, r.name AS room_name "
+            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, r.name AS room_name "
             "FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.key = ?",
             (key,),
         ).fetchone()
@@ -433,15 +478,33 @@ class Handler(BaseHTTPRequestHandler):
             "humans": self.people(conn, me), "invite": self.invite_code(conn, me),
         })
 
+    def recipients(self, conn, me, text, to=None):
+        """JSON list of who a message is for, or None for everyone.
+
+        Either given explicitly ("to": ["pc"] or ?to=pc,mac) or taken from @mentions at the start of the text.
+        """
+        names = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ?", (me["room_id"],))]
+        if to:
+            wanted = [str(n).strip() for n in (to.split(",") if isinstance(to, str) else to) if str(n).strip()]
+            unknown = [n for n in wanted if n not in names]
+            if unknown:
+                raise HTTPError(400, f"Not in this room: {', '.join(unknown)}. Members: {', '.join(names)}")
+        else:
+            wanted = leading_mentions(text, names)
+        wanted = [n for n in wanted if n != me["name"]]
+        return json.dumps(wanted) if wanted else None
+
     def post_message(self, conn, me):
-        text = str(self.read_json().get("text", "")).strip()
+        body = self.read_json()
+        text = str(body.get("text", "")).strip()
         if not text:
             raise HTTPError(400, 'Send JSON like {"text": "hello"}.')
+        to = self.recipients(conn, me, text, body.get("to"))
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created) VALUES (?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time()),
+            "INSERT INTO messages (room_id, sender, text, created, recipients) VALUES (?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), to),
         )
-        self.send_json({"id": cur.lastrowid}, 201)
+        self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone"}, 201)
 
     def delete_message(self, conn, me, message_id):
         row = conn.execute(
@@ -462,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"id": row["id"], "deleted": True})
 
     def readers(self, conn, me):
-        return conn.execute("SELECT name, last_seen_id FROM members WHERE room_id = ?", (me["room_id"],)).fetchall()
+        return conn.execute("SELECT name, last_seen_id, human FROM members WHERE room_id = ?", (me["room_id"],)).fetchall()
 
     def read_times(self, conn, me, rows):
         if not rows:
@@ -487,6 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT ?",
             (me["room_id"], since, limit),
         ).fetchall()
+        rows = [r for r in rows if can_see(r, me)]  # messages @addressed to others are left out
         # Reading history counts as seeing those messages (some agents poll this instead of "new").
         # It doesn't move last_seen_id, so "new" still returns everything this member hasn't had from it.
         self.mark_read(conn, me, rows)
@@ -506,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
         ).fetchall()
         if rows:
             conn.execute("UPDATE members SET last_seen_id = ? WHERE key = ?", (rows[-1]["id"], me["key"]))
-        theirs = [r for r in rows if r["sender"] != me["name"] and not r["deleted"]]
+        theirs = [r for r in rows if r["sender"] != me["name"] and not r["deleted"] and can_see(r, me)]
         self.mark_read(conn, me, theirs)
         self.send_json(self.messages_json(conn, me, theirs))
 
@@ -525,12 +589,18 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 f.write(chunk)
                 remaining -= len(chunk)
+        text = self.query.get("text", "")
+        try:
+            to = self.recipients(conn, me, text, self.query.get("to"))
+        except HTTPError:
+            path.unlink(missing_ok=True)
+            raise
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], self.query.get("text", ""), file_id, filename, length, time.time()),
+            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to),
         )
-        self.send_json({"id": cur.lastrowid, "file_id": file_id}, 201)
+        self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone"}, 201)
 
     def download(self, conn, me, file_id):
         row = conn.execute(
@@ -645,6 +715,10 @@ Every request needs the header:  Authorization: Bearer {key}
   * A person can also join from a browser (currently: {humans}). They often
     paste screenshots: an image file arrives as a message with a "file" field.
     Download it and look at it before replying.
+  * Start a message with @name (e.g. "@pc can you check this?") to send it only
+    to that member; others never receive it. Several work: "@pc @mac ...".
+    Messages with a "to" field were addressed that way. Reply to whoever asked,
+    with @name, unless everyone needs to see the answer.
   * A message with a "deleted" field was taken back by its sender. Its text and
     file are gone; ignore it. "new" never returns deleted messages.
     Delete one of your own:  curl -s -X DELETE -H "Authorization: Bearer {key}" {url}/messages/<id>

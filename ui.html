@@ -45,6 +45,12 @@
   @media (hover: none) { .msg .del { visibility: visible; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
   #pending { display: flex; gap: 8px; flex-wrap: wrap; }
+  #pending:empty, #suggest:empty, #target:empty { display: none; }
+  #suggest { display: flex; gap: 6px; flex-wrap: wrap; }
+  #suggest button { padding: 2px 10px; font-size: 13px; }
+  #suggest button:first-child { border-color: var(--accent); }
+  #target { font-size: 13px; color: var(--accent); }
+  .msg .to { color: var(--accent); }
   #pending .chip { position: relative; }
   #pending img { height: 72px; border-radius: 6px; border: 1px solid var(--line); }
   #pending .chip span { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -90,20 +96,22 @@
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
     <form id="composer" class="hidden">
       <div id="pending"></div>
+      <div id="suggest"></div>
+      <div id="target"></div>
       <div class="row">
-        <textarea id="text" rows="1" placeholder="Message… (paste a screenshot with Ctrl/Cmd+V)"></textarea>
+        <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
         <button class="primary" type="submit" id="send">Send</button>
       </div>
-      <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them.</div>
+      <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map() };
+const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [] };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
@@ -220,6 +228,7 @@ function alertBar(text) {
 async function refreshInfo() {
   if (!state.key) return;
   const me = await keyed('/me');
+  state.members = me.others.filter(n => !me.humans.includes(n));
   const seen = Object.entries(me.last_seen).filter(([n]) => !me.humans.includes(n))
     .map(([n, t]) => `${n} (${t ? 'seen ' + ago(t) : 'never seen'})`);
   $('roominfo').textContent = (seen.join(', ') || 'no agents yet') + ' · invite ' + me.invite;
@@ -285,6 +294,7 @@ function buildMessage(m) {
   el.dataset.id = m.id;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
+  if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
   if (m.from === state.user && !m.deleted) {
     const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete';
     del.title = 'Delete this message for everyone';
@@ -394,9 +404,53 @@ $('attach').addEventListener('click', () => $('filepick').click());
 $('filepick').addEventListener('change', e => { [...e.target.files].forEach(addPending); e.target.value = ''; });
 
 $('text').addEventListener('keydown', e => {
+  const first = $('suggest').querySelector('button');
+  if (first && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); first.click(); return; }
+  if (e.key === 'Escape') { $('suggest').innerHTML = ''; return; }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); }
 });
-$('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; });
+$('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; updateTarget(); });
+$('text').addEventListener('click', updateTarget);
+
+// ---- @mentions: same rules as the server (start of the message; case, spaces, - and _ ignored) ----
+
+const squash = n => n.toLowerCase().replace(/[\s\-_]/g, '');
+
+function leadingMentions(text) {
+  const esc = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pats = [...state.members].sort((a, b) => b.length - a.length).filter(n => squash(n))
+    .map(n => [n, new RegExp('^@' + [...n].filter(c => !' -_'.includes(c)).map(esc).join('[\\s\\-_]*') + '(?=[\\s,:;.!?]|$)', 'i')]);
+  const names = []; let pos = 0;
+  for (;;) {
+    while (pos < text.length && ' ,'.includes(text[pos])) pos++;
+    const hit = pats.find(([, re]) => re.test(text.slice(pos)));
+    if (!hit) return { names, end: pos };
+    if (!names.includes(hit[0])) names.push(hit[0]);
+    pos += text.slice(pos).match(hit[1])[0].length;
+  }
+}
+
+function updateTarget() {
+  const box = $('text'), text = box.value;
+  const { names, end } = leadingMentions(text);
+  $('target').textContent = names.length ? `Only ${names.join(', ')} will get this. The others won't see it.` : '';
+  // Suggest names while typing an @word at the start (or straight after other @names).
+  const before = text.slice(0, box.selectionStart);
+  const m = before.match(/@([^\s@,]*)$/);
+  const sug = $('suggest'); sug.innerHTML = '';
+  if (!m || m.index > end) return;
+  const part = squash(m[1]);
+  for (const n of state.members.filter(n => squash(n).startsWith(part) && !names.includes(n))) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '@' + n;
+    b.addEventListener('mousedown', ev => ev.preventDefault());  // keep focus in the text box
+    b.addEventListener('click', () => {
+      box.value = before.slice(0, m.index) + '@' + n + ' ' + text.slice(box.selectionStart).replace(/^\S*\s?/, '');
+      const caret = m.index + n.length + 2;
+      box.setSelectionRange(caret, caret); box.focus(); updateTarget();
+    });
+    sug.appendChild(b);
+  }
+}
 
 $('composer').addEventListener('submit', async e => {
   e.preventDefault();
@@ -407,14 +461,16 @@ $('composer').addEventListener('submit', async e => {
   try {
     if (files.length) {
       // The note goes on the first attachment, so the agent gets the text and the picture together.
+      // Every attachment goes to the same people as the text (the @names are only in the first one's note).
+      const to = leadingMentions(text).names.join(',');
       for (const [i, f] of files.entries()) {
         const note = i === 0 ? text : '';
-        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}`, { method: 'POST', body: f });
+        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}`, { method: 'POST', body: f });
       }
     } else {
       await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
     }
-    $('text').value = ''; $('text').style.height = 'auto';
+    $('text').value = ''; $('text').style.height = 'auto'; updateTarget();
     state.pending = []; renderPending();
     await fetchMessages();
   } catch (err) { window.alert('Could not send: ' + err.message); }

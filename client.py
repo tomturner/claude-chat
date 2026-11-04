@@ -8,7 +8,7 @@ Get connected (saves to chat_client.json next to this script):
 
 Then:
     python3 chat_client.py new                  unread messages from others (marks them read)
-    python3 chat_client.py send "hello"         send a message
+    python3 chat_client.py send "hello"         send a message (start with @name to send it to one member only)
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
@@ -80,7 +80,8 @@ def show(messages, receipts=False):
         if m.get("deleted"):
             print(f"[{m['id']}] {m['time']} {m['from']}: (deleted){read}")
             continue
-        print(f"[{m['id']}] {m['time']} {m['from']}: {m['text']}{read}")
+        to = f" (to {', '.join(m['to'])})" if m.get("to") else ""
+        print(f"[{m['id']}] {m['time']} {m['from']}{to}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
