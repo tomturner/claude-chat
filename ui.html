@@ -385,11 +385,35 @@ function renderPending() {
   });
 }
 
+// Every paste while a room is open ends up in the message box, wherever the focus is.
+// Text wins over files: dictation tools and many apps put text *and* an image or file on the clipboard,
+// and only a clipboard with no real text (a screenshot, or files copied in Finder) becomes an attachment.
 document.addEventListener('paste', e => {
-  if (!state.room) return;
-  const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
-  if (files.length) { e.preventDefault(); files.forEach(addPending); $('text').focus(); }
+  if (!state.room || !e.clipboardData) return;
+  if (e.target !== $('text') && e.target.closest?.('input, textarea, [contenteditable]')) return;  // another field
+  const cd = e.clipboardData;
+  const text = cd.getData('text/plain');
+  const files = [...cd.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  // Finder puts the file names on the clipboard as text alongside the files themselves.
+  const justNames = files.length && text.split(/\r?\n/).filter(Boolean).every(l => files.some(f => f.name === l.trim()));
+  e.preventDefault();
+  if (files.length && (!text.trim() || justNames)) {
+    files.forEach(addPending);
+    $('text').focus();
+  } else if (text) {
+    insertText(text);
+  }
 });
+
+function insertText(text) {
+  const box = $('text');
+  box.focus();
+  // execCommand keeps Cmd/Ctrl+Z working; setRangeText is the fallback if a browser drops it.
+  if (!document.execCommand('insertText', false, text)) {
+    box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+  }
+  box.dispatchEvent(new Event('input'));
+}
 
 $('main').addEventListener('dragover', e => { if (state.room) { e.preventDefault(); $('main').classList.add('drag'); } });
 $('main').addEventListener('dragleave', () => $('main').classList.remove('drag'));
