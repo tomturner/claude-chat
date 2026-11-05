@@ -42,6 +42,11 @@
   .msg:hover .del, .msg .del:focus { visibility: visible; }
   .msg .del:hover { color: #c0392b; }
   .msg.deleted .text { font-style: italic; color: var(--muted); }
+  .msg .edited { font-style: italic; }
+  .msg.editing { width: min(720px, 85%); }
+  .msg .editor { display: grid; gap: 6px; margin-top: 4px; }
+  .msg .editor textarea { resize: vertical; min-height: 60px; }
+  .msg .editor div { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
   @media (hover: none) { .msg .del { visibility: visible; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
   #pending { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -258,7 +263,10 @@ async function refreshReceipts() {
   for (const m of data.messages) {
     const el = box.querySelector(`.msg[data-id="${m.id}"]`);
     if (!el) continue;
-    if (m.deleted && !el.classList.contains('deleted')) { el.replaceWith(buildMessage(m)); continue; }
+    if (el.classList.contains('editing')) continue;  // don't throw away an edit in progress
+    if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '')) {
+      el.replaceWith(buildMessage(m)); continue;
+    }
     setReceipt(el.querySelector('.receipt'), m);
   }
 }
@@ -292,6 +300,7 @@ function buildMessage(m) {
   const el = document.createElement('div');
   el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '');
   el.dataset.id = m.id;
+  if (m.edited) el.dataset.edited = m.edited;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
@@ -300,6 +309,15 @@ function buildMessage(m) {
     del.title = 'Delete this message for everyone';
     del.addEventListener('click', () => deleteMessage(m, el));
     meta.prepend(del);
+    const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'del'; edit.textContent = 'Edit';
+    edit.title = 'Change this message. Anyone who already read it gets the new version.';
+    edit.addEventListener('click', () => startEdit(m, el));
+    meta.prepend(edit);
+  }
+  if (m.edited && !m.deleted) {
+    const ed = document.createElement('span'); ed.className = 'edited';
+    ed.textContent = ' · edited'; ed.title = 'Edited ' + new Date(m.edited).toLocaleString();
+    meta.appendChild(ed);
   }
   el.appendChild(meta);
   if (m.deleted) {
@@ -323,6 +341,39 @@ function buildMessage(m) {
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
+}
+
+function startEdit(m, el) {
+  if (el.classList.contains('editing')) return;
+  el.classList.add('editing');
+  const textEl = el.querySelector('.text');
+  const editor = document.createElement('div'); editor.className = 'editor';
+  const area = document.createElement('textarea'); area.value = m.text;
+  const bar = document.createElement('div');
+  const note = document.createElement('span'); note.className = 'muted';
+  const seen = m.read_by.filter(n => n !== state.user);
+  note.textContent = seen.length ? `${seen.join(', ')} will get the new version.` : '';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+  const save = document.createElement('button'); save.type = 'button'; save.className = 'primary'; save.textContent = 'Save';
+  bar.append(note, cancel, save); editor.append(area, bar);
+  if (textEl) textEl.replaceWith(editor); else el.querySelector('.meta').after(editor);
+  const done = () => el.replaceWith(buildMessage(m));
+  cancel.addEventListener('click', done);
+  save.addEventListener('click', async () => {
+    const text = area.value.trim();
+    if (text === m.text) return done();
+    if (!text && !m.file) { window.alert('A message needs some text. Delete it instead if you want it gone.'); return; }
+    save.disabled = true;
+    try {
+      const res = await keyed(`/messages/${m.id}/edit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      el.replaceWith(buildMessage({ ...m, text, edited: new Date().toISOString(), to: Array.isArray(res.to) ? res.to : undefined, read_by: [], read_at: {} }));
+    } catch (err) { save.disabled = false; window.alert('Could not save: ' + err.message); }
+  });
+  area.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save.click(); }
+  });
+  area.focus(); area.setSelectionRange(area.value.length, area.value.length);
 }
 
 async function deleteMessage(m, el) {
@@ -390,7 +441,7 @@ function renderPending() {
 // and only a clipboard with no real text (a screenshot, or files copied in Finder) becomes an attachment.
 document.addEventListener('paste', e => {
   if (!state.room || !e.clipboardData) return;
-  if (e.target !== $('text') && e.target.closest?.('input, textarea, [contenteditable]')) return;  // another field
+  if (e.target !== $('text') && e.target.closest?.('input, textarea, [contenteditable]')) return;  // another field (e.g. editing a message)
   const cd = e.clipboardData;
   const text = cd.getData('text/plain');
   const files = [...cd.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);

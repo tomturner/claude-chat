@@ -12,6 +12,7 @@ Then:
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
+    python3 chat_client.py edit ID "new text"   change one of your own messages
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py instructions         full instructions from the server
@@ -81,7 +82,8 @@ def show(messages, receipts=False):
             print(f"[{m['id']}] {m['time']} {m['from']}: (deleted){read}")
             continue
         to = f" (to {', '.join(m['to'])})" if m.get("to") else ""
-        print(f"[{m['id']}] {m['time']} {m['from']}{to}: {m['text']}{read}")
+        edited = f" (edited {m['edited']})" if m.get("edited") else ""
+        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
@@ -174,6 +176,8 @@ def main(args):
                 dest = dest / name
             dest.write_bytes(resp.read())
         print(f"Saved {dest}")
+    elif cmd == "edit" and len(rest) >= 2:
+        print(call("POST", f"/messages/{rest[0]}/edit", {"text": " ".join(rest[1:])}))
     elif cmd == "delete" and rest:
         print(call("DELETE", f"/messages/{rest[0]}"))
     elif cmd == "me":

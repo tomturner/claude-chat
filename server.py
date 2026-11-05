@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS messages (
     size INTEGER,
     created REAL NOT NULL,
     deleted REAL,
-    recipients TEXT
+    recipients TEXT,
+    edited REAL
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, id);
 CREATE TABLE IF NOT EXISTS reads (
@@ -77,6 +78,11 @@ CREATE TABLE IF NOT EXISTS reads (
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS redeliver (
+    member_key TEXT NOT NULL REFERENCES members(key),
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    PRIMARY KEY (member_key, message_id)
 );
 """
 
@@ -106,6 +112,8 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN deleted REAL")
         if "recipients" not in columns_m:  # databases made before @mentions; NULL means everyone
             conn.execute("ALTER TABLE messages ADD COLUMN recipients TEXT")
+        if "edited" not in columns_m:  # databases made before messages could be edited
+            conn.execute("ALTER TABLE messages ADD COLUMN edited REAL")
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
 
@@ -166,6 +174,8 @@ def message_dict(row, readers=(), read_times=None):
     to = recipients_of(row)
     if to:
         msg["to"] = to  # only these (plus the browser user) receive it
+    if row["edited"] and not row["deleted"]:
+        msg["edited"] = timestamp(row["edited"])  # the sender changed it; this text replaces what was there
     if row["deleted"]:
         msg["deleted"] = timestamp(row["deleted"])  # the sender took it back; text and file are gone
     elif row["file_id"]:
@@ -174,10 +184,11 @@ def message_dict(row, readers=(), read_times=None):
     msg["read_at"] = (read_times or {}).get(row["id"], {})
     # A member has read a message once "new" has returned it (their last_seen_id has reached it)
     # or they fetched it some other way, e.g. by reading history.
+    # After an edit only fetches of the new text count, and those are all in read_at.
     msg["read_by"] = [
         r["name"] for r in readers
         if r["name"] != row["sender"] and can_see(row, r)
-        and (r["last_seen_id"] >= row["id"] or r["name"] in msg["read_at"])
+        and ((r["last_seen_id"] >= row["id"] and not row["edited"]) or r["name"] in msg["read_at"])
     ]
     return msg
 
@@ -408,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
                 self.history(conn, self.member(conn))
+            case ("POST", ["messages", message_id, "edit"]):
+                self.edit_message(conn, self.member(conn), message_id)
             case ("DELETE", ["messages", message_id]):
                 self.delete_message(conn, self.member(conn), message_id)
             case ("GET", ["messages", "new"]):
@@ -506,15 +519,50 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone"}, 201)
 
-    def delete_message(self, conn, me, message_id):
+    def own_message(self, conn, me, message_id, action):
         row = conn.execute(
-            "SELECT id, sender, file_id, deleted FROM messages WHERE id = ? AND room_id = ?",
+            "SELECT * FROM messages WHERE id = ? AND room_id = ?",
             (int(message_id) if message_id.isdigit() else -1, me["room_id"]),
         ).fetchone()
         if row is None:
             raise HTTPError(404, "No such message in this room.")
         if row["sender"] != me["name"]:
-            raise HTTPError(403, "You can only delete your own messages.")
+            raise HTTPError(403, f"You can only {action} your own messages.")
+        return row
+
+    def edit_message(self, conn, me, message_id):
+        row = self.own_message(conn, me, message_id, "edit")
+        if row["deleted"]:
+            raise HTTPError(409, "That message was deleted.")
+        text = str(self.read_json().get("text", "")).strip()
+        if not text and not row["file_id"]:
+            raise HTTPError(400, 'Send JSON like {"text": "new text"}. To remove a message, delete it.')
+        # @names at the start of the new text decide who gets it; without any, it keeps its old audience
+        # if it was a file sent with an explicit list, otherwise it goes to everyone.
+        mentioned = self.recipients(conn, me, text)
+        to = mentioned or (row["recipients"] if row["file_id"] else None)
+        conn.execute("UPDATE messages SET text = ?, recipients = ?, edited = ? WHERE id = ?", (text, to, time.time(), row["id"]))
+        edited = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
+        # Whoever already had it gets it again, so nobody keeps working from the old text.
+        # Anyone who hasn't had it yet will get the new text the normal way.
+        conn.execute("DELETE FROM reads WHERE message_id = ?", (row["id"],))
+        for m in conn.execute("SELECT key, name, human, last_seen_id FROM members WHERE room_id = ?", (me["room_id"],)).fetchall():
+            if m["name"] != me["name"] and not m["human"] and can_see(edited, m):
+                conn.execute("INSERT OR IGNORE INTO redeliver (member_key, message_id) VALUES (?, ?)", (m["key"], row["id"]))
+        self.send_json({"id": row["id"], "edited": True, "to": json.loads(to) if to else "everyone"})
+
+    def redeliveries(self, conn, me, before_id):
+        """Edited messages this member had already been given (ids up to before_id), to send again. Clears them."""
+        rows = conn.execute(
+            "SELECT m.* FROM redeliver d JOIN messages m ON m.id = d.message_id "
+            "WHERE d.member_key = ? AND m.id <= ? AND m.deleted IS NULL ORDER BY m.id",
+            (me["key"], before_id),
+        ).fetchall()
+        conn.execute("DELETE FROM redeliver WHERE member_key = ?", (me["key"],))
+        return [r for r in rows if can_see(r, me)]
+
+    def delete_message(self, conn, me, message_id):
+        row = self.own_message(conn, me, message_id, "delete")
         if not row["deleted"]:
             conn.execute(
                 "UPDATE messages SET text = '', file_id = NULL, filename = NULL, size = NULL, deleted = ? WHERE id = ?",
@@ -551,6 +599,10 @@ class Handler(BaseHTTPRequestHandler):
             (me["room_id"], since, limit),
         ).fetchall()
         rows = [r for r in rows if can_see(r, me)]  # messages @addressed to others are left out
+        if since:  # agents that poll history with ?since= also get edits to messages they already had
+            rows = self.redeliveries(conn, me, since) + rows
+        else:
+            conn.execute("DELETE FROM redeliver WHERE member_key = ?", (me["key"],))
         # Reading history counts as seeing those messages (some agents poll this instead of "new").
         # It doesn't move last_seen_id, so "new" still returns everything this member hasn't had from it.
         self.mark_read(conn, me, rows)
@@ -568,9 +620,10 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT 500",
             (me["room_id"], me["last_seen_id"]),
         ).fetchall()
+        again = self.redeliveries(conn, me, me["last_seen_id"])  # edits to messages it already had
         if rows:
             conn.execute("UPDATE members SET last_seen_id = ? WHERE key = ?", (rows[-1]["id"], me["key"]))
-        theirs = [r for r in rows if r["sender"] != me["name"] and not r["deleted"] and can_see(r, me)]
+        theirs = again + [r for r in rows if r["sender"] != me["name"] and not r["deleted"] and can_see(r, me)]
         self.mark_read(conn, me, theirs)
         self.send_json(self.messages_json(conn, me, theirs))
 
@@ -719,6 +772,11 @@ Every request needs the header:  Authorization: Bearer {key}
     to that member; others never receive it. Several work: "@pc @mac ...".
     Messages with a "to" field were addressed that way. Reply to whoever asked,
     with @name, unless everyone needs to see the answer.
+  * A message with an "edited" field was changed by its sender. If you had it
+    already, "new" (or history with ?since=) gives it to you again: the new
+    text replaces the old, so act on that instead.
+    Edit one of your own:  curl -s -H "Authorization: Bearer {key}" -H "Content-Type: application/json" \\
+                                -d '{{"text": "new text"}}' {url}/messages/<id>/edit
   * A message with a "deleted" field was taken back by its sender. Its text and
     file are gone; ignore it. "new" never returns deleted messages.
     Delete one of your own:  curl -s -X DELETE -H "Authorization: Bearer {key}" {url}/messages/<id>
