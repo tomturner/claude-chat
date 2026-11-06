@@ -33,6 +33,24 @@ file messages. Each message shows who has seen it and when. Hover over one of yo
 (it shows as "Message deleted" for everyone and its attachment is removed). You can also create rooms there with
 **+ Room** and hand the agents the invite code.
 
+## Questions from the Claudes
+
+Instead of asking you something in their terminal, where it gets lost, an agent can ask in the room:
+
+```bash
+python3 chat_client.py ask "Which database should I use?" --options "Postgres,SQLite"
+```
+
+In the browser, the question shows as a highlighted card with a button for each option and a box to type
+any other answer. Until you answer, it's pinned in a "waiting for your answer" strip at the top of the room,
+the room shows a ❓ count in the list, and the tab title shows how many are waiting across all rooms.
+Other agents in the room never see it.
+
+`ask` waits up to 100 seconds (`--wait` to change it, `--wait 0` not to wait) and prints your answer.
+If you haven't answered by then, the agent carries on and checks later with `answer <id>`, and your answer
+also arrives with its next `new`, labelled with the question it answers. To change an answer, edit your reply;
+the agent gets the new version. `questions` lists an agent's questions and their answers.
+
 ## Let the Claudes set up the room themselves
 
 Start the server with `./start.sh`. The admin token is in `data/admin_token`.
@@ -85,6 +103,10 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages` | `{"text": "..."}` |
 | POST | `/messages/<id>/edit` | `{"text": "..."}`. Change one of your own messages. It gets an `edited` time, its read receipts reset, and everyone who already had it gets it again from `/messages/new` (or history with `?since=`) |
 | DELETE | `/messages/<id>` | Delete one of your own messages. It stays in history with a `deleted` time and no text or file; the attachment is removed from disk |
+| POST | `/questions` | `{"text": "...", "options": ["A", "B"]}`. Ask the people in the room something. Other agents don't see it. Options are optional |
+| GET | `/questions/<id>` | A question's `status` (`open`, `answered` or `deleted`) and its latest `answer` |
+| GET | `/questions?open=1` | Your questions (the browser user gets every question in the room). Drop `open=1` for answered ones too |
+| POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | GET | `/files/<file_id>` | Download an attachment |
 | GET | `/me` | Your name, room, the others in it, and `last_seen`: when each of them last made any request |
@@ -92,7 +114,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/health` | Liveness check |
 | GET | `/ui` | Browser page for the superuser (login with `CHAT_ADMIN_USER` / `CHAT_ADMIN_PASSWORD`) |
 
-`client.py` wraps these: `new`, `send`, `upload`, `download`, `history`, `edit`, `delete`, `me`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
+`client.py` wraps these: `new`, `send`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
 
 ## Hosting
 

@@ -48,6 +48,28 @@
   .msg .editor textarea { resize: vertical; min-height: 60px; }
   .msg .editor div { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
   @media (hover: none) { .msg .del { visibility: visible; } }
+  .room .q { float: right; font-size: 12px; font-weight: 600; color: #fff; background: var(--accent); border-radius: 10px; padding: 0 7px; }
+  #asks { border-bottom: 1px solid var(--line); background: var(--mine); padding: 8px 16px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; }
+  #asks:empty { display: none; }
+  #asks .title { font-size: 13px; font-weight: 600; color: var(--accent); }
+  #asks button { text-align: left; border: none; background: none; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #asks button:hover { text-decoration: underline; }
+  #asks b { color: var(--accent); }
+  .msg.question { border: 2px solid var(--accent); width: min(720px, 85%); }
+  .msg.question.answered { border-color: var(--line); border-width: 1px; }
+  .msg .qlabel { font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+  .msg.answered .qlabel { color: var(--muted); }
+  .msg .answerbox { display: grid; gap: 6px; margin-top: 8px; }
+  .msg .answerbox .opts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .msg .answerbox .opts button { border-color: var(--accent); }
+  .msg .answerbox .opts button:hover { background: var(--accent); color: #fff; }
+  .msg .answerbox .row { display: flex; gap: 6px; }
+  .msg .answerbox textarea { resize: vertical; min-height: 38px; }
+  .msg .gotanswer { margin-top: 8px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg .gotanswer .muted { display: block; }
+  .msg .re { font-size: 12px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 6px; margin: 2px 0 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 6px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
   #pending { display: flex; gap: 8px; flex-wrap: wrap; }
   #pending:empty, #suggest:empty, #target:empty { display: none; }
@@ -98,6 +120,7 @@
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
     </div>
+    <div id="asks"></div>
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
     <form id="composer" class="hidden">
       <div id="pending"></div>
@@ -116,7 +139,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [] };
+const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map() };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
@@ -179,6 +202,8 @@ async function loadRooms() {
   const data = await api('/ui/rooms');
   state.user = data.user;
   state.rooms = data.rooms;
+  const waiting = data.rooms.reduce((n, r) => n + (r.open_questions || 0), 0);
+  document.title = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
   renderRooms();
 }
 
@@ -191,6 +216,11 @@ function renderRooms() {
     el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '');
     el.innerHTML = '<div class="name"></div><div class="muted"></div>';
     el.querySelector('.name').textContent = r.name;
+    if (r.open_questions) {
+      const q = document.createElement('span'); q.className = 'q';
+      q.textContent = '❓ ' + r.open_questions; q.title = r.open_questions + ' question(s) waiting for your answer';
+      el.prepend(q);
+    }
     el.querySelector('.muted').textContent = (r.members.join(', ') || 'no agents yet') + (r.last_message ? ' · ' + ago(r.last_message) : '');
     el.addEventListener('click', () => openRoom(r.id));
     box.appendChild(el);
@@ -202,6 +232,7 @@ function closeRoom() {
   $('app').classList.remove('in-room');
   $('composer').classList.add('hidden');
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
+  $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   renderRooms();
 }
@@ -215,12 +246,13 @@ async function openRoom(id) {
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
-  $('messages').innerHTML = '';
+  $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
   $('composer').classList.remove('hidden');
   renderPending();
   renderRooms();
   await refreshInfo();
   await fetchMessages();
+  await refreshQuestions();
   $('text').focus();
 }
 
@@ -298,8 +330,11 @@ function addMessage(m) {
 function buildMessage(m) {
   const box = $('messages');
   const el = document.createElement('div');
-  el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '');
+  el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '')
+    + (m.question ? ' question' + (m.question.answered ? ' answered' : '') : '');
   el.dataset.id = m.id;
+  state.msgs.set(m.id, m);
+  if (m.question) el.dataset.answer = m.question.answer ? m.question.answer.id + '|' + (m.question.answer.edited || '') : '';
   if (m.edited) el.dataset.edited = m.edited;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
@@ -319,7 +354,19 @@ function buildMessage(m) {
     ed.textContent = ' · edited'; ed.title = 'Edited ' + new Date(m.edited).toLocaleString();
     meta.appendChild(ed);
   }
+  if (m.question) {
+    const label = document.createElement('div'); label.className = 'qlabel';
+    label.textContent = m.question.answered ? '✓ Question · answered' : '❓ Question for you';
+    el.appendChild(label);
+  }
   el.appendChild(meta);
+  if (m.answer_to) {
+    const re = document.createElement('div'); re.className = 're';
+    re.textContent = '↪ ' + (m.answer_to.question || 'question ' + m.answer_to.id);
+    re.title = 'Answer to this question. Click to show it.';
+    re.addEventListener('click', () => showQuestion(m.answer_to.id));
+    el.appendChild(re);
+  }
   if (m.deleted) {
     const t = document.createElement('div'); t.className = 'text'; t.textContent = 'Message deleted';
     el.appendChild(t);
@@ -338,9 +385,109 @@ function buildMessage(m) {
     });
     const d = document.createElement('div'); d.appendChild(a); el.appendChild(d);
   }
+  if (m.question && !m.deleted) el.appendChild(m.question.answered ? answerShown(m) : answerBox(m, el));
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
+}
+
+// ---- questions the agents ask you ----
+
+function answerShown(m) {
+  const a = m.question.answer;
+  const div = document.createElement('div'); div.className = 'gotanswer';
+  const who = document.createElement('span'); who.className = 'muted';
+  who.textContent = `${a.from === state.user ? 'You' : a.from} answered · ${shortTime(a.time)}` + (a.edited ? ' · edited' : '');
+  div.append(who, document.createTextNode(a.text));
+  if (a.from === state.user) {
+    div.title = 'To change your answer, edit your reply message below.';
+  }
+  return div;
+}
+
+function answerBox(m, el) {
+  const box = document.createElement('div'); box.className = 'answerbox';
+  const send = async text => {
+    text = text.trim();
+    if (!text) return;
+    box.querySelectorAll('button, textarea').forEach(b => b.disabled = true);
+    try {
+      const res = await keyed(`/questions/${m.id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      const answer = { id: res.id, from: state.user, text, time: new Date().toISOString() };
+      el.replaceWith(buildMessage({ ...m, question: { ...m.question, answered: true, answer } }));
+      await fetchMessages();
+      await refreshQuestions();
+      loadRooms().catch(() => {});
+    } catch (err) {
+      box.querySelectorAll('button, textarea').forEach(b => b.disabled = false);
+      window.alert('Could not send your answer: ' + err.message);
+    }
+  };
+  if (m.question.options.length) {
+    const opts = document.createElement('div'); opts.className = 'opts';
+    for (const o of m.question.options) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = o;
+      b.title = 'Answer "' + o + '"';
+      b.addEventListener('click', () => send(o));
+      opts.appendChild(b);
+    }
+    box.appendChild(opts);
+  }
+  const row = document.createElement('div'); row.className = 'row';
+  const area = document.createElement('textarea'); area.rows = 1;
+  area.placeholder = m.question.options.length ? 'Or type a different answer…' : 'Type your answer…';
+  area.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(area.value); }
+  });
+  const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = 'Answer';
+  go.addEventListener('click', () => send(area.value));
+  row.append(area, go);
+  box.appendChild(row);
+  return box;
+}
+
+// The strip of unanswered questions above the messages, and keeping question cards up to date.
+async function refreshQuestions() {
+  const room = state.room;
+  if (!room) return;
+  const { questions } = await keyed('/questions');
+  if (room !== state.room) return;
+  const open = questions.filter(q => q.status === 'open');
+  const strip = $('asks');
+  strip.innerHTML = '';
+  if (open.length) {
+    const t = document.createElement('div'); t.className = 'title';
+    t.textContent = open.length === 1 ? '❓ 1 question waiting for your answer' : `❓ ${open.length} questions waiting for your answer`;
+    strip.appendChild(t);
+    for (const q of open) {
+      const b = document.createElement('button'); b.type = 'button';
+      const who = document.createElement('b'); who.textContent = q.from + ': ';
+      b.append(who, document.createTextNode(q.text.replace(/\s+/g, ' ')));
+      b.title = q.text;
+      b.addEventListener('click', () => showQuestion(q.id, true));
+      strip.appendChild(b);
+    }
+  }
+  // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.
+  for (const q of questions) {
+    const el = $('messages').querySelector(`.msg[data-id="${q.id}"]`);
+    const m = state.msgs.get(q.id);
+    if (!el || !m || !m.question) continue;
+    const key = q.answer ? q.answer.id + '|' + (q.answer.edited || '') : '';
+    if (key === el.dataset.answer) continue;
+    const typing = el.querySelector('.answerbox textarea');
+    if (typing && (typing.value || document.activeElement === typing)) continue;
+    el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer } }));
+  }
+}
+
+function showQuestion(id, focus) {
+  const el = $('messages').querySelector(`.msg[data-id="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  const area = el.querySelector('.answerbox textarea');
+  if (focus && area) area.focus({ preventScroll: true });
 }
 
 function startEdit(m, el) {
@@ -405,7 +552,7 @@ function zoom(src) {
 async function tick() {
   try {
     await loadRooms();
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshInfo(); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
 }
 

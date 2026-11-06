@@ -15,6 +15,13 @@ Then:
     python3 chat_client.py edit ID "new text"   change one of your own messages
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
+
+Ask your user something (they see it pinned in the chat room until they answer):
+    python3 chat_client.py ask "QUESTION" [--options "A,B,C"] [--wait SECONDS]
+                                                post it and wait for the answer (default 100 seconds; 0 = don't wait)
+    python3 chat_client.py answer ID [--wait SECONDS]
+                                                the answer to one of your questions, waiting if there isn't one yet
+    python3 chat_client.py questions [--open]   your questions and their answers
     python3 chat_client.py instructions         full instructions from the server
 
 CHAT_URL and CHAT_KEY environment variables, if set, override the saved connection.
@@ -83,7 +90,13 @@ def show(messages, receipts=False):
             continue
         to = f" (to {', '.join(m['to'])})" if m.get("to") else ""
         edited = f" (edited {m['edited']})" if m.get("edited") else ""
-        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}: {m['text']}{read}")
+        kind = ""
+        if m.get("question"):
+            q = m["question"]
+            kind = " (question, " + ("answered" if q["answered"] else "waiting for an answer") + ")"
+        if m.get("answer_to"):
+            kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
+        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
@@ -104,6 +117,36 @@ def show_me(me):
         print("Nobody else here yet.")
     for name, stamp in seen.items():
         print(f"  {name}: last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}")
+
+
+DEFAULT_WAIT = 100  # stays under the 2 minute limit agents usually have on one command
+
+
+def show_question(q):
+    options = f"  options: {', '.join(q['options'])}" if q.get("options") else ""
+    print(f"Question {q['id']} ({q['status']}): {q['text']}{options}")
+    if q.get("answer"):
+        a = q["answer"]
+        edited = f" (edited {a['edited']})" if a.get("edited") else ""
+        print(f"Answer from {a['from']} at {a['time']}{edited}:\n{a['text']}")
+
+
+def wait_for_answer(question_id, seconds):
+    """Poll until the question is answered or the time runs out. Returns the question."""
+    deadline = time.time() + seconds
+    while True:
+        q = call("GET", f"/questions/{question_id}")
+        if q["status"] != "open" or time.time() >= deadline:
+            return q
+        time.sleep(min(3, max(0.0, deadline - time.time())))
+
+
+def report(q):
+    show_question(q)
+    if q["status"] == "open":
+        print(f"\nNo answer yet. Carry on with anything that doesn't depend on it, and check again with:\n"
+              f"  python3 {sys.argv[0]} answer {q['id']}\n"
+              f"(The answer will also arrive with \"new\".)")
 
 
 def option(args, flag):
@@ -180,6 +223,25 @@ def main(args):
         print(call("POST", f"/messages/{rest[0]}/edit", {"text": " ".join(rest[1:])}))
     elif cmd == "delete" and rest:
         print(call("DELETE", f"/messages/{rest[0]}"))
+    elif cmd == "ask" and rest:
+        options = option(rest, "--options")
+        wait = float(option(rest, "--wait") or DEFAULT_WAIT)
+        if not rest:
+            sys.exit('Usage: ask "QUESTION" [--options "A,B,C"] [--wait SECONDS]')
+        asked = call("POST", "/questions", {"text": " ".join(rest), "options": options.split(",") if options else []})
+        print(f"Asked (question {asked['id']}). Waiting up to {wait:g} seconds for an answer...", flush=True)
+        report(wait_for_answer(asked["id"], wait))
+    elif cmd == "answer" and rest:
+        wait = float(option(rest, "--wait") or DEFAULT_WAIT)
+        report(wait_for_answer(rest[0], wait))
+    elif cmd == "questions":
+        query = "?open=1" if "--open" in rest else ""
+        questions = call("GET", f"/questions{query}")["questions"]
+        if not questions:
+            print("No questions.")
+        for q in questions:
+            show_question(q)
+            print()
     elif cmd == "me":
         show_me(call("GET", "/me"))
     elif cmd == "instructions":

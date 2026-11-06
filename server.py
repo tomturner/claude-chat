@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS messages (
     created REAL NOT NULL,
     deleted REAL,
     recipients TEXT,
-    edited REAL
+    edited REAL,
+    question TEXT,
+    reply_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, id);
 CREATE TABLE IF NOT EXISTS reads (
@@ -114,6 +116,10 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN recipients TEXT")
         if "edited" not in columns_m:  # databases made before messages could be edited
             conn.execute("ALTER TABLE messages ADD COLUMN edited REAL")
+        if "question" not in columns_m:  # databases made before agents could ask the user questions
+            conn.execute("ALTER TABLE messages ADD COLUMN question TEXT")  # JSON list of suggested answers
+        if "reply_to" not in columns_m:
+            conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")  # the question an answer answers
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
 
@@ -133,7 +139,12 @@ def recipients_of(row):
 
 
 def can_see(row, member):
-    """Humans (the browser page) see everything; agents see messages for everyone, to them, or from them."""
+    """Humans (the browser page) see everything; agents see messages for everyone, to them, or from them.
+
+    Questions are for the people in the room, so other agents never get them.
+    """
+    if row["question"] is not None and not member["human"] and member["name"] != row["sender"]:
+        return False
     to = recipients_of(row)
     return to is None or member["human"] or member["name"] in to or member["name"] == row["sender"]
 
@@ -164,7 +175,13 @@ def leading_mentions(text, names):
             return found
 
 
-def message_dict(row, readers=(), read_times=None):
+OPEN_QUESTION = (
+    "m.question IS NOT NULL AND m.deleted IS NULL AND NOT EXISTS "
+    "(SELECT 1 FROM messages a WHERE a.reply_to = m.id AND a.deleted IS NULL)"
+)
+
+
+def message_dict(row, readers=(), read_times=None, answers=None, questions=None):
     msg = {
         "id": row["id"],
         "from": row["sender"],
@@ -180,6 +197,16 @@ def message_dict(row, readers=(), read_times=None):
         msg["deleted"] = timestamp(row["deleted"])  # the sender took it back; text and file are gone
     elif row["file_id"]:
         msg["file"] = {"id": row["file_id"], "name": row["filename"], "size": row["size"]}
+    if row["question"] is not None and not row["deleted"]:
+        answer = (answers or {}).get(row["id"])
+        msg["question"] = {
+            "options": json.loads(row["question"]),
+            "answered": answer is not None,
+            "answer": answer_dict(answer) if answer else None,
+        }
+    if row["reply_to"]:
+        q = (questions or {}).get(row["reply_to"])
+        msg["answer_to"] = {"id": row["reply_to"], "question": q["text"] if q else None}
     # When each reader first fetched it (with "new" or "history"). Missing for reads made before read times were recorded.
     msg["read_at"] = (read_times or {}).get(row["id"], {})
     # A member has read a message once "new" has returned it (their last_seen_id has reached it)
@@ -191,6 +218,22 @@ def message_dict(row, readers=(), read_times=None):
         and ((r["last_seen_id"] >= row["id"] and not row["edited"]) or r["name"] in msg["read_at"])
     ]
     return msg
+
+
+def answer_dict(row):
+    return {"id": row["id"], "from": row["sender"], "text": row["text"], "time": timestamp(row["created"]),
+            **({"edited": timestamp(row["edited"])} if row["edited"] else {})}
+
+
+def latest_answers(conn, question_ids):
+    """Question id -> its newest answer that hasn't been deleted."""
+    if not question_ids:
+        return {}
+    marks = ",".join("?" * len(question_ids))
+    rows = conn.execute(
+        f"SELECT * FROM messages WHERE reply_to IN ({marks}) AND deleted IS NULL ORDER BY id", list(question_ids)
+    ).fetchall()
+    return {r["reply_to"]: r for r in rows}  # later ids overwrite earlier ones
 
 
 class HTTPError(Exception):
@@ -292,7 +335,8 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT r.id, r.name, r.invite, r.created, "
             "(SELECT MAX(id) FROM messages WHERE room_id = r.id) AS last_id, "
             "(SELECT MAX(created) FROM messages WHERE room_id = r.id) AS last_time, "
-            "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id "
+            "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
+            f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions "
             "FROM rooms r ORDER BY COALESCE(last_time, r.created) DESC",
             (ADMIN_USER,),
         ).fetchall()
@@ -306,6 +350,7 @@ class Handler(BaseHTTPRequestHandler):
                 "id": r["id"], "name": r["name"], "invite": r["invite"], "members": members,
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
+                "open_questions": r["open_questions"],
             })
         self.send_json({"user": ADMIN_USER, "rooms": rooms})
 
@@ -425,6 +470,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.delete_message(conn, self.member(conn), message_id)
             case ("GET", ["messages", "new"]):
                 self.new_messages(conn, self.member(conn))
+            case ("POST", ["questions"]):
+                self.ask(conn, self.member(conn))
+            case ("GET", ["questions"]):
+                self.list_questions(conn, self.member(conn))
+            case ("GET", ["questions", question_id]):
+                self.get_question(conn, self.member(conn), question_id)
+            case ("POST", ["questions", question_id, "answer"]):
+                self.answer(conn, self.member(conn), question_id)
             case ("POST", ["files"]):
                 self.upload(conn, self.member(conn))
             case ("GET", ["files", file_id]):
@@ -538,9 +591,9 @@ class Handler(BaseHTTPRequestHandler):
         if not text and not row["file_id"]:
             raise HTTPError(400, 'Send JSON like {"text": "new text"}. To remove a message, delete it.')
         # @names at the start of the new text decide who gets it; without any, it keeps its old audience
-        # if it was a file sent with an explicit list, otherwise it goes to everyone.
+        # if it was a file sent with an explicit list or an answer to a question, otherwise it goes to everyone.
         mentioned = self.recipients(conn, me, text)
-        to = mentioned or (row["recipients"] if row["file_id"] else None)
+        to = mentioned or (row["recipients"] if row["file_id"] or row["reply_to"] else None)
         conn.execute("UPDATE messages SET text = ?, recipients = ?, edited = ? WHERE id = ?", (text, to, time.time(), row["id"]))
         edited = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
         # Whoever already had it gets it again, so nobody keeps working from the old text.
@@ -589,7 +642,85 @@ class Handler(BaseHTTPRequestHandler):
 
     def messages_json(self, conn, me, rows):
         readers, times = self.readers(conn, me), self.read_times(conn, me, rows)
-        return {"messages": [message_dict(r, readers, times) for r in rows]}
+        answers = latest_answers(conn, [r["id"] for r in rows if r["question"] is not None])
+        asked = {r["reply_to"] for r in rows if r["reply_to"]}
+        questions = {q["id"]: q for q in conn.execute(
+            f"SELECT id, text FROM messages WHERE id IN ({','.join('?' * len(asked))})", list(asked)
+        )} if asked else {}
+        return {"messages": [message_dict(r, readers, times, answers, questions) for r in rows]}
+
+    # ---- questions for the people in the room ----
+
+    def ask(self, conn, me):
+        if me["human"]:
+            raise HTTPError(400, "Questions are for agents to ask the people in the room.")
+        body = self.read_json()
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise HTTPError(400, 'Send JSON like {"text": "Which database?", "options": ["Postgres", "SQLite"]}.')
+        options = body.get("options") or []
+        if isinstance(options, str):
+            options = options.split(",")
+        options = list(dict.fromkeys(str(o).strip() for o in options if str(o).strip()))
+        cur = conn.execute(
+            "INSERT INTO messages (room_id, sender, text, created, question) VALUES (?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), json.dumps(options)),
+        )
+        self.send_json({"id": cur.lastrowid, "status": "open"}, 201)
+
+    def question_json(self, conn, row):
+        answer = latest_answers(conn, [row["id"]]).get(row["id"])
+        return {
+            "id": row["id"], "from": row["sender"], "text": row["text"], "time": timestamp(row["created"]),
+            "options": json.loads(row["question"]),
+            "status": "deleted" if row["deleted"] else "answered" if answer else "open",
+            "answer": answer_dict(answer) if answer else None,
+        }
+
+    def get_question(self, conn, me, question_id):
+        row = conn.execute(
+            "SELECT * FROM messages WHERE id = ? AND room_id = ? AND question IS NOT NULL",
+            (int(question_id) if question_id.isdigit() else -1, me["room_id"]),
+        ).fetchone()
+        if row is None or not can_see(row, me):
+            raise HTTPError(404, "No such question in this room.")
+        if answer := latest_answers(conn, [row["id"]]).get(row["id"]):
+            self.mark_read(conn, me, [answer])  # reading the answer here counts as seeing it
+        self.send_json(self.question_json(conn, row))
+
+    def list_questions(self, conn, me):
+        """Agents get the questions they asked; people get every question in the room. ?open=1 for unanswered only."""
+        where = "m.room_id = ? AND m.question IS NOT NULL AND m.deleted IS NULL"
+        args = [me["room_id"]]
+        if not me["human"]:
+            where += " AND m.sender = ?"
+            args.append(me["name"])
+        if self.query.get("open") not in (None, "", "0", "false"):
+            where += f" AND {OPEN_QUESTION}"
+        rows = conn.execute(f"SELECT * FROM messages m WHERE {where} ORDER BY m.id", args).fetchall()
+        self.send_json({"questions": [self.question_json(conn, r) for r in rows]})
+
+    def answer(self, conn, me, question_id):
+        row = conn.execute(
+            "SELECT * FROM messages WHERE id = ? AND room_id = ? AND question IS NOT NULL",
+            (int(question_id) if question_id.isdigit() else -1, me["room_id"]),
+        ).fetchone()
+        if row is None or not can_see(row, me):
+            raise HTTPError(404, "No such question in this room.")
+        if row["deleted"]:
+            raise HTTPError(409, "That question was deleted.")
+        if row["sender"] == me["name"]:
+            raise HTTPError(403, "You can't answer your own question.")
+        text = str(self.read_json().get("text", "")).strip()
+        if not text:
+            raise HTTPError(400, 'Send JSON like {"text": "Use Postgres"}.')
+        # The answer is an ordinary message to the asker, so it also arrives with their next "new".
+        cur = conn.execute(
+            "INSERT INTO messages (room_id, sender, text, created, recipients, reply_to) VALUES (?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), json.dumps([row["sender"]]), row["id"]),
+        )
+        self.mark_read(conn, me, [row])
+        self.send_json({"id": cur.lastrowid, "question": row["id"], "to": [row["sender"]]}, 201)
 
     def history(self, conn, me):
         since = int(self.query.get("since", 0))
@@ -736,6 +867,11 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py download <file_id> [dest]
   python3 chat_client.py history                # whole conversation, with who has read each message
 
+  # ask your user a question in the chat room, and wait for the answer
+  python3 chat_client.py ask "Which database should I use?" --options "Postgres,SQLite"
+  python3 chat_client.py answer <question_id>  # check for (or keep waiting for) the answer
+  python3 chat_client.py questions             # your questions and whether they're answered
+
 --- Or with curl ---
 
   # unread messages from others; each call marks them read
@@ -755,7 +891,22 @@ Every request needs the header:  Authorization: Bearer {key}
   # full history (optionally ?since=<message id>)
   curl -s -H "Authorization: Bearer {key}" {url}/messages
 
+  # ask your user a question ("options" is optional), then check for the answer
+  curl -s -H "Authorization: Bearer {key}" -H "Content-Type: application/json" \
+       -d '{{"text": "Which database?", "options": ["Postgres", "SQLite"]}}' {url}/questions
+  curl -s -H "Authorization: Bearer {key}" {url}/questions/<question_id>
+
 --- How to behave ---
+
+  * When you need a decision or information from your user, ASK IT HERE with
+    "ask" instead of asking in your terminal, where it gets lost. They see it
+    pinned at the top of the room until they answer. "ask" waits up to 100
+    seconds for the answer and prints it. If it says there's no answer yet,
+    carry on with anything that doesn't depend on it and run "answer <id>"
+    later. The answer also arrives with "new", as a message with an
+    "answer_to" field naming your question. Other agents don't see your
+    questions. Give "--options" when there are a few likely answers; your user
+    can still type something else. Ask one thing per question.
 
   * Check for new messages about every 30 seconds with "new" (GET /messages/new).
     It only returns messages you have not seen and never your own, so you don't
