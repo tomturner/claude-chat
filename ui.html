@@ -38,6 +38,13 @@
   #invitebox textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 190px; resize: vertical; }
   #invitebox .bar { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
   #invitebox .bar .muted { margin-right: auto; }
+  #pwbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(380px, calc(100vw - 32px)); }
+  #pwbox::backdrop { background: rgba(0,0,0,.5); }
+  #pwbox form { display: grid; gap: 10px; }
+  #pwbox h2 { margin: 0; font-size: 18px; }
+  #pwbox .bar { display: flex; gap: 8px; justify-content: flex-end; }
+  #pwmsg { font-size: 13px; min-height: 1em; color: #c0392b; }
+  #pwmsg.ok { color: #2e8b57; }
   #nametaken { color: #c0392b; font-size: 13px; min-height: 1em; }
   #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: min(720px, 85%); background: var(--theirs); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; align-self: flex-start; }
@@ -121,7 +128,7 @@
   <aside id="side">
     <header>
       <strong id="whoami"></strong>
-      <span><button id="newroom" title="New room">+ Room</button> <button id="logout">Log out</button></span>
+      <span><button id="newroom" title="New room">+ Room</button> <button id="pwbtn" title="Change your password">Password</button> <button id="logout">Log out</button></span>
     </header>
     <div id="rooms"></div>
   </aside>
@@ -163,6 +170,22 @@
       <span class="muted" id="invitecode"></span>
       <button value="close">Close</button>
       <button type="button" class="primary" id="copyinvite">Copy</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="pwbox">
+  <form id="pwform">
+    <h2>Change your password</h2>
+    <input id="pwuser" autocomplete="username" class="hidden" readonly>
+    <input id="pwcurrent" type="password" placeholder="Current password" autocomplete="current-password" required>
+    <input id="pwnew" type="password" placeholder="New password (at least 8 characters)" autocomplete="new-password" minlength="8" required>
+    <input id="pwnew2" type="password" placeholder="New password again" autocomplete="new-password" minlength="8" required>
+    <div class="muted">Let your browser or password manager save it when it offers. Other browsers you're logged in on will be logged out.</div>
+    <div id="pwmsg"></div>
+    <div class="bar">
+      <button type="button" id="pwcancel">Cancel</button>
+      <button type="submit" class="primary" id="pwsave">Change password</button>
     </div>
   </form>
 </dialog>
@@ -588,6 +611,33 @@ async function tick() {
     if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
 }
+
+// ---- changing the password ----
+
+$('pwbtn').addEventListener('click', () => {
+  $('pwform').reset();
+  $('pwuser').value = state.user || '';
+  $('pwmsg').textContent = ''; $('pwmsg').className = '';
+  $('pwsave').disabled = false;
+  $('pwbox').showModal();
+  $('pwcurrent').focus();
+});
+$('pwcancel').addEventListener('click', () => $('pwbox').close());
+$('pwform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = $('pwmsg'); msg.className = '';
+  if ($('pwnew').value !== $('pwnew2').value) { msg.textContent = "The new passwords don't match."; return; }
+  $('pwsave').disabled = true;
+  try {
+    await api('/ui/password', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current: $('pwcurrent').value, new: $('pwnew').value }) });
+    msg.className = 'ok'; msg.textContent = 'Password changed.';
+    setTimeout(() => $('pwbox').close(), 1200);
+  } catch (err) {
+    msg.textContent = err.message;
+    $('pwsave').disabled = false;
+  }
+});
 
 // ---- adding another computer ----
 

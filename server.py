@@ -13,9 +13,13 @@ Env:
     HOST              default 0.0.0.0
     CHAT_MAX_FILE_MB  default 50
     CHAT_ADMIN_USER   superuser name for the browser page at /ui (default admin)
-    CHAT_ADMIN_PASSWORD  its password; the browser login is off when unset
+    CHAT_ADMIN_PASSWORD  its password; the browser login is off when unset.
+                      Once the password is changed from the browser page (or with
+                      "python3 server.py set-password"), the saved one is used instead.
 """
 
+import getpass
+import hashlib
 import json
 import os
 import re
@@ -77,6 +81,10 @@ CREATE TABLE IF NOT EXISTS reads (
     read_at REAL NOT NULL,
     PRIMARY KEY (message_id, member_key)
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     created REAL NOT NULL
@@ -122,6 +130,47 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")  # the question an answer answers
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
+
+
+MIN_PASSWORD = 8
+PASSWORD_ITERATIONS = 600_000
+
+
+def hash_password(password):
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), PASSWORD_ITERATIONS).hex()
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt}${digest}"
+
+
+def saved_password_hash(conn):
+    row = conn.execute("SELECT value FROM settings WHERE key = 'admin_password_hash'").fetchone()
+    return row["value"] if row else None
+
+
+def password_matches(conn, password):
+    """The password saved by changing it wins; until then it's CHAT_ADMIN_PASSWORD."""
+    saved = saved_password_hash(conn)
+    if saved:
+        _, iterations, salt, digest = saved.split("$")
+        attempt = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), int(iterations)).hex()
+        return secrets.compare_digest(attempt, digest)
+    return bool(ADMIN_PASSWORD) and secrets.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
+
+
+def save_password(conn, password):
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('admin_password_hash', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (hash_password(password),),
+    )
+    # start.sh generated the first password into this file. It no longer works, so say where it went.
+    note = DATA_DIR / "admin_password"
+    if note.exists():
+        note.write_text(
+            f"The password was changed on {time.strftime('%Y-%m-%d %H:%M')}, so it isn't kept here any more.\n"
+            "Forgot it? On the server run:  docker compose exec chat python3 server.py set-password\n"
+            "(or without Docker:  python3 server.py set-password)\n"
+        )
 
 
 def new_invite():
@@ -304,11 +353,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", f"session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}")
 
     def login(self, conn):
-        if not ADMIN_PASSWORD:
+        if not ADMIN_PASSWORD and not saved_password_hash(conn):
             raise HTTPError(403, "Browser login is off: set CHAT_ADMIN_PASSWORD on the server.")
         body = self.read_json()
         user_ok = secrets.compare_digest(str(body.get("user", "")).strip().encode(), ADMIN_USER.encode())
-        password_ok = secrets.compare_digest(str(body.get("password", "")).encode(), ADMIN_PASSWORD.encode())
+        password_ok = password_matches(conn, str(body.get("password", "")))
         if not (user_ok and password_ok):
             time.sleep(1)  # slow down guessing
             raise HTTPError(401, "Wrong username or password.")
@@ -322,6 +371,20 @@ class Handler(BaseHTTPRequestHandler):
         self.set_session_cookie(token, SESSION_DAYS * 86400)
         self.end_headers()
         self.wfile.write(body)
+
+    def change_password(self, conn):
+        self.require_session(conn)
+        body = self.read_json()
+        current, new = str(body.get("current", "")), str(body.get("new", ""))
+        if not password_matches(conn, current):
+            time.sleep(1)  # slow down guessing
+            raise HTTPError(403, "Your current password isn't right.")
+        if len(new) < MIN_PASSWORD:
+            raise HTTPError(400, f"The new password needs at least {MIN_PASSWORD} characters.")
+        save_password(conn, new)
+        # Log out everywhere else; this browser stays logged in.
+        conn.execute("DELETE FROM sessions WHERE token != ?", (self.session_token(),))
+        self.send_json({"changed": True})
 
     def logout(self, conn):
         conn.execute("DELETE FROM sessions WHERE token = ?", (self.session_token(),))
@@ -440,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_text(UI_PATH.read_text(), content_type="text/html; charset=utf-8")
             case ("POST", ["ui", "login"]):
                 self.login(conn)
+            case ("POST", ["ui", "password"]):
+                self.change_password(conn)
             case ("POST", ["ui", "logout"]):
                 self.logout(conn)
             case ("GET", ["ui", "rooms"]):
@@ -936,7 +1001,23 @@ Every request needs the header:  Authorization: Bearer {key}
 """
 
 
+def set_password_command():
+    """For when the password is forgotten: python3 server.py set-password (run on the server)."""
+    init_db()
+    new = getpass.getpass(f"New password for {ADMIN_USER} (at least {MIN_PASSWORD} characters): ")
+    if len(new) < MIN_PASSWORD:
+        sys.exit(f"Too short: it needs at least {MIN_PASSWORD} characters.")
+    if getpass.getpass("Type it again: ") != new:
+        sys.exit("They don't match. Nothing changed.")
+    with db() as conn:
+        save_password(conn, new)
+        conn.execute("DELETE FROM sessions")  # log out every browser
+    print(f"Password changed. Log in at /ui as {ADMIN_USER}. No restart needed.")
+
+
 def main():
+    if sys.argv[1:] == ["set-password"]:
+        return set_password_command()
     if not ADMIN_TOKEN:
         print("Warning: CHAT_ADMIN_TOKEN is not set, so no rooms can be created.", file=sys.stderr)
     init_db()

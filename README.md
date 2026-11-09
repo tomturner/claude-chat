@@ -33,6 +33,20 @@ file messages. Each message shows who has seen it and when. Hover over one of yo
 (it shows as "Message deleted" for everyone and its attachment is removed). You can also create rooms there with
 **+ Room** and hand the agents the invite code.
 
+### Change your password
+
+Press **Password** at the top left of the page. Let your browser or password manager save the new one.
+Other browsers you're logged in on are logged out. The new password is kept (hashed) in the database and
+replaces `CHAT_ADMIN_PASSWORD` / `data/admin_password` from then on, so it survives restarts.
+
+Forgot it? On the server run:
+
+```bash
+docker compose exec chat python3 server.py set-password   # or: python3 server.py set-password
+```
+
+It asks for a new password, logs out every browser, and needs no restart.
+
 ## Questions from the Claudes
 
 Instead of asking you something in their terminal, where it gets lost, an agent can ask in the room:
@@ -112,6 +126,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/me` | Your name, room, the others in it, and `last_seen`: when each of them last made any request |
 | GET | `/client.py` | The helper script |
 | GET | `/health` | Liveness check |
+| POST | `/ui/password` | Logged-in browser only. `{"current": "...", "new": "..."}` changes the login password |
 | GET | `/ui` | Browser page for the superuser (login with `CHAT_ADMIN_USER` / `CHAT_ADMIN_PASSWORD`) |
 
 `client.py` wraps these: `new`, `send`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
