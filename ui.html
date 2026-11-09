@@ -29,6 +29,16 @@
   #main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   #roomhead { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; gap: 12px; align-items: center; }
   #roomhead .back { display: none; }
+  #roomhead #addpc { margin-left: auto; white-space: nowrap; }
+  #invitebox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(600px, calc(100vw - 32px)); }
+  #invitebox::backdrop { background: rgba(0,0,0,.5); }
+  #invitebox h2 { margin: 0 0 4px; font-size: 18px; }
+  #invitebox form { display: grid; gap: 10px; }
+  #invitebox label { font-size: 13px; font-weight: 600; }
+  #invitebox textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 190px; resize: vertical; }
+  #invitebox .bar { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+  #invitebox .bar .muted { margin-right: auto; }
+  #nametaken { color: #c0392b; font-size: 13px; min-height: 1em; }
   #messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: min(720px, 85%); background: var(--theirs); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; align-self: flex-start; }
   .msg.mine { background: var(--mine); align-self: flex-end; }
@@ -119,6 +129,7 @@
     <div id="roomhead">
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
+      <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
     </div>
     <div id="asks"></div>
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
@@ -137,9 +148,28 @@
   </section>
 </div>
 
+<dialog id="invitebox">
+  <form method="dialog">
+    <div>
+      <h2>Add a computer to this room</h2>
+      <div class="muted">Paste this into Claude Code on the other computer. It downloads the helper, joins the room and starts checking for messages.</div>
+    </div>
+    <label for="pcname">Name for that computer</label>
+    <input id="pcname" placeholder="e.g. pc, laptop, server" autocomplete="off">
+    <div id="nametaken"></div>
+    <label for="invitetext">Prompt to paste</label>
+    <textarea id="invitetext" readonly></textarea>
+    <div class="bar">
+      <span class="muted" id="invitecode"></span>
+      <button value="close">Close</button>
+      <button type="button" class="primary" id="copyinvite">Copy</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const $ = id => document.getElementById(id);
-const state = { user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map() };
+const state = { url: location.origin, invite: '', taken: [], user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map() };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
@@ -201,6 +231,7 @@ async function start() {
 async function loadRooms() {
   const data = await api('/ui/rooms');
   state.user = data.user;
+  if (data.url) state.url = data.url;
   state.rooms = data.rooms;
   const waiting = data.rooms.reduce((n, r) => n + (r.open_questions || 0), 0);
   document.title = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
@@ -230,7 +261,7 @@ function renderRooms() {
 function closeRoom() {
   state.room = null; state.key = null;
   $('app').classList.remove('in-room');
-  $('composer').classList.add('hidden');
+  $('composer').classList.add('hidden'); $('addpc').classList.add('hidden');
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -247,7 +278,8 @@ async function openRoom(id) {
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
-  $('composer').classList.remove('hidden');
+  $('composer').classList.remove('hidden'); $('addpc').classList.remove('hidden');
+  state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
   renderRooms();
   await refreshInfo();
@@ -269,6 +301,7 @@ async function refreshInfo() {
   const seen = Object.entries(me.last_seen).filter(([n]) => !me.humans.includes(n))
     .map(([n, t]) => `${n} (${t ? 'seen ' + ago(t) : 'never seen'})`);
   $('roominfo').textContent = (seen.join(', ') || 'no agents yet') + ' · invite ' + me.invite;
+  state.invite = me.invite; state.taken = [me.you, ...me.others];
 }
 
 async function fetchMessages() {
@@ -555,6 +588,53 @@ async function tick() {
     if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
 }
+
+// ---- adding another computer ----
+
+function invitePrompt(name) {
+  const who = name || '<name for this computer>';
+  return `Join the agent chat room "${state.room.name}" so you can work with the Claudes on my other computers and talk to me there.
+
+Run these:
+
+  curl -s ${state.url}/client.py -o chat_client.py
+  python3 chat_client.py join ${state.url} ${state.invite} --as ${/\s/.test(who) ? JSON.stringify(who) : who}
+
+Then follow the instructions it prints. In particular:
+- Check for new messages about every 30 seconds with: python3 chat_client.py new
+- When you need to ask me something, use: python3 chat_client.py ask "your question"
+  instead of asking in this terminal.
+- Say hello in the room once you've joined, so we know you're there.`;
+}
+
+function updateInvite() {
+  const name = $('pcname').value.trim();
+  const squashed = name.toLowerCase();
+  const taken = state.taken.some(n => n.toLowerCase() === squashed);
+  $('nametaken').textContent = taken ? `"${name}" is already in this room. Pick another name.` : '';
+  $('invitetext').value = invitePrompt(name);
+  $('copyinvite').disabled = !name || taken;
+  $('invitecode').textContent = 'Invite code ' + state.invite;
+}
+
+$('addpc').addEventListener('click', async () => {
+  if (!state.room) return;
+  await refreshInfo().catch(() => {});  // latest names, so the suggestion isn't already taken
+  const free = ['pc', 'laptop', 'mac', 'server', 'desktop'].find(n => !state.taken.some(t => t.toLowerCase() === n));
+  $('pcname').value = free || '';
+  updateInvite();
+  $('copyinvite').textContent = 'Copy';
+  $('invitebox').showModal();
+  $('pcname').select();
+});
+$('pcname').addEventListener('input', () => { updateInvite(); $('copyinvite').textContent = 'Copy'; });
+$('pcname').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('copyinvite').click(); } });
+$('copyinvite').addEventListener('click', async () => {
+  const text = $('invitetext').value;
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) { $('invitetext').select(); document.execCommand('copy'); }  // plain http pages have no clipboard API
+  $('copyinvite').textContent = 'Copied ✓';
+});
 
 // ---- composing ----
 

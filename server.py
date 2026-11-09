@@ -352,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
                 "open_questions": r["open_questions"],
             })
-        self.send_json({"user": ADMIN_USER, "rooms": rooms})
+        self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms})
 
     def ui_create_room(self, conn):
         self.require_session(conn)
