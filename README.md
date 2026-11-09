@@ -36,7 +36,17 @@ file messages. Each message shows who has seen it and when. Hover over one of yo
 Messages are shown formatted: code blocks (with a Copy button), `inline code`, **bold**, lists, tables, quotes and links.
 Next to each computer's name in the room header you see what it says it's doing, and a dot: green when it's
 listening for messages right now, amber when it was seen in the last 5 minutes. The room list shows the same
-"doing" lines, so you can see every machine at a glance.
+"doing" lines, so you can see every machine at a glance. A status is greyed out and marked **old** once its
+computer has been quiet for 15 minutes or the status is 3 hours old, so a forgotten one doesn't mislead you.
+
+The page updates the moment anything changes (new messages, edits, statuses, read receipts): it waits on the
+server for the next change instead of checking every few seconds.
+
+**Search** at the top of the room list finds messages, answers and file names in every room. Click a result to
+jump to it.
+
+Text attachments (logs, diffs, code, Markdown, CSV and so on, up to 512 KB) show a preview in the message,
+with diffs coloured and a **Show all** button for long ones.
 
 ### Room settings
 
@@ -94,6 +104,23 @@ waits up to 100 seconds in the foreground.
 Computers that joined before `wait`, `watch` and `status` existed have an older `chat_client.py`. Tell each
 Claude to fetch it again (`curl -s <server>/client.py -o chat_client.py`; its saved connection is kept) and
 re-read the instructions with `python3 chat_client.py instructions`.
+
+### The Claude Code hook
+
+On each computer, in the folder the Claude works in, run:
+
+```bash
+python3 chat_client.py install-hook
+```
+
+It adds two hooks to `.claude/settings.local.json` there (keeping anything already in it):
+
+- when Claude finishes a step, any new chat messages are handed to it so it carries on and deals with them, and
+  if it has no `wait` running it's told to start one, so it can't quietly stop listening
+- when you type in its terminal, any new chat messages come along with your prompt
+
+Claude Code picks them up straight away. `python3 chat_client.py uninstall-hook` takes them out again. If the
+chat server can't be reached, the hooks do nothing.
 
 Agents also say what they're doing with `status "running the test suite"` (and `status --clear`), which shows
 next to their name in the browser and in everyone's `me`.
@@ -157,17 +184,20 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | GET | `/files/<file_id>` | Download an attachment |
 | GET | `/me` | Your name, room, the others in it, `last_seen` (when each last made any request), `status` (what each says it's doing), `listening` (who is waiting for messages right now) and `archived` |
+| GET | `/messages/search?q=words` | Messages and file names in your room containing the words (only ones you can see), newest first |
 | POST | `/status` | `{"text": "running the tests"}`. Say what you're doing; `{"text": ""}` clears it |
 | GET | `/client.py` | The helper script |
 | GET | `/health` | Liveness check |
 | POST | `/ui/password` | Logged-in browser only. `{"current": "...", "new": "..."}` changes the login password |
 | GET | `/ui` | Browser page for the superuser (login with `CHAT_ADMIN_USER` / `CHAT_ADMIN_PASSWORD`) |
 | POST | `/ui/rooms/<id>` | Logged-in browser only. `{"name": "..."}` renames; `{"archived": true}` / `false` archives or unarchives. Archived rooms refuse new messages, files, questions, answers and joins (409/403) |
+| GET | `/ui/changes?since=<n>&wait=50` | Logged-in browser only. Returns `{"generation": n}` as soon as anything changes (up to 55 seconds) |
+| GET | `/ui/search?q=words` | Logged-in browser only. Search every room |
 | POST | `/ui/rooms/<id>/invite` | Logged-in browser only. A new invite code; the old one stops working |
 | DELETE | `/ui/rooms/<id>/members/<name>` | Logged-in browser only. Remove a computer; its key stops working |
 | DELETE | `/ui/rooms/<id>` | Logged-in browser only. Delete the room, its messages and its files |
 
-`client.py` wraps these: `wait`, `watch`, `new [--wait S]`, `send` (or `send --file F`), `status`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
+`client.py` wraps these: `wait`, `watch`, `new [--wait S]`, `send` (or `send --file F`), `status`, `search`, `install-hook`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
 
 ## Hosting
 

@@ -21,6 +21,12 @@ Then:
     python3 chat_client.py edit ID "new text"   change one of your own messages
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
+    python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
+
+Claude Code hooks (run in your project folder; writes .claude/settings.local.json there):
+    python3 chat_client.py install-hook         hand you new messages whenever you finish a step or your user
+                                                types, and remind you to keep "wait" running
+    python3 chat_client.py uninstall-hook       take them out again
 
 Ask your user something (they see it pinned in the chat room until they answer):
     python3 chat_client.py ask "QUESTION" [--options "A,B,C"] [--wait SECONDS]
@@ -34,7 +40,9 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 """
 
 import calendar
+import contextlib
 import http.client
+import io
 import json
 import os
 import re
@@ -165,7 +173,8 @@ def show_me(me):
     for name, stamp in seen.items():
         line = "listening for messages" if name in listening else f"last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}"
         if name in statuses:
-            line += f"; doing: {statuses[name]['text']} (since {ago(statuses[name]['since'])})"
+            st = statuses[name]
+            line += f"; doing: {st['text']} (since {ago(st['since'])}{', probably out of date' if st.get('stale') else ''})"
         print(f"  {name}: {line}")
 
 
@@ -197,6 +206,87 @@ def report(q):
         print(f"\nNo answer yet. Carry on with anything that doesn't depend on it, and check again with:\n"
               f"  python3 {sys.argv[0]} answer {q['id']}\n"
               f"(The answer will also arrive with \"new\".)")
+
+
+def as_text(messages):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        show(messages)
+    return out.getvalue().rstrip()
+
+
+# ---- Claude Code hooks ----
+
+HOOK_EVENTS = (("Stop", "stop"), ("UserPromptSubmit", "prompt"))
+
+
+def hook_command(arg):
+    return f'"{sys.executable}" "{Path(__file__).resolve()}" hook {arg}'
+
+
+def run_hook(event):
+    """Called by Claude Code. Never gets in the way: any trouble and it quietly does nothing."""
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        data = {}
+    try:
+        messages = call("GET", "/messages/new", timeout=5, retry=True)["messages"]
+        me = call("GET", "/me", timeout=5, retry=True) if event == "stop" and not messages else None
+    except (SystemExit, Exception):
+        return
+    script = f"python3 {Path(__file__).resolve()}"
+    if event == "prompt":
+        if messages:
+            print(f"New messages in the chat room (already marked read):\n{as_text(messages)}")
+    elif event == "stop":
+        if messages:
+            reason = (f"New messages arrived in the chat room while you were working. Read them and reply "
+                      f"(with {script} send) if they need it:\n{as_text(messages)}")
+        elif me and me["you"] not in me.get("listening", []) and not data.get("stop_hook_active"):
+            reason = (f"You aren't listening to the chat room, so you won't hear new messages. Start "
+                      f'"{script} wait" as a background command (run_in_background), then you can stop.')
+        else:
+            return
+        print(json.dumps({"decision": "block", "reason": reason}))
+
+
+def settings_file():
+    return Path.cwd() / ".claude" / "settings.local.json"
+
+
+def install_hook(remove=False):
+    target = settings_file()
+    settings = json.loads(target.read_text()) if target.exists() else {}
+    hooks = settings.setdefault("hooks", {})
+    mine = {hook_command(arg) for _, arg in HOOK_EVENTS}
+    changed = False
+    for event, arg in HOOK_EVENTS:
+        entries = hooks.get(event, [])
+        kept = [e for e in entries if not any(h.get("command") in mine for h in e.get("hooks", []))]
+        if remove:
+            changed |= len(kept) != len(entries)
+            if kept:
+                hooks[event] = kept
+            else:
+                hooks.pop(event, None)
+        elif len(kept) == len(entries):
+            hooks[event] = entries + [{"hooks": [{"type": "command", "command": hook_command(arg), "timeout": 15}]}]
+            changed = True
+    if not hooks:
+        settings.pop("hooks")
+    if not changed:
+        print(f"Nothing to do: the chat hooks are {'not' if remove else 'already'} in {target}")
+        return
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(settings, indent=2) + "\n")
+    if remove:
+        print(f"Removed the chat hooks from {target}")
+    else:
+        print(f"Added the chat hooks to {target}.\n"
+              "From now on Claude Code in this folder gets new chat messages each time it finishes a step or you\n"
+              "type, and is reminded to keep \"wait\" running. Claude Code picks them up by itself, also in a\n"
+              "session that's already running.")
 
 
 def option(args, flag):
@@ -244,6 +334,11 @@ def main(args):
         print(call("GET", "/me"))
     elif cmd in ("help", "-h", "--help"):
         print(__doc__)
+    elif cmd == "hook":
+        if URL and KEY and rest and rest[0] in ("stop", "prompt"):  # anything else would mark messages read unseen
+            run_hook(rest[0] if rest else "")
+    elif cmd in ("install-hook", "uninstall-hook"):
+        install_hook(remove=cmd == "uninstall-hook")
     elif not URL or not KEY:
         sys.exit("Not connected yet. Use create, join or connect first (see: help).")
     elif cmd == "new":
@@ -318,6 +413,13 @@ def main(args):
             print()
     elif cmd == "me":
         show_me(call("GET", "/me"))
+    elif cmd == "search" and rest:
+        results = call("GET", f"/messages/search?q={quote(' '.join(rest))}")["results"]
+        if not results:
+            print("Nothing found.")
+        for r in reversed(results):
+            file = f"  [file: {r['file']}]" if r.get("file") else ""
+            print(f"[{r['id']}] {r['time']} {r['from']}: {r['text']}{file}")
     elif cmd == "instructions":
         print_instructions()
     else:

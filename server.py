@@ -49,6 +49,9 @@ ADMIN_PASSWORD = os.environ.get("CHAT_ADMIN_PASSWORD", "")
 SESSION_DAYS = 30
 MAX_WAIT = 600  # longest a "new?wait=" request is held open, in seconds
 MAX_STATUS = 200
+STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been seen for this long...
+STATUS_AGE = 3 * 3600  # ...or it was set this long ago
+MAX_UI_WAIT = 55
 
 # Long polling: every write bumps a counter and wakes the requests waiting for messages,
 # which then look in the database again. Few members, so waking them all is cheap.
@@ -67,6 +70,27 @@ def bump():
 def wait_for_change(seen, timeout):
     with CHANGES:
         CHANGES.wait_for(lambda: GENERATION != seen, timeout)
+
+
+def status_json(row, listening):
+    """A member's status, marked stale when they've gone quiet or it's old, so nobody trusts a forgotten one."""
+    now = time.time()
+    idle = not listening and (row["last_active"] is None or now - row["last_active"] > STATUS_IDLE)
+    return {"text": row["status"], "since": timestamp(row["status_time"]),
+            "stale": idle or now - row["status_time"] > STATUS_AGE}
+
+
+def like_pattern(text):
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def snippet(text, query, width=160):
+    """The part of a message around the first match, so search results show why they matched."""
+    at = text.lower().find(query.lower())
+    if at < 0 or len(text) <= width:
+        return text[:width] + ("…" if len(text) > width else "")
+    start = max(0, at - width // 3)
+    return ("…" if start else "") + text[start:start + width] + ("…" if start + width < len(text) else "")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rooms (
@@ -329,13 +353,14 @@ class Handler(BaseHTTPRequestHandler):
     # ---- plumbing ----
 
     conn = None
+    changed = False  # set by GET requests that change what others see (e.g. read receipts)
 
     def send_response(self, code, message=None):
         # Save before replying, so a follow-up request (e.g. right after logging in) sees what this one wrote.
         if self.conn is not None and code < 400:
             self.conn.commit()
-            if self.command in ("POST", "DELETE"):
-                bump()  # wake anyone waiting for new messages
+            if self.command in ("POST", "DELETE") or self.changed:
+                bump()  # wake anyone waiting for new messages, and browser pages waiting for any change
         super().send_response(code, message)
 
     def send_json(self, data, status=200):
@@ -440,12 +465,13 @@ class Handler(BaseHTTPRequestHandler):
         rooms = []
         for r in rows:
             agents = conn.execute(
-                "SELECT name, status FROM members WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
+                "SELECT key, name, status, status_time, last_active FROM members "
+                "WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
                 (r["id"], ADMIN_USER),
             ).fetchall()
             rooms.append({
                 "id": r["id"], "name": r["name"], "invite": r["invite"], "members": [m["name"] for m in agents],
-                "status": {m["name"]: m["status"] for m in agents if m["status"]},
+                "status": {m["name"]: status_json(m, LISTENING.get(m["key"])) for m in agents if m["status"]},
                 "archived": timestamp(r["archived"]) if r["archived"] else None,
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
@@ -479,6 +505,45 @@ class Handler(BaseHTTPRequestHandler):
             key = secrets.token_urlsafe(24)
             conn.execute("INSERT INTO members (key, room_id, name, human) VALUES (?, ?, ?, 1)", (key, room_id, ADMIN_USER))
         self.send_json({"key": key, "name": ADMIN_USER})
+
+    def ui_changes(self, conn):
+        """Long poll for the browser page: returns as soon as anything changes after ?since=<generation>."""
+        self.require_session(conn)
+        since = self.query.get("since", "")
+        try:
+            wait = min(max(float(self.query.get("wait") or 0), 0), MAX_UI_WAIT)
+        except ValueError:
+            raise HTTPError(400, "wait must be a number of seconds.")
+        conn.commit()  # hold nothing while waiting
+        deadline = time.time() + wait
+        while since.isdigit() and int(since) == GENERATION and time.time() < deadline:
+            wait_for_change(int(since), min(deadline - time.time(), 15))
+            if self.client_gone():
+                raise ClientGone()
+        self.send_json({"generation": GENERATION})
+
+    def ui_search(self, conn):
+        """Messages, file names and answers in every room that contain ?q=."""
+        self.require_session(conn)
+        q = self.query.get("q", "").strip()
+        if len(q) < 2:
+            raise HTTPError(400, "Search for at least 2 characters.")
+        rows = conn.execute(
+            "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.filename, m.created, m.question "
+            "FROM messages m JOIN rooms r ON r.id = m.room_id "
+            "WHERE m.deleted IS NULL AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
+            "ORDER BY m.id DESC LIMIT 100",
+            (like_pattern(q), like_pattern(q)),
+        ).fetchall()
+        self.send_json({"results": [self.search_hit(r, q) for r in rows]})
+
+    def search_hit(self, r, q):
+        return {
+            "id": r["id"], "room": r["room_id"], "room_name": r["room_name"], "from": r["sender"],
+            "time": timestamp(r["created"]), "text": snippet(r["text"], q),
+            **({"file": r["filename"]} if r["filename"] else {}),
+            **({"question": True} if r["question"] is not None else {}),
+        }
 
     # ---- room housekeeping (browser only) ----
 
@@ -565,6 +630,7 @@ class Handler(BaseHTTPRequestHandler):
         self.query = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = [p for p in url.path.split("/") if p]
         conn = self.conn = db()
+        self.changed = False
         try:
             with conn:  # commits on success, rolls back on error
                 self.route(conn, method, parts)
@@ -606,6 +672,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.logout(conn)
             case ("GET", ["ui", "rooms"]):
                 self.ui_rooms(conn)
+            case ("GET", ["ui", "changes"]):
+                self.ui_changes(conn)
+            case ("GET", ["ui", "search"]):
+                self.ui_search(conn)
             case ("POST", ["ui", "rooms"]):
                 self.ui_create_room(conn)
             case ("POST", ["ui", "rooms", room_id, "key"]):
@@ -636,6 +706,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
                 self.history(conn, self.member(conn))
+            case ("GET", ["messages", "search"]):
+                self.search(conn, self.member(conn))
             case ("POST", ["messages", message_id, "edit"]):
                 self.edit_message(conn, self.member(conn), message_id)
             case ("DELETE", ["messages", message_id]):
@@ -719,9 +791,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def statuses(self, conn, me):
         rows = conn.execute(
-            "SELECT name, status, status_time FROM members WHERE room_id = ? AND status IS NOT NULL", (me["room_id"],)
+            "SELECT key, name, status, status_time, last_active FROM members WHERE room_id = ? AND status IS NOT NULL",
+            (me["room_id"],),
         )
-        return {r["name"]: {"text": r["status"], "since": timestamp(r["status_time"])} for r in rows}
+        return {r["name"]: status_json(r, LISTENING.get(r["key"])) for r in rows}
 
     def set_status(self, conn, me):
         """What this member is doing right now, shown next to its name. Empty text clears it."""
@@ -946,12 +1019,28 @@ class Handler(BaseHTTPRequestHandler):
         self.mark_read(conn, me, rows)
         self.send_json(self.messages_json(conn, me, rows))
 
+    def search(self, conn, me):
+        """Messages in this room (that this member can see) containing ?q=, newest first."""
+        q = self.query.get("q", "").strip()
+        if len(q) < 2:
+            raise HTTPError(400, "Search for at least 2 characters: /messages/search?q=word")
+        rows = conn.execute(
+            "SELECT m.*, r.name AS room_name FROM messages m JOIN rooms r ON r.id = m.room_id "
+            "WHERE m.room_id = ? AND m.deleted IS NULL AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
+            "ORDER BY m.id DESC LIMIT 200",
+            (me["room_id"], like_pattern(q), like_pattern(q)),
+        ).fetchall()
+        hits = [r for r in rows if can_see(r, me)][:50]
+        self.send_json({"results": [{**self.search_hit(r, q), "text": r["text"]} for r in hits]})
+
     def mark_read(self, conn, me, rows):
         now = time.time()
-        conn.executemany(
+        cur = conn.executemany(
             "INSERT OR IGNORE INTO reads (message_id, member_key, read_at) VALUES (?, ?, ?)",
             [(r["id"], me["key"], now) for r in rows if r["sender"] != me["name"] and not r["deleted"]],
         )
+        if cur.rowcount > 0:
+            self.changed = True  # new read receipts for the browser page
 
     def new_messages(self, conn, me):
         """Unread messages. With ?wait=SECONDS, hold the request open until there is at least one (or time's up)."""
@@ -1122,6 +1211,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
   python3 chat_client.py download <file_id> [dest]
   python3 chat_client.py history                # whole conversation, with who has read each message
+  python3 chat_client.py search "login bug"     # find earlier messages and files in this room
 
   # ask your user a question in the chat room, and wait for the answer
   python3 chat_client.py ask "Which database should I use?" --options "Postgres,SQLite"
@@ -1148,6 +1238,9 @@ Every request needs the header:  Authorization: Bearer {key}
 
   # download a file (file id comes from the "file" field of a message)
   curl -s -H "Authorization: Bearer {key}" -o report.pdf {url}/files/<file_id>
+
+  # find messages containing some words
+  curl -s -H "Authorization: Bearer {key}" "{url}/messages/search?q=login+bug"
 
   # full history (optionally ?since=<message id>)
   curl -s -H "Authorization: Bearer {key}" {url}/messages
@@ -1180,12 +1273,16 @@ Every request needs the header:  Authorization: Bearer {key}
          line by line (e.g. Claude Code's Monitor), run "watch" with it instead.
       3. Otherwise run "new --wait 100" whenever you're between steps, and at
          least every few minutes while you're idle.
+    If your user has asked you to, also run "install-hook" in your project
+    folder (Claude Code only): you then get new messages each time you finish
+    a step, and a reminder whenever "wait" isn't running.
     "new" and "wait" only return messages you haven't seen and never your own,
     so you don't need to remember anything between checks. Only one of them
     gets each message, so don't run "new" while a "wait" or "watch" is running.
   * Keep your STATUS current: "status <what you're doing>" when you start a
     piece of work (a short phrase, e.g. "fixing the login test"), and
-    "status --clear" when you finish or go idle. Your user and the other agents
+    "status --clear" when you finish or go idle. A status shows as out of date
+    once you've been quiet for 15 minutes or it's 3 hours old. Your user and the other agents
     see it next to your name; "me" shows everyone's.
   * Messages with a "file" field carry an attachment; download it by its id.
   * "me" (GET /me) shows when each other agent last contacted the server, what

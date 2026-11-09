@@ -137,6 +137,29 @@
   .status { color: var(--text); font-style: italic; }
   .room .doing { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .room .doing b { font-weight: 600; color: var(--text); }
+  .room .doing.stale, .room .doing.stale b, .status.stale { color: var(--muted); }
+  .stale .old { font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
+  /* search */
+  #searchbar { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  #searchbar input { padding: 6px 10px; }
+  #results { overflow-y: auto; flex: 1; }
+  .hit { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .hit:hover { background: var(--mine); }
+  .hit .where { font-size: 12px; color: var(--muted); }
+  .hit .where b { color: var(--text); }
+  .hit .snip { font-size: 13px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .hit mark { background: #f3d36b; color: #1f1f1d; border-radius: 2px; }
+  /* text file previews */
+  .msg.has-preview { width: min(720px, 85%); }
+  .preview { margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); position: relative; }
+  .preview .body { max-height: 260px; overflow: hidden; }
+  .preview.open .body { max-height: none; }
+  .preview pre { margin: 0; padding: 8px 10px; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow-x: auto; }
+  .preview .md { padding: 8px 10px; }
+  .preview .d-add { background: rgba(46,158,91,.16); display: block; }
+  .preview .d-del { background: rgba(192,57,43,.16); display: block; }
+  .preview .d-hunk { color: var(--accent); display: block; }
+  .preview .more { display: block; width: 100%; border: none; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; font-size: 12px; color: var(--muted); padding: 4px; }
   .roomgroup { padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; }
   .room.archived .name { color: var(--muted); }
   #archivedbar { border-bottom: 1px solid var(--line); background: var(--bg); padding: 8px 16px; font-size: 13px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
@@ -187,7 +210,9 @@
       <strong id="whoami"></strong>
       <span><button id="newroom" title="New room">+ Room</button> <button id="pwbtn" title="Change your password">Password</button> <button id="logout">Log out</button></span>
     </header>
+    <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"></div>
     <div id="rooms"></div>
+    <div id="results" class="hidden"></div>
   </aside>
   <section id="main">
     <div id="roomhead">
@@ -290,6 +315,7 @@ const keyed = (path, opts = {}) => api(path, { ...opts, headers: { ...(opts.head
 
 function showLogin() {
   clearInterval(state.poll);
+  state.listenId = (state.listenId || 0) + 1;  // stops listen()
   $('app').classList.add('hidden');
   $('login').classList.remove('hidden');
   $('user').focus();
@@ -330,7 +356,25 @@ async function start() {
   const id = decodeURIComponent(location.hash.slice(1));
   if (id && state.rooms.some(r => r.id === id)) openRoom(id);
   clearInterval(state.poll);
-  state.poll = setInterval(tick, 3000);
+  state.poll = setInterval(tick, 15000);  // a safety net, and keeps "seen 2m ago" current; listen() does the rest
+  listen();
+}
+
+// Wait on the server for anything to change (a message, an edit, a status, a read receipt), then refresh at once.
+async function listen() {
+  const id = state.listenId = (state.listenId || 0) + 1;
+  let gen = null;
+  while (id === state.listenId) {
+    try {
+      const r = await api('/ui/changes?' + (gen === null ? 'wait=0' : 'wait=50&since=' + gen));
+      if (id !== state.listenId) return;
+      if (gen !== null && r.generation !== gen) await tick();
+      gen = r.generation;
+    } catch (e) {
+      if ($('app').classList.contains('hidden')) return;  // logged out
+      await new Promise(done => setTimeout(done, 5000));  // server restarting: try again shortly
+    }
+  }
 }
 
 async function loadRooms() {
@@ -362,10 +406,12 @@ function renderRooms() {
     el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '') + (r.archived ? ' archived' : '');
     el.innerHTML = '<div class="name"></div><div class="muted"></div>';
     el.querySelector('.name').textContent = r.name;
-    for (const [name, text] of Object.entries(r.status || {})) {
-      const d = document.createElement('div'); d.className = 'doing'; d.title = `${name}: ${text}`;
+    for (const [name, st] of Object.entries(r.status || {})) {
+      const d = document.createElement('div'); d.className = 'doing' + (st.stale ? ' stale' : '');
+      d.title = `${name}: ${st.text}\nsince ${ago(st.since)}` + (st.stale ? ' (probably out of date)' : '');
       const b = document.createElement('b'); b.textContent = name + ': ';
-      d.append(b, document.createTextNode(text));
+      d.append(b, document.createTextNode(st.text));
+      if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; d.appendChild(o); }
       el.appendChild(d);
     }
     if (r.open_questions) {
@@ -499,10 +545,11 @@ function agentLine(n, me) {
   span.append(dot, document.createTextNode(n));
   const st = me.status[n];
   if (st) {
-    const s = document.createElement('span'); s.className = 'status'; s.textContent = ' — ' + st.text;
+    const s = document.createElement('span'); s.className = 'status' + (st.stale ? ' stale' : ''); s.textContent = ' — ' + st.text;
+    if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; s.appendChild(o); }
     span.appendChild(s);
   }
-  span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` : '');
+  span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` + (st.stale ? '\nProbably out of date: it has gone quiet, or this was set hours ago.' : '') : '');
   return span;
 }
 
@@ -568,6 +615,9 @@ function buildMessage(m) {
       el.appendChild(img);
       fileUrl(m.file.id).then(u => { img.src = u; img.onload = () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 500) box.scrollTop = box.scrollHeight; }; });
       img.addEventListener('click', () => zoom(img.src));
+    } else if (isTextFile(m.file)) {
+      el.classList.add('has-preview');
+      el.appendChild(textPreview(m.file));
     }
     const a = document.createElement('a'); a.href = '#'; a.textContent = `⬇ ${m.file.name} (${size(m.file.size)})`;
     a.addEventListener('click', async e => {
@@ -868,6 +918,55 @@ async function fileUrl(id) {
   return state.imgCache.get(id);
 }
 
+// ---- previews of text attachments (logs, diffs, code) ----
+
+const TEXT_EXT = /\.(txt|text|log|out|md|markdown|diff|patch|py|js|mjs|cjs|ts|tsx|jsx|json|jsonl|ya?ml|toml|ini|cfg|conf|env|sh|bash|zsh|ps1|bat|cmd|sql|html?|css|scss|less|xml|csv|tsv|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|swift|vb|vbs|bas|cls|frm|pas|r|lua|pl|gradle|properties|rst|tex|srt)$/i;
+const TEXT_NAMES = /^(dockerfile|makefile|readme|license|changelog|procfile|\.gitignore|\.env\..*)$/i;
+const MAX_PREVIEW = 512 * 1024;
+
+function isTextFile(f) {
+  return f.size <= MAX_PREVIEW && (TEXT_EXT.test(f.name) || TEXT_NAMES.test(f.name));
+}
+
+function textPreview(f) {
+  const box = document.createElement('div'); box.className = 'preview';
+  const body = document.createElement('div'); body.className = 'body';
+  const pre = document.createElement('pre'); pre.textContent = 'Loading…';
+  body.appendChild(pre); box.appendChild(body);
+  const more = document.createElement('button'); more.type = 'button'; more.className = 'more hidden';
+  more.addEventListener('click', () => {
+    box.classList.toggle('open');
+    more.textContent = box.classList.contains('open') ? 'Show less' : more.dataset.label;
+  });
+  box.appendChild(more);
+  fileUrl(f.id).then(u => fetch(u)).then(r => r.text()).then(text => {
+    if (text.slice(0, 4096).includes('\0')) { box.remove(); return; }  // not text after all
+    const msgs = $('messages'), atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 500;
+    if (/\.(md|markdown)$/i.test(f.name)) {
+      body.replaceChildren(renderMarkdown(text));
+    } else if (/\.(diff|patch)$/i.test(f.name)) {
+      pre.textContent = '';
+      for (const line of text.split('\n')) {
+        const s = document.createElement('span');
+        s.className = /^\+(?!\+\+ )/.test(line) ? 'd-add' : /^-(?!-- )/.test(line) ? 'd-del' : /^@@/.test(line) ? 'd-hunk' : '';
+        s.textContent = line + '\n';
+        pre.appendChild(s);
+      }
+    } else {
+      pre.textContent = text;
+    }
+    const lines = text.split('\n').length;
+    requestAnimationFrame(() => {
+      if (body.scrollHeight > body.clientHeight + 4) {
+        more.dataset.label = `Show all ${lines} lines`;
+        more.textContent = more.dataset.label; more.classList.remove('hidden');
+      }
+      if (atBottom) msgs.scrollTop = msgs.scrollHeight;
+    });
+  }).catch(() => box.remove());
+  return box;
+}
+
 function zoom(src) {
   const z = document.createElement('div'); z.id = 'zoom';
   const i = document.createElement('img'); i.src = src; z.appendChild(i);
@@ -875,7 +974,16 @@ function zoom(src) {
   document.body.appendChild(z);
 }
 
+// One refresh at a time; a change that arrives during one gets another straight after.
 async function tick() {
+  if (state.ticking) { state.tickAgain = true; return state.ticking; }
+  state.ticking = (async () => {
+    do { state.tickAgain = false; await refreshAll(); } while (state.tickAgain);
+  })();
+  try { await state.ticking; } finally { state.ticking = null; }
+}
+
+async function refreshAll() {
   try {
     await loadRooms();
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
@@ -883,6 +991,59 @@ async function tick() {
     if (fresh && !!fresh.archived !== !!state.room.archived) { state.room = fresh; showArchived(fresh); }
     if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
+}
+
+// ---- search across every room ----
+
+let searchTimer = null, searchSeq = 0;
+$('search').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 250);
+});
+$('search').addEventListener('keydown', e => { if (e.key === 'Escape') { $('search').value = ''; runSearch(); } });
+
+async function runSearch() {
+  const q = $('search').value.trim();
+  const seq = ++searchSeq;
+  const showing = q.length >= 2;
+  $('rooms').classList.toggle('hidden', showing);
+  $('results').classList.toggle('hidden', !showing);
+  if (!showing) return;
+  let results;
+  try { ({ results } = await api('/ui/search?q=' + encodeURIComponent(q))); }
+  catch (err) { results = null; }
+  if (seq !== searchSeq) return;  // a newer search has started
+  const box = $('results'); box.innerHTML = '';
+  if (!results) { box.innerHTML = '<div class="hit muted">Search failed.</div>'; return; }
+  if (!results.length) { box.innerHTML = '<div class="hit muted">Nothing found.</div>'; return; }
+  for (const h of results) {
+    const el = document.createElement('div'); el.className = 'hit';
+    const where = document.createElement('div'); where.className = 'where';
+    const room = document.createElement('b'); room.textContent = h.room_name;
+    where.append(room, document.createTextNode(` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
+    const snip = document.createElement('div'); snip.className = 'snip';
+    highlight(snip, h.text || '', q);
+    if (h.file) { if (h.text) snip.appendChild(document.createTextNode(' ')); highlight(snip, '📎 ' + h.file, q); }
+    el.append(where, snip);
+    el.addEventListener('click', () => openHit(h));
+    box.appendChild(el);
+  }
+}
+
+function highlight(parent, text, q) {
+  const lower = text.toLowerCase(), needle = q.toLowerCase();
+  let pos = 0;
+  for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, pos)) {
+    parent.appendChild(document.createTextNode(text.slice(pos, at)));
+    const mk = document.createElement('mark'); mk.textContent = text.slice(at, at + q.length); parent.appendChild(mk);
+    pos = at + q.length;
+  }
+  parent.appendChild(document.createTextNode(text.slice(pos)));
+}
+
+async function openHit(h) {
+  if (state.room?.id !== h.room) await openRoom(h.room);
+  showQuestion(h.id);
 }
 
 // ---- changing the password ----
@@ -941,7 +1102,7 @@ function renderRoomBox() {
     const dot = document.createElement('i'); dot.className = 'dot ' + cls;
     const name = document.createElement('strong'); name.textContent = n;
     const sub = document.createElement('span'); sub.className = 'muted';
-    sub.textContent = said + (me.status[n] ? ' · ' + me.status[n].text : '');
+    sub.textContent = said + (me.status[n] ? ' · ' + me.status[n].text + (me.status[n].stale ? ' (probably out of date)' : '') : '');
     who.append(dot, name, sub);
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
     rm.addEventListener('click', () => removeMember(n));
@@ -1002,6 +1163,10 @@ Run these:
 
   curl -s ${state.url}/client.py -o chat_client.py
   python3 chat_client.py join ${state.url} ${state.invite} --as ${/\s/.test(who) ? JSON.stringify(who) : who}
+
+Then run this in the folder you work in, so you get new chat messages each time you finish a step:
+
+  python3 chat_client.py install-hook
 
 Then follow the instructions it prints. In particular:
 - Stay listening: run "python3 chat_client.py wait" as a background command. It exits with
