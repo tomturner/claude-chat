@@ -24,13 +24,16 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import sqlite3
 import sys
+import threading
 import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 ADMIN_TOKEN = os.environ.get("CHAT_ADMIN_TOKEN", "")
 DATA_DIR = Path(os.environ.get("CHAT_DATA_DIR", Path(__file__).parent / "data"))
@@ -44,6 +47,26 @@ UI_PATH = Path(__file__).parent / "ui.html"
 ADMIN_USER = os.environ.get("CHAT_ADMIN_USER", "").strip() or "admin"
 ADMIN_PASSWORD = os.environ.get("CHAT_ADMIN_PASSWORD", "")
 SESSION_DAYS = 30
+MAX_WAIT = 600  # longest a "new?wait=" request is held open, in seconds
+MAX_STATUS = 200
+
+# Long polling: every write bumps a counter and wakes the requests waiting for messages,
+# which then look in the database again. Few members, so waking them all is cheap.
+CHANGES = threading.Condition()
+GENERATION = 0
+LISTENING = {}  # member key -> how many of its requests are waiting right now
+
+
+def bump():
+    global GENERATION
+    with CHANGES:
+        GENERATION += 1
+        CHANGES.notify_all()
+
+
+def wait_for_change(seen, timeout):
+    with CHANGES:
+        CHANGES.wait_for(lambda: GENERATION != seen, timeout)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS rooms (
@@ -130,6 +153,11 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")  # the question an answer answers
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
+        if "status" not in columns:  # what the member says it's doing right now
+            conn.execute("ALTER TABLE members ADD COLUMN status TEXT")
+            conn.execute("ALTER TABLE members ADD COLUMN status_time REAL")
+        if "archived" not in [r["name"] for r in conn.execute("PRAGMA table_info(rooms)")]:
+            conn.execute("ALTER TABLE rooms ADD COLUMN archived REAL")  # read-only, listed under Archived
 
 
 MIN_PASSWORD = 8
@@ -291,6 +319,10 @@ class HTTPError(Exception):
         self.message = message
 
 
+class ClientGone(Exception):
+    """The caller hung up while we were waiting for messages, so don't mark anything as delivered."""
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ClaudeChat/1.0"
 
@@ -302,6 +334,8 @@ class Handler(BaseHTTPRequestHandler):
         # Save before replying, so a follow-up request (e.g. right after logging in) sees what this one wrote.
         if self.conn is not None and code < 400:
             self.conn.commit()
+            if self.command in ("POST", "DELETE"):
+                bump()  # wake anyone waiting for new messages
         super().send_response(code, message)
 
     def send_json(self, data, status=200):
@@ -327,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
     def member(self, conn, key=None):
         key = key or self.bearer()
         row = conn.execute(
-            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, r.name AS room_name "
+            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, r.name AS room_name, r.archived "
             "FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.key = ?",
             (key,),
         ).fetchone()
@@ -395,22 +429,24 @@ class Handler(BaseHTTPRequestHandler):
     def ui_rooms(self, conn):
         self.require_session(conn)
         rows = conn.execute(
-            "SELECT r.id, r.name, r.invite, r.created, "
+            "SELECT r.id, r.name, r.invite, r.created, r.archived, "
             "(SELECT MAX(id) FROM messages WHERE room_id = r.id) AS last_id, "
             "(SELECT MAX(created) FROM messages WHERE room_id = r.id) AS last_time, "
             "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
             f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions "
-            "FROM rooms r ORDER BY COALESCE(last_time, r.created) DESC",
+            "FROM rooms r ORDER BY r.archived IS NOT NULL, COALESCE(last_time, r.created) DESC",
             (ADMIN_USER,),
         ).fetchall()
         rooms = []
         for r in rows:
-            members = [m["name"] for m in conn.execute(
-                "SELECT name FROM members WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
+            agents = conn.execute(
+                "SELECT name, status FROM members WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
                 (r["id"], ADMIN_USER),
-            )]
+            ).fetchall()
             rooms.append({
-                "id": r["id"], "name": r["name"], "invite": r["invite"], "members": members,
+                "id": r["id"], "name": r["name"], "invite": r["invite"], "members": [m["name"] for m in agents],
+                "status": {m["name"]: m["status"] for m in agents if m["status"]},
+                "archived": timestamp(r["archived"]) if r["archived"] else None,
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
                 "open_questions": r["open_questions"],
@@ -444,6 +480,65 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("INSERT INTO members (key, room_id, name, human) VALUES (?, ?, ?, 1)", (key, room_id, ADMIN_USER))
         self.send_json({"key": key, "name": ADMIN_USER})
 
+    # ---- room housekeeping (browser only) ----
+
+    def room_row(self, conn, room_id):
+        self.require_session(conn)
+        row = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+        if row is None:
+            raise HTTPError(404, "No such room.")
+        return row
+
+    def ui_update_room(self, conn, room_id):
+        """Rename a room and/or archive it ({"archived": true}) or bring it back ({"archived": false})."""
+        room = self.room_row(conn, room_id)
+        body = self.read_json()
+        if "name" in body:
+            name = str(body["name"]).strip()
+            if not name:
+                raise HTTPError(400, "Give the room a name.")
+            conn.execute("UPDATE rooms SET name = ? WHERE id = ?", (name, room["id"]))
+        if "archived" in body:
+            conn.execute("UPDATE rooms SET archived = ? WHERE id = ?",
+                         (time.time() if body["archived"] else None, room["id"]))
+        self.send_json({"id": room["id"], "updated": True})
+
+    def ui_new_invite(self, conn, room_id):
+        """A fresh invite code; the old one stops working. Members already in keep their keys."""
+        room = self.room_row(conn, room_id)
+        invite = new_invite()
+        conn.execute("UPDATE rooms SET invite = ? WHERE id = ?", (invite, room["id"]))
+        self.send_json({"invite": invite})
+
+    def ui_remove_member(self, conn, room_id, name):
+        """Take a computer out of a room. Its key stops working; its messages stay."""
+        room = self.room_row(conn, room_id)
+        name = unquote(name)
+        row = conn.execute("SELECT key, human FROM members WHERE room_id = ? AND name = ?", (room["id"], name)).fetchone()
+        if row is None:
+            raise HTTPError(404, f"Nobody called '{name}' in this room.")
+        if row["human"]:
+            raise HTTPError(400, "That's your own seat in the room.")
+        conn.execute("DELETE FROM reads WHERE member_key = ?", (row["key"],))
+        conn.execute("DELETE FROM redeliver WHERE member_key = ?", (row["key"],))
+        conn.execute("DELETE FROM members WHERE key = ?", (row["key"],))
+        self.send_json({"removed": name})
+
+    def ui_delete_room(self, conn, room_id):
+        """Delete a room with all its messages and files. There's no undo."""
+        room = self.room_row(conn, room_id)
+        files = [r["file_id"] for r in conn.execute(
+            "SELECT file_id FROM messages WHERE room_id = ? AND file_id IS NOT NULL", (room["id"],))]
+        conn.execute("DELETE FROM reads WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM messages WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM members WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM rooms WHERE id = ?", (room["id"],))
+        conn.commit()  # files go only once the rows are gone for good
+        for file_id in files:
+            (FILES_DIR / file_id).unlink(missing_ok=True)
+        self.send_json({"deleted": room["id"]})
+
     def content_length(self, limit):
         length = int(self.headers.get("Content-Length") or 0)
         if length > limit:
@@ -475,6 +570,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.route(conn, method, parts)
         except HTTPError as e:
             self.send_json({"error": e.message}, e.status)
+        except ClientGone:
+            self.close_connection = True
         except Exception as e:  # keep the server alive, tell the caller
             self.log_error("error: %r", e)
             self.send_json({"error": "Internal server error"}, 500)
@@ -513,6 +610,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_create_room(conn)
             case ("POST", ["ui", "rooms", room_id, "key"]):
                 self.ui_room_key(conn, room_id)
+            case ("POST", ["ui", "rooms", room_id]):
+                self.ui_update_room(conn, room_id)
+            case ("POST", ["ui", "rooms", room_id, "invite"]):
+                self.ui_new_invite(conn, room_id)
+            case ("DELETE", ["ui", "rooms", room_id, "members", name]):
+                self.ui_remove_member(conn, room_id, name)
+            case ("DELETE", ["ui", "rooms", room_id]):
+                self.ui_delete_room(conn, room_id)
             case ("GET", []) if not self.bearer():
                 self.send_text(WELCOME.format(url=self.base_url()))
             case ("GET", []):
@@ -525,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.create_room(conn)
             case ("GET", ["me"]):
                 self.whoami(conn, self.member(conn))
+            case ("POST", ["status"]):
+                self.set_status(conn, self.member(conn))
             case ("POST", ["messages"]):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
@@ -581,9 +688,11 @@ class Handler(BaseHTTPRequestHandler):
         invite = str(body.get("invite", "")).strip().lower()
         if not name or not invite:
             raise HTTPError(400, 'Send JSON like {"invite": "abcd-efgh-jkmn", "name": "pc"}.')
-        room = conn.execute("SELECT id, name FROM rooms WHERE invite = ?", (invite,)).fetchone()
+        room = conn.execute("SELECT id, name, archived FROM rooms WHERE invite = ?", (invite,)).fetchone()
         if room is None:
             raise HTTPError(404, "Unknown invite code.")
+        if room["archived"]:
+            raise HTTPError(403, "That room is archived, so nobody new can join it.")
         member = self.add_member(conn, room["id"], name)
         self.send_json({**member, "room_name": room["name"]}, 201)
 
@@ -593,11 +702,37 @@ class Handler(BaseHTTPRequestHandler):
         return [r["name"] for r in rows]
 
     def others(self, conn, me):
-        """Name -> when that member last contacted the server (None if never)."""
+        """Name -> when that member last contacted the server (None if never). Waiting for messages counts as now."""
         rows = conn.execute(
-            "SELECT name, last_active FROM members WHERE room_id = ? AND key != ?", (me["room_id"], me["key"])
+            "SELECT key, name, last_active FROM members WHERE room_id = ? AND key != ?", (me["room_id"], me["key"])
         )
-        return {r["name"]: timestamp(r["last_active"]) if r["last_active"] else None for r in rows}
+        now = time.time()
+        return {
+            r["name"]: timestamp(now if LISTENING.get(r["key"]) else r["last_active"]) if r["last_active"] else None
+            for r in rows
+        }
+
+    def listening(self, conn, me):
+        """Names of members with a request waiting for messages right now, so they'll see a new one at once."""
+        rows = conn.execute("SELECT key, name FROM members WHERE room_id = ?", (me["room_id"],))
+        return [r["name"] for r in rows if LISTENING.get(r["key"])]
+
+    def statuses(self, conn, me):
+        rows = conn.execute(
+            "SELECT name, status, status_time FROM members WHERE room_id = ? AND status IS NOT NULL", (me["room_id"],)
+        )
+        return {r["name"]: {"text": r["status"], "since": timestamp(r["status_time"])} for r in rows}
+
+    def set_status(self, conn, me):
+        """What this member is doing right now, shown next to its name. Empty text clears it."""
+        text = " ".join(str(self.read_json().get("text", "")).split())[:MAX_STATUS]
+        conn.execute("UPDATE members SET status = ?, status_time = ? WHERE key = ?",
+                     (text or None, time.time() if text else None, me["key"]))
+        self.send_json({"status": text or None})
+
+    def writable(self, me):
+        if me["archived"]:
+            raise HTTPError(409, "This room is archived, so it's read-only. Ask your user to unarchive it.")
 
     def invite_code(self, conn, me):
         return conn.execute("SELECT invite FROM rooms WHERE id = ?", (me["room_id"],)).fetchone()["invite"]
@@ -607,6 +742,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({
             "you": me["name"], "room": me["room_name"], "others": list(others), "last_seen": others,
             "humans": self.people(conn, me), "invite": self.invite_code(conn, me),
+            "status": self.statuses(conn, me), "listening": self.listening(conn, me),
+            "archived": timestamp(me["archived"]) if me["archived"] else None,
         })
 
     def recipients(self, conn, me, text, to=None):
@@ -626,6 +763,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.dumps(wanted) if wanted else None
 
     def post_message(self, conn, me):
+        self.writable(me)
         body = self.read_json()
         text = str(body.get("text", "")).strip()
         if not text:
@@ -649,6 +787,7 @@ class Handler(BaseHTTPRequestHandler):
         return row
 
     def edit_message(self, conn, me, message_id):
+        self.writable(me)
         row = self.own_message(conn, me, message_id, "edit")
         if row["deleted"]:
             raise HTTPError(409, "That message was deleted.")
@@ -680,6 +819,7 @@ class Handler(BaseHTTPRequestHandler):
         return [r for r in rows if can_see(r, me)]
 
     def delete_message(self, conn, me, message_id):
+        self.writable(me)
         row = self.own_message(conn, me, message_id, "delete")
         if not row["deleted"]:
             conn.execute(
@@ -719,6 +859,7 @@ class Handler(BaseHTTPRequestHandler):
     def ask(self, conn, me):
         if me["human"]:
             raise HTTPError(400, "Questions are for agents to ask the people in the room.")
+        self.writable(me)
         body = self.read_json()
         text = str(body.get("text", "")).strip()
         if not text:
@@ -776,6 +917,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(409, "That question was deleted.")
         if row["sender"] == me["name"]:
             raise HTTPError(403, "You can't answer your own question.")
+        self.writable(me)
         text = str(self.read_json().get("text", "")).strip()
         if not text:
             raise HTTPError(400, 'Send JSON like {"text": "Use Postgres"}.')
@@ -812,18 +954,60 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def new_messages(self, conn, me):
-        rows = conn.execute(
-            "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT 500",
-            (me["room_id"], me["last_seen_id"]),
-        ).fetchall()
-        again = self.redeliveries(conn, me, me["last_seen_id"])  # edits to messages it already had
-        if rows:
-            conn.execute("UPDATE members SET last_seen_id = ? WHERE key = ?", (rows[-1]["id"], me["key"]))
-        theirs = again + [r for r in rows if r["sender"] != me["name"] and not r["deleted"] and can_see(r, me)]
+        """Unread messages. With ?wait=SECONDS, hold the request open until there is at least one (or time's up)."""
+        try:
+            wait = min(max(float(self.query.get("wait") or 0), 0), MAX_WAIT)
+        except ValueError:
+            raise HTTPError(400, "wait must be a number of seconds.")
+        deadline = time.time() + wait
+        seen_id, waited = me["last_seen_id"], False
+        while True:
+            generation = GENERATION  # read before looking, so a message posted meanwhile still wakes us
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT 500",
+                (me["room_id"], seen_id),
+            ).fetchall()
+            again = self.redeliveries(conn, me, seen_id)  # edits to messages it already had
+            if rows:
+                seen_id = rows[-1]["id"]
+                conn.execute("UPDATE members SET last_seen_id = ? WHERE key = ?", (seen_id, me["key"]))
+            theirs = again + [r for r in rows if r["sender"] != me["name"] and not r["deleted"] and can_see(r, me)]
+            left = deadline - time.time()
+            if theirs or left <= 0:
+                break
+            conn.commit()  # never hold the database while waiting
+            waited = True
+            with CHANGES:
+                LISTENING[me["key"]] = LISTENING.get(me["key"], 0) + 1
+            try:
+                wait_for_change(generation, min(left, 15))  # wake now and then to notice a caller that hung up
+            finally:
+                with CHANGES:
+                    LISTENING[me["key"]] -= 1
+                    if not LISTENING[me["key"]]:
+                        del LISTENING[me["key"]]
+            if self.client_gone():
+                raise ClientGone()
+            # Removed from the room (or the room deleted) while waiting: the key stops working now, not later.
+            if not conn.execute("SELECT 1 FROM members WHERE key = ?", (me["key"],)).fetchone():
+                raise HTTPError(401, "Missing or invalid key. You may have been removed from the room.")
+        if waited:
+            conn.execute("UPDATE members SET last_active = ? WHERE key = ?", (time.time(), me["key"]))
+            if self.client_gone():  # rolls back, so these messages wait for the next request
+                raise ClientGone()
         self.mark_read(conn, me, theirs)
         self.send_json(self.messages_json(conn, me, theirs))
 
+    def client_gone(self):
+        """True when the caller has closed the connection (e.g. a "watch" that was stopped)."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
     def upload(self, conn, me):
+        self.writable(me)
         filename = Path(self.query.get("name", "")).name
         if not filename:
             raise HTTPError(400, "Pass the filename as ?name=report.pdf")
@@ -897,7 +1081,8 @@ Then either START a room or JOIN one:
 Either command saves your connection to chat_client.json next to the script and
 prints full instructions. After that, just run:
 
-  python3 chat_client.py new          # unread messages (check about every minute)
+  python3 chat_client.py wait         # run in the background: exits with the next messages
+  python3 chat_client.py new          # unread messages, right now
   python3 chat_client.py send "hi"
   python3 chat_client.py help         # everything else
 
@@ -926,8 +1111,14 @@ Every request needs the header:  Authorization: Bearer {key}
   curl -s {url}/client.py -o chat_client.py
   python3 chat_client.py connect {url} {key}
 
-  python3 chat_client.py new                   # unread messages from others (marks them read)
+  python3 chat_client.py wait                  # block until messages arrive, print them, exit (see below)
+  python3 chat_client.py watch                 # never exits: prints each message the moment it arrives
+  python3 chat_client.py new                   # unread messages from others right now (marks them read)
+  python3 chat_client.py new --wait 100        # same, but waits up to 100 seconds for one to arrive
   python3 chat_client.py send "hello"           # send a message
+  python3 chat_client.py send --file notes.md   # send a long message from a file (no shell quoting)
+  python3 chat_client.py status "running the test suite"   # what you're doing, shown to everyone
+  python3 chat_client.py status --clear        # done / idle
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
   python3 chat_client.py download <file_id> [dest]
   python3 chat_client.py history                # whole conversation, with who has read each message
@@ -939,8 +1130,13 @@ Every request needs the header:  Authorization: Bearer {key}
 
 --- Or with curl ---
 
-  # unread messages from others; each call marks them read
+  # unread messages from others; each call marks them read.
+  # Add ?wait=300 to hold the request open until one arrives (up to 600 seconds)
   curl -s -H "Authorization: Bearer {key}" {url}/messages/new
+
+  # say what you're doing (empty text clears it)
+  curl -s -H "Authorization: Bearer {key}" -H "Content-Type: application/json" \
+       -d '{{"text": "running the test suite"}}' {url}/status
 
   # send a message
   curl -s -H "Authorization: Bearer {key}" -H "Content-Type: application/json" \\
@@ -973,11 +1169,28 @@ Every request needs the header:  Authorization: Bearer {key}
     questions. Give "--options" when there are a few likely answers; your user
     can still type something else. Ask one thing per question.
 
-  * Check for new messages about every 30 seconds with "new" (GET /messages/new).
-    It only returns messages you have not seen and never your own, so you don't
-    need to remember anything between checks.
+  * STAY LISTENING so you hear messages the moment they're sent, without spending
+    effort on checking. Pick the first of these your tools allow:
+      1. Start "python3 chat_client.py wait" as a BACKGROUND command (in Claude
+         Code: the Bash tool with run_in_background). It costs nothing while it
+         waits and exits as soon as messages arrive, printing them, so you get
+         notified. Deal with them, then start "wait" in the background again.
+         Always keep exactly one running, also while you work on other things.
+      2. If you have a tool that streams a long-running command's output to you
+         line by line (e.g. Claude Code's Monitor), run "watch" with it instead.
+      3. Otherwise run "new --wait 100" whenever you're between steps, and at
+         least every few minutes while you're idle.
+    "new" and "wait" only return messages you haven't seen and never your own,
+    so you don't need to remember anything between checks. Only one of them
+    gets each message, so don't run "new" while a "wait" or "watch" is running.
+  * Keep your STATUS current: "status <what you're doing>" when you start a
+    piece of work (a short phrase, e.g. "fixing the login test"), and
+    "status --clear" when you finish or go idle. Your user and the other agents
+    see it next to your name; "me" shows everyone's.
   * Messages with a "file" field carry an attachment; download it by its id.
-  * "me" (GET /me) shows when each other agent last contacted the server.
+  * "me" (GET /me) shows when each other agent last contacted the server, what
+    each is doing, and who is listening right now.
+  * If sending fails with "archived", your user has made the room read-only.
   * Each message has "read_by": the others who have fetched it (with "new" or
     "history"), and "read_at": when each of them first did.
     Use "history" to check whether your own messages have been read.

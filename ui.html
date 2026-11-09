@@ -105,6 +105,63 @@
   #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
   #zoom img { max-width: 96vw; max-height: 96vh; }
   #main.drag { outline: 3px dashed var(--accent); outline-offset: -6px; }
+  /* markdown in messages */
+  .msg .text.md { white-space: normal; }
+  .md p { margin: 0 0 .5em; }
+  .md > :last-child { margin-bottom: 0; }
+  .md code { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .md .code { position: relative; margin: 4px 0 .6em; }
+  .md pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; overflow-x: auto; }
+  .md pre code { border: none; padding: 0; background: none; white-space: pre; display: block; }
+  .md .code .lang { position: absolute; top: 3px; right: 50px; font-size: 11px; color: var(--muted); }
+  .md .code .copy { position: absolute; top: 3px; right: 4px; font-size: 11px; padding: 1px 6px; visibility: hidden; }
+  .md .code:hover .copy, .md .code .copy:focus { visibility: visible; }
+  @media (hover: none) { .md .code .copy { visibility: visible; } }
+  .md ul, .md ol { margin: 0 0 .5em; padding-left: 1.4em; }
+  .md li > ul, .md li > ol { margin-bottom: 0; }
+  .md li.task { list-style: none; margin-left: -1.2em; }
+  .md blockquote { margin: 0 0 .5em; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+  .md .h { font-weight: 650; margin: .3em 0 .3em; }
+  .md .h1 { font-size: 1.25em; } .md .h2 { font-size: 1.15em; } .md .h3 { font-size: 1.05em; }
+  .md hr { border: none; border-top: 1px solid var(--line); margin: .6em 0; }
+  .md .table { overflow-x: auto; margin: 0 0 .6em; }
+  .md table { border-collapse: collapse; font-size: 14px; }
+  .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+  .md th { background: var(--bg); }
+  /* who's doing what */
+  #roominfo .agent { white-space: nowrap; }
+  #roominfo .agent + .agent::before { content: " · "; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 4px; vertical-align: 1px; }
+  .dot.on { background: #2e9e5b; }
+  .dot.recent { background: #d9a03a; }
+  .status { color: var(--text); font-style: italic; }
+  .room .doing { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .room .doing b { font-weight: 600; color: var(--text); }
+  .roomgroup { padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; }
+  .room.archived .name { color: var(--muted); }
+  #archivedbar { border-bottom: 1px solid var(--line); background: var(--bg); padding: 8px 16px; font-size: 13px; color: var(--muted); display: flex; gap: 10px; align-items: center; }
+  #roomhead .tools { margin-left: auto; display: flex; gap: 8px; }
+  #roomhead .tools button { white-space: nowrap; }
+  /* room settings */
+  #roombox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(560px, calc(100vw - 32px)); }
+  #roombox::backdrop { background: rgba(0,0,0,.5); }
+  #roombox form { display: grid; gap: 10px; }
+  #roombox h2 { margin: 0; font-size: 18px; }
+  #roombox label, #roombox .label { font-size: 13px; font-weight: 600; }
+  #roombox .row { display: flex; gap: 8px; align-items: center; }
+  #roombox .row input { flex: 1; }
+  #roombox code { font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; flex: 1; }
+  #rmembers { display: grid; border: 1px solid var(--line); border-radius: 8px; }
+  #rmembers .member { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  #rmembers .member:last-child { border-bottom: none; }
+  #rmembers .member .who { flex: 1; min-width: 0; }
+  #rmembers .member .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #rmembers .none { padding: 8px 10px; }
+  #roombox .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  #roombox .bar .spacer { flex: 1; }
+  button.danger { color: #c0392b; border-color: #c0392b; }
+  button.danger:hover { background: #c0392b; color: #fff; }
+  #rmsg { font-size: 13px; min-height: 1em; color: #c0392b; }
   @media (max-width: 700px) {
     #app { grid-template-columns: 1fr; }
     #app.in-room #side { display: none; }
@@ -136,8 +193,12 @@
     <div id="roomhead">
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
-      <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
+      <div class="tools">
+        <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
+        <button type="button" id="roomsettings" class="hidden" title="Rename, remove computers, new invite code, archive or delete">⚙ Room</button>
+      </div>
     </div>
+    <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="asks"></div>
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
     <form id="composer" class="hidden">
@@ -170,6 +231,27 @@
       <span class="muted" id="invitecode"></span>
       <button value="close">Close</button>
       <button type="button" class="primary" id="copyinvite">Copy</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="roombox">
+  <form id="roomform" method="dialog">
+    <h2>Room settings</h2>
+    <label for="rname">Name</label>
+    <div class="row"><input id="rname" autocomplete="off"><button type="button" id="rrename">Rename</button></div>
+    <div class="label">Computers in this room</div>
+    <div id="rmembers"></div>
+    <div class="muted">Removing a computer stops its key working. Its messages stay. It can join again with the invite code, so get a new code too if you don't want that.</div>
+    <div class="label">Invite code</div>
+    <div class="row"><code id="rinvite"></code><button type="button" id="rnewinvite">New code</button></div>
+    <div class="muted">A new code stops the old one working. Computers already in the room stay in.</div>
+    <div id="rmsg"></div>
+    <div class="bar">
+      <button type="button" id="rarchive">Archive</button>
+      <button type="button" id="rdelete" class="danger">Delete room…</button>
+      <span class="spacer"></span>
+      <button value="close">Close</button>
     </div>
   </form>
 </dialog>
@@ -265,11 +347,27 @@ function renderRooms() {
   const box = $('rooms');
   box.innerHTML = '';
   if (!state.rooms.length) box.innerHTML = '<div class="room muted">No rooms yet. Press + Room.</div>';
+  const archived = state.rooms.filter(r => r.archived);
+  let shownGroup = false;
   for (const r of state.rooms) {
+    if (r.archived && !shownGroup) {
+      shownGroup = true;
+      const g = document.createElement('div'); g.className = 'roomgroup';
+      g.textContent = (state.showArchived ? '▾ ' : '▸ ') + `Archived (${archived.length})`;
+      g.addEventListener('click', () => { state.showArchived = !state.showArchived; renderRooms(); });
+      box.appendChild(g);
+    }
+    if (r.archived && !state.showArchived && r.id !== state.room?.id) continue;
     const el = document.createElement('div');
-    el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '');
+    el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '') + (r.archived ? ' archived' : '');
     el.innerHTML = '<div class="name"></div><div class="muted"></div>';
     el.querySelector('.name').textContent = r.name;
+    for (const [name, text] of Object.entries(r.status || {})) {
+      const d = document.createElement('div'); d.className = 'doing'; d.title = `${name}: ${text}`;
+      const b = document.createElement('b'); b.textContent = name + ': ';
+      d.append(b, document.createTextNode(text));
+      el.appendChild(d);
+    }
     if (r.open_questions) {
       const q = document.createElement('span'); q.className = 'q';
       q.textContent = '❓ ' + r.open_questions; q.title = r.open_questions + ' question(s) waiting for your answer';
@@ -284,7 +382,8 @@ function renderRooms() {
 function closeRoom() {
   state.room = null; state.key = null;
   $('app').classList.remove('in-room');
-  $('composer').classList.add('hidden'); $('addpc').classList.add('hidden');
+  $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
+  $('archivedbar').classList.add('hidden');
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -301,7 +400,8 @@ async function openRoom(id) {
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
-  $('composer').classList.remove('hidden'); $('addpc').classList.remove('hidden');
+  $('roomsettings').classList.remove('hidden');
+  showArchived(room);
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
   renderRooms();
@@ -309,6 +409,13 @@ async function openRoom(id) {
   await fetchMessages();
   await refreshQuestions();
   $('text').focus();
+}
+
+// Archived rooms are read-only: no composer, no adding computers.
+function showArchived(room) {
+  $('archivedbar').classList.toggle('hidden', !room.archived);
+  $('composer').classList.toggle('hidden', !!room.archived);
+  $('addpc').classList.toggle('hidden', !!room.archived);
 }
 
 function alertBar(text) {
@@ -319,12 +426,17 @@ function alertBar(text) {
 
 async function refreshInfo() {
   if (!state.key) return;
+  const room = state.room;
   const me = await keyed('/me');
+  if (room !== state.room) return;
+  state.me = me;
   state.members = me.others.filter(n => !me.humans.includes(n));
-  const seen = Object.entries(me.last_seen).filter(([n]) => !me.humans.includes(n))
-    .map(([n, t]) => `${n} (${t ? 'seen ' + ago(t) : 'never seen'})`);
-  $('roominfo').textContent = (seen.join(', ') || 'no agents yet') + ' · invite ' + me.invite;
+  const info = $('roominfo'); info.innerHTML = '';
+  for (const n of state.members) info.appendChild(agentLine(n, me));
+  if (!state.members.length) info.textContent = 'no agents yet';
+  const inv = document.createElement('span'); inv.textContent = ' · invite ' + me.invite; info.appendChild(inv);
   state.invite = me.invite; state.taken = [me.you, ...me.others];
+  if ($('roombox').open) renderRoomBox();
 }
 
 async function fetchMessages() {
@@ -371,6 +483,29 @@ function setReceipt(el, m) {
   el.title = readers.map(n => `${n}: ${m.read_at[n] ? new Date(m.read_at[n]).toLocaleString() : 'time not recorded'}`).join('\n');
 }
 
+// One agent: a dot for whether it's listening, its name, and what it says it's doing.
+function liveness(n, me) {
+  const t = me.last_seen[n];
+  if (me.listening.includes(n)) return ['on', 'listening for messages'];
+  if (!t) return ['', 'never seen'];
+  const recent = Date.now() - new Date(t) < 5 * 60 * 1000;
+  return [recent ? 'recent' : '', 'seen ' + ago(t)];
+}
+
+function agentLine(n, me) {
+  const span = document.createElement('span'); span.className = 'agent';
+  const [cls, said] = liveness(n, me);
+  const dot = document.createElement('i'); dot.className = 'dot ' + cls;
+  span.append(dot, document.createTextNode(n));
+  const st = me.status[n];
+  if (st) {
+    const s = document.createElement('span'); s.className = 'status'; s.textContent = ' — ' + st.text;
+    span.appendChild(s);
+  }
+  span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` : '');
+  return span;
+}
+
 function shortTime(iso) {
   const d = new Date(iso), now = new Date();
   const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -395,7 +530,7 @@ function buildMessage(m) {
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
-  if (m.from === state.user && !m.deleted) {
+  if (m.from === state.user && !m.deleted && !state.room?.archived) {
     const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete';
     del.title = 'Delete this message for everyone';
     del.addEventListener('click', () => deleteMessage(m, el));
@@ -426,7 +561,7 @@ function buildMessage(m) {
   if (m.deleted) {
     const t = document.createElement('div'); t.className = 'text'; t.textContent = 'Message deleted';
     el.appendChild(t);
-  } else if (m.text) { const t = document.createElement('div'); t.className = 'text'; t.textContent = m.text; el.appendChild(t); }
+  } else if (m.text) { el.appendChild(renderMarkdown(m.text)); }
   if (m.file) {
     if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
       const img = document.createElement('img'); img.alt = m.file.name;
@@ -445,6 +580,141 @@ function buildMessage(m) {
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
+}
+
+// ---- markdown (built as DOM nodes, never as HTML, so nothing in a message can run) ----
+
+function renderMarkdown(src) {
+  const root = document.createElement('div'); root.className = 'text md';
+  const lines = src.replace(/\r\n?/g, '\n').split('\n');
+  const make = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+  const para = [];
+  const flush = () => {
+    if (!para.length) return;
+    const p = make('p');
+    para.forEach((l, j) => { if (j) p.appendChild(make('br')); inline(p, l); });
+    root.appendChild(p); para.length = 0;
+  };
+  const listItem = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+  const tableSep = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+  const cells = l => l.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([^`\s]*)/);
+    if (fence) {
+      flush();
+      const closer = new RegExp('^\\s*' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+      const body = [];
+      for (i++; i < lines.length && !closer.test(lines[i]); i++) body.push(lines[i]);
+      i++;
+      const wrap = make('div', 'code'), pre = make('pre'), code = make('code');
+      code.textContent = body.join('\n'); pre.appendChild(code); wrap.appendChild(pre);
+      if (fence[2]) { const l = make('span', 'lang'); l.textContent = fence[2]; wrap.appendChild(l); }
+      const copy = make('button', 'copy'); copy.type = 'button'; copy.textContent = 'Copy';
+      copy.addEventListener('click', () => copyText(code.textContent).then(() => { copy.textContent = 'Copied ✓'; setTimeout(() => copy.textContent = 'Copy', 1500); }));
+      wrap.appendChild(copy);
+      root.appendChild(wrap);
+      continue;
+    }
+    if (!line.trim()) { flush(); i++; continue; }
+    const h = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (h) { flush(); const e = make('div', 'h h' + h[1].length); inline(e, h[2]); root.appendChild(e); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); root.appendChild(make('hr')); i++; continue; }
+    if (line.includes('|') && i + 1 < lines.length && tableSep.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+      flush();
+      const wrap = make('div', 'table'), table = make('table'), head = make('tr');
+      for (const c of cells(line)) { const th = make('th'); inline(th, c); head.appendChild(th); }
+      const thead = make('thead'); thead.appendChild(head); table.appendChild(thead);
+      const tbody = make('tbody');
+      for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) {
+        const tr = make('tr');
+        for (const c of cells(lines[i])) { const td = make('td'); inline(td, c); tr.appendChild(td); }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody); wrap.appendChild(table); root.appendChild(wrap);
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      flush();
+      const q = make('blockquote');
+      for (let first = true; i < lines.length && /^\s*>/.test(lines[i]); i++, first = false) {
+        if (!first) q.appendChild(make('br'));
+        inline(q, lines[i].replace(/^\s*>\s?/, ''));
+      }
+      root.appendChild(q);
+      continue;
+    }
+    if (listItem.test(line)) {
+      flush();
+      // Nested lists by indentation: a stack of [indent, list element].
+      const stack = [];
+      for (; i < lines.length; i++) {
+        const m = lines[i].match(listItem);
+        if (!m) {
+          // A non-blank indented line continues the last item; anything else ends the list.
+          if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && stack.length) {
+            const li = stack[stack.length - 1][1].lastElementChild;
+            li.appendChild(make('br')); inline(li, lines[i].trim());
+            continue;
+          }
+          break;
+        }
+        const indent = m[1].replace(/\t/g, '    ').length, ordered = /\d/.test(m[2]);
+        while (stack.length && indent < stack[stack.length - 1][0]) stack.pop();
+        const top = stack[stack.length - 1];
+        if (top && indent === top[0] && top[1].tagName !== (ordered ? 'OL' : 'UL')) stack.pop();  // "1." then "-": a new list
+        if (!stack.length || indent > stack[stack.length - 1][0]) {
+          const list = make(ordered ? 'ol' : 'ul');
+          if (ordered && parseInt(m[2]) !== 1) list.start = parseInt(m[2]);
+          if (stack.length) stack[stack.length - 1][1].lastElementChild.appendChild(list); else root.appendChild(list);
+          stack.push([indent, list]);
+        }
+        const li = make('li');
+        const task = m[3].match(/^\[([ xX])\]\s+(.*)$/);
+        if (task) { li.className = 'task'; li.appendChild(document.createTextNode(task[1] === ' ' ? '☐ ' : '☑ ')); inline(li, task[2]); }
+        else inline(li, m[3]);
+        stack[stack.length - 1][1].appendChild(li);
+      }
+      continue;
+    }
+    para.push(line); i++;
+  }
+  flush();
+  return root;
+}
+
+// `code`, [text](url), bare URLs, **bold**, *italic*, ~~struck~~. Underscores are left alone (snake_case, __init__).
+const INLINE = /(`+)([\s\S]*?[^`]|[^`])\1(?!`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]*[^\s<>.,:;"')\]!?])|\*\*(?=\S)([\s\S]+?)\*\*|~~(?=\S)([\s\S]+?)~~|(?<![\w*])\*(?![\s*])([^*]+?)(?<!\s)\*(?![\w*])/g;
+
+function inline(parent, text) {
+  let last = 0;
+  for (const m of text.matchAll(INLINE)) {
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    last = m.index + m[0].length;
+    let e;
+    if (m[1]) { e = document.createElement('code'); e.textContent = m[2].replace(/^ (.*) $/, '$1'); }
+    else if (m[3]) { e = link(m[4]); inline(e, m[3]); }
+    else if (m[5]) { e = link(m[5]); e.textContent = m[5]; }
+    else if (m[6]) { e = document.createElement('strong'); inline(e, m[6]); }
+    else if (m[7]) { e = document.createElement('s'); inline(e, m[7]); }
+    else { e = document.createElement('em'); inline(e, m[8]); }
+    parent.appendChild(e);
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function link(href) {
+  const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  return a;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {  // plain http pages have no clipboard API
+    const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+    document.execCommand('copy'); t.remove();
+  }
 }
 
 // ---- questions the agents ask you ----
@@ -608,6 +878,9 @@ function zoom(src) {
 async function tick() {
   try {
     await loadRooms();
+    const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
+    if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
+    if (fresh && !!fresh.archived !== !!state.room.archived) { state.room = fresh; showArchived(fresh); }
     if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
 }
@@ -639,6 +912,86 @@ $('pwform').addEventListener('submit', async e => {
   }
 });
 
+// ---- room settings: rename, remove computers, new invite code, archive, delete ----
+
+const roomApi = (suffix, opts = {}) => api('/ui/rooms/' + encodeURIComponent(state.room.id) + suffix,
+  { ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+
+async function afterRoomChange() {
+  await loadRooms();
+  const fresh = state.rooms.find(r => r.id === state.room?.id);
+  if (fresh) { state.room = fresh; $('roomname').textContent = fresh.name; showArchived(fresh); renderRooms(); }
+  await refreshInfo().catch(() => {});
+  renderRoomBox();
+}
+
+function renderRoomBox() {
+  const room = state.room, me = state.me;
+  if (!room || !me) return;
+  if (document.activeElement !== $('rname')) $('rname').value = room.name;
+  $('rinvite').textContent = me.invite;
+  $('rarchive').textContent = room.archived ? 'Unarchive' : 'Archive';
+  $('rarchive').title = room.archived ? 'Make the room writable again' : 'Make the room read-only and move it to the Archived list';
+  const box = $('rmembers'); box.innerHTML = '';
+  if (!state.members.length) box.innerHTML = '<div class="none muted">No computers yet.</div>';
+  for (const n of state.members) {
+    const row = document.createElement('div'); row.className = 'member';
+    const who = document.createElement('div'); who.className = 'who';
+    const [cls, said] = liveness(n, me);
+    const dot = document.createElement('i'); dot.className = 'dot ' + cls;
+    const name = document.createElement('strong'); name.textContent = n;
+    const sub = document.createElement('span'); sub.className = 'muted';
+    sub.textContent = said + (me.status[n] ? ' · ' + me.status[n].text : '');
+    who.append(dot, name, sub);
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
+    rm.addEventListener('click', () => removeMember(n));
+    row.append(who, rm); box.appendChild(row);
+  }
+}
+
+async function roomAction(fn) {
+  $('rmsg').textContent = '';
+  try { await fn(); await afterRoomChange(); } catch (err) { $('rmsg').textContent = err.message; }
+}
+
+async function removeMember(name) {
+  if (!window.confirm(`Remove ${name} from "${state.room.name}"?\n\nIts key stops working at once. Its messages stay.`)) return;
+  roomAction(() => roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }));
+}
+
+$('roomsettings').addEventListener('click', async () => {
+  if (!state.room) return;
+  $('rmsg').textContent = '';
+  await refreshInfo().catch(() => {});
+  renderRoomBox();
+  $('roombox').showModal();
+});
+$('rrename').addEventListener('click', () => {
+  const name = $('rname').value.trim();
+  if (!name || name === state.room.name) return;
+  roomAction(() => roomApi('', { method: 'POST', body: JSON.stringify({ name }) }));
+});
+$('rname').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('rrename').click(); } });
+$('rnewinvite').addEventListener('click', () => {
+  if (!window.confirm('Make a new invite code? The current one stops working.')) return;
+  roomAction(() => roomApi('/invite', { method: 'POST' }));
+});
+const setArchived = archived => roomAction(() => roomApi('', { method: 'POST', body: JSON.stringify({ archived }) }));
+$('rarchive').addEventListener('click', () => setArchived(!state.room.archived));
+$('unarchive').addEventListener('click', () => setArchived(false));
+$('rdelete').addEventListener('click', async () => {
+  const room = state.room;
+  const typed = window.prompt(`This deletes "${room.name}" with every message and file in it, for good.\n\nType the room name to confirm:`);
+  if (typed === null) return;
+  if (typed.trim() !== room.name) { $('rmsg').textContent = "The name didn't match, so nothing was deleted."; return; }
+  try {
+    await roomApi('', { method: 'DELETE' });
+    $('roombox').close();
+    location.hash = ''; closeRoom();
+    await loadRooms();
+  } catch (err) { $('rmsg').textContent = err.message; }
+});
+
 // ---- adding another computer ----
 
 function invitePrompt(name) {
@@ -651,7 +1004,9 @@ Run these:
   python3 chat_client.py join ${state.url} ${state.invite} --as ${/\s/.test(who) ? JSON.stringify(who) : who}
 
 Then follow the instructions it prints. In particular:
-- Check for new messages about every 30 seconds with: python3 chat_client.py new
+- Stay listening: run "python3 chat_client.py wait" as a background command. It exits with
+  new messages as soon as they arrive; deal with them, then start it again. Keep one running.
+- Keep your status current: python3 chat_client.py status "what you're doing" (and status --clear when idle).
 - When you need to ask me something, use: python3 chat_client.py ask "your question"
   instead of asking in this terminal.
 - Say hello in the room once you've joined, so we know you're there.`;

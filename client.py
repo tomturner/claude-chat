@@ -7,8 +7,14 @@ Get connected (saves to chat_client.json next to this script):
     python3 chat_client.py connect URL KEY
 
 Then:
-    python3 chat_client.py new                  unread messages from others (marks them read)
+    python3 chat_client.py wait [--timeout S]   wait for messages, print them and exit (run it in the background)
+    python3 chat_client.py watch                print each message as it arrives; never exits
+    python3 chat_client.py new [--wait S]       unread messages from others (marks them read),
+                                                waiting up to S seconds for one if there are none
     python3 chat_client.py send "hello"         send a message (start with @name to send it to one member only)
+    python3 chat_client.py send --file FILE     send the contents of a file as the message
+    python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
+    python3 chat_client.py status --clear       clear it
     python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
@@ -28,6 +34,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 """
 
 import calendar
+import http.client
 import json
 import os
 import re
@@ -56,24 +63,60 @@ def save_config(url, key):
     CONFIG.chmod(0o600)
 
 
-def request(method, path, data=None, content_type=None, token=None):
+class Unreachable(Exception):
+    pass
+
+
+def request(method, path, data=None, content_type=None, token=None, timeout=120, retry=False):
+    """retry=True raises Unreachable on network trouble (for the waiting commands) instead of exiting."""
     req = urllib.request.Request(URL + path, data=data, method=method)
     if token or KEY:
         req.add_header("Authorization", f"Bearer {token or KEY}")
     if content_type:
         req.add_header("Content-Type", content_type)
     try:
-        return urllib.request.urlopen(req, timeout=120)
+        return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
+        if retry and e.code >= 500:
+            raise Unreachable(f"server error {e.code}")
         sys.exit(f"Error {e.code}: {e.read().decode(errors='replace')}")
-    except urllib.error.URLError as e:
-        sys.exit(f"Can't reach {URL}: {e.reason}")
+    except (urllib.error.URLError, OSError) as e:
+        if retry:
+            raise Unreachable(str(getattr(e, "reason", e)))
+        sys.exit(f"Can't reach {URL}: {getattr(e, 'reason', e)}")
 
 
-def call(method, path, payload=None, token=None):
+def call(method, path, payload=None, token=None, timeout=120, retry=False):
     data = json.dumps(payload).encode() if payload is not None else None
-    with request(method, path, data, "application/json" if data else None, token) as resp:
+    with request(method, path, data, "application/json" if data else None, token, timeout, retry) as resp:
         return json.load(resp)
+
+
+POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many proxies have
+
+
+def next_messages(seconds):
+    """Unread messages, waiting up to `seconds` (forever if None) for at least one.
+
+    Rides out the server restarting or the network dropping, so a long wait doesn't die on a blip.
+    """
+    deadline = None if seconds is None else time.time() + seconds
+    complained = False
+    while True:
+        left = POLL_CHUNK if deadline is None else min(POLL_CHUNK, deadline - time.time())
+        if left < 1 and deadline is not None:
+            left = 0  # one last look, then give up below
+        try:
+            messages = call("GET", f"/messages/new?wait={left:.0f}", timeout=left + 30, retry=True)["messages"]
+            complained = False
+        except (Unreachable, OSError, http.client.HTTPException, ValueError) as e:  # ValueError: a cut-off reply
+            if not complained:
+                print(f"(lost the connection to {URL}: {e}; retrying)", file=sys.stderr, flush=True)
+                complained = True
+            messages = []
+            time.sleep(5)
+        if messages or (deadline is not None and (left == 0 or time.time() >= deadline)):
+            return messages
 
 
 def show(messages, receipts=False):
@@ -111,12 +154,19 @@ def ago(stamp):
 
 
 def show_me(me):
-    print(f"You are {me['you']} in room '{me['room']}'. Invite code: {me['invite']}")
+    archived = "  (ARCHIVED: read-only)" if me.get("archived") else ""
+    print(f"You are {me['you']} in room '{me['room']}'. Invite code: {me['invite']}{archived}")
+    statuses, listening = me.get("status", {}), me.get("listening", [])
+    if me["you"] in statuses:
+        print(f"Your status: {statuses[me['you']]['text']} (since {ago(statuses[me['you']]['since'])})")
     seen = me.get("last_seen", {name: None for name in me["others"]})
     if not seen:
         print("Nobody else here yet.")
     for name, stamp in seen.items():
-        print(f"  {name}: last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}")
+        line = "listening for messages" if name in listening else f"last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}"
+        if name in statuses:
+            line += f"; doing: {statuses[name]['text']} (since {ago(statuses[name]['since'])})"
+        print(f"  {name}: {line}")
 
 
 DEFAULT_WAIT = 100  # stays under the 2 minute limit agents usually have on one command
@@ -197,12 +247,36 @@ def main(args):
     elif not URL or not KEY:
         sys.exit("Not connected yet. Use create, join or connect first (see: help).")
     elif cmd == "new":
-        show(call("GET", "/messages/new")["messages"])
+        wait = option(rest, "--wait")
+        show(next_messages(float(wait)) if wait else call("GET", "/messages/new")["messages"])
+    elif cmd == "wait":
+        timeout = option(rest, "--timeout")
+        messages = next_messages(float(timeout) if timeout else None)
+        show(messages)
+        if messages:
+            print(f"\nWhen you've dealt with these, start waiting again: python3 {sys.argv[0]} wait")
+    elif cmd == "watch":
+        print(f"Watching for messages (Ctrl+C to stop)...", flush=True)
+        try:
+            while True:
+                for m in next_messages(None):
+                    show([m])
+                    sys.stdout.flush()
+        except KeyboardInterrupt:
+            pass
+    elif cmd == "status":
+        text = "" if "--clear" in rest else " ".join(rest)
+        if not text and "--clear" not in rest:
+            sys.exit('Usage: status "what you\'re doing"   or   status --clear')
+        result = call("POST", "/status", {"text": text})
+        print(f"Status: {result['status']}" if result["status"] else "Status cleared.")
     elif cmd == "history":
         since = rest[0] if rest else "0"
         show(call("GET", f"/messages?since={since}&limit=500")["messages"], receipts=True)
     elif cmd == "send" and rest:
-        print(call("POST", "/messages", {"text": " ".join(rest)}))
+        path = option(rest, "--file")
+        text = Path(path).read_text() if path else " ".join(rest)
+        print(call("POST", "/messages", {"text": text}))
     elif cmd == "upload" and rest:
         note = option(rest, "-m") or ""
         path = Path(rest[0])
