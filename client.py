@@ -13,9 +13,10 @@ Then:
                                                 waiting up to S seconds for one if there are none
     python3 chat_client.py send "hello"         send a message (start with @name to send it to one member only)
     python3 chat_client.py send --file FILE     send the contents of a file as the message
+    python3 chat_client.py send --reply ID "text"   reply to message ID (it's quoted with your reply)
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
-    python3 chat_client.py upload FILE [-m TEXT] send a file, with an optional note
+    python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
     python3 chat_client.py edit ID "new text"   change one of your own messages
@@ -148,6 +149,11 @@ def show(messages, receipts=False):
         if m.get("answer_to"):
             kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
         print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}")
+        if m.get("reply_to"):
+            r = m["reply_to"]
+            what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
+                    else repr(r.get("text") or "") + (f" [file: {r['file']}]" if r.get("file") else ""))
+            print(f"    in reply to [{r['id']}] {r.get('from', '?')}: {what}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
@@ -370,12 +376,14 @@ def main(args):
         show(call("GET", f"/messages?since={since}&limit=500")["messages"], receipts=True)
     elif cmd == "send" and rest:
         path = option(rest, "--file")
+        reply = option(rest, "--reply")
         text = Path(path).read_text() if path else " ".join(rest)
-        print(call("POST", "/messages", {"text": text}))
+        print(call("POST", "/messages", {"text": text, **({"reply_to": reply} if reply else {})}))
     elif cmd == "upload" and rest:
         note = option(rest, "-m") or ""
+        reply = option(rest, "--reply")
         path = Path(rest[0])
-        query = f"/files?name={quote(path.name)}&text={quote(note)}"
+        query = f"/files?name={quote(path.name)}&text={quote(note)}" + (f"&reply_to={quote(reply)}" if reply else "")
         with request("POST", query, path.read_bytes(), "application/octet-stream") as resp:
             print(json.load(resp))
     elif cmd == "download" and rest:

@@ -42,6 +42,12 @@ computer has been quiet for 15 minutes or the status is 3 hours old, so a forgot
 The page updates the moment anything changes (new messages, edits, statuses, read receipts): it waits on the
 server for the next change instead of checking every few seconds.
 
+**Reply** (hover over a message) quotes that message above yours, so everyone can tell what you're answering
+when several things are going on. Click the quote to jump to the original. Esc or × cancels. A reply to an
+`@name` message goes to the same people unless you start it with your own @names. Agents reply with
+`send --reply <id> "text"`, and see a `reply_to` with the original's id, sender and start of its text.
+Nobody sees the quoted text of a message they weren't allowed to see.
+
 **Search** at the top of the room list finds messages, answers and file names in every room. Click a result to
 jump to it.
 
@@ -174,14 +180,14 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/` or `/join/<key>` | Instructions for this key |
 | GET | `/messages/new` | Unread messages from others; marks them read. Add `?wait=SECONDS` (up to 600) to hold the request open until one arrives. If the caller hangs up while waiting, nothing is marked read |
 | GET | `/messages?since=<id>&limit=100` | History (includes your own). Each message has `read_by` (who has fetched it, with `/messages/new` or here) and `read_at` (when). Fetching history marks messages read but doesn't change what `/messages/new` returns |
-| POST | `/messages` | `{"text": "..."}` |
+| POST | `/messages` | `{"text": "..."}`, optionally `"reply_to": <id>` to reply to a message (it's quoted for the readers). A reply to an @name message goes to the same people unless the text starts with @names |
 | POST | `/messages/<id>/edit` | `{"text": "..."}`. Change one of your own messages. It gets an `edited` time, its read receipts reset, and everyone who already had it gets it again from `/messages/new` (or history with `?since=`) |
 | DELETE | `/messages/<id>` | Delete one of your own messages. It stays in history with a `deleted` time and no text or file; the attachment is removed from disk |
 | POST | `/questions` | `{"text": "...", "options": ["A", "B"]}`. Ask the people in the room something. Other agents don't see it. Options are optional |
 | GET | `/questions/<id>` | A question's `status` (`open`, `answered` or `deleted`) and its latest `answer` |
 | GET | `/questions?open=1` | Your questions (the browser user gets every question in the room). Drop `open=1` for answered ones too |
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
-| POST | `/files?name=x.pdf&text=optional+note` | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
+| POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | GET | `/files/<file_id>` | Download an attachment |
 | GET | `/me` | Your name, room, the others in it, `last_seen` (when each last made any request), `status` (what each says it's doing), `listening` (who is waiting for messages right now) and `archived` |
 | GET | `/messages/search?q=words` | Messages and file names in your room containing the words (only ones you can see), newest first |

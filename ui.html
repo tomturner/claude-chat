@@ -85,6 +85,12 @@
   .msg .gotanswer { margin-top: 8px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg .gotanswer .muted { display: block; }
   .msg .re { font-size: 12px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 6px; margin: 2px 0 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg .re.quote { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; border-left-color: var(--accent); }
+  .msg .re.quote b { color: var(--text); font-weight: 600; }
+  #replying { display: flex; gap: 8px; align-items: center; font-size: 13px; border-left: 3px solid var(--accent); padding: 2px 8px; background: var(--bg); border-radius: 4px; }
+  #replying .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  #replying .what b { color: var(--text); }
+  #replying button { padding: 0 8px; }
   .msg.flash { animation: flash 1.6s ease-out; }
   @keyframes flash { from { box-shadow: 0 0 0 6px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
@@ -229,6 +235,7 @@
     <form id="composer" class="hidden">
       <div id="pending"></div>
       <div id="suggest"></div>
+      <div id="replying" class="hidden"><span class="what"></span><button type="button" id="cancelreply" title="Don't reply to it (Esc)">×</button></div>
       <div id="target"></div>
       <div class="row">
         <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
@@ -442,6 +449,7 @@ async function openRoom(id) {
   const { key } = await api('/ui/rooms/' + encodeURIComponent(id) + '/key', { method: 'POST' }).catch(err => { alertBar(err.message); return {}; });
   if (!key) return;
   state.room = room; state.key = key; state.lastId = 0; state.pending = [];
+  state.replyTo = null; $('replying').classList.add('hidden');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
@@ -577,6 +585,12 @@ function buildMessage(m) {
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
+  if (!m.deleted && !m.question && !state.room?.archived) {
+    const reply = document.createElement('button'); reply.type = 'button'; reply.className = 'del'; reply.textContent = 'Reply';
+    reply.title = 'Reply to this message. It is quoted above your reply.';
+    reply.addEventListener('click', () => startReply(m));
+    meta.prepend(reply);
+  }
   if (m.from === state.user && !m.deleted && !state.room?.archived) {
     const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete';
     del.title = 'Delete this message for everyone';
@@ -598,6 +612,17 @@ function buildMessage(m) {
     el.appendChild(label);
   }
   el.appendChild(meta);
+  if (m.reply_to) {
+    const r = m.reply_to;
+    const re = document.createElement('div'); re.className = 're quote';
+    const who = document.createElement('b'); who.textContent = (r.from === state.user ? 'You' : r.from || '?') + ': ';
+    const what = r.deleted ? 'Message deleted' : r.hidden ? 'a message you can\'t see'
+      : (r.text || '') + (r.file ? (r.text ? ' ' : '') + '📎 ' + r.file : '');
+    re.append('↪ ', who, what);
+    re.title = 'Reply to this message. Click to show it.';
+    re.addEventListener('click', () => showQuestion(r.id));
+    el.appendChild(re);
+  }
   if (m.answer_to) {
     const re = document.createElement('div'); re.className = 're';
     re.textContent = '↪ ' + (m.answer_to.question || 'question ' + m.answer_to.id);
@@ -1278,7 +1303,7 @@ $('filepick').addEventListener('change', e => { [...e.target.files].forEach(addP
 $('text').addEventListener('keydown', e => {
   const first = $('suggest').querySelector('button');
   if (first && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) { e.preventDefault(); first.click(); return; }
-  if (e.key === 'Escape') { $('suggest').innerHTML = ''; return; }
+  if (e.key === 'Escape') { if ($('suggest').innerHTML) $('suggest').innerHTML = ''; else if (state.replyTo) cancelReply(); return; }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); }
 });
 $('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; updateTarget(); });
@@ -1302,10 +1327,39 @@ function leadingMentions(text) {
   }
 }
 
+// ---- replying to a particular message ----
+
+function startReply(m) {
+  state.replyTo = m;
+  const what = $('replying').querySelector('.what'); what.innerHTML = '';
+  const who = document.createElement('b'); who.textContent = 'Replying to ' + (m.from === state.user ? 'yourself' : m.from) + ': ';
+  what.append(who, (m.text || '').replace(/\s+/g, ' ') || (m.file ? '📎 ' + m.file.name : ''));
+  $('replying').classList.remove('hidden');
+  updateTarget();
+  $('text').focus();
+}
+
+function cancelReply() {
+  state.replyTo = null;
+  $('replying').classList.add('hidden');
+  updateTarget();
+}
+$('cancelreply').addEventListener('click', () => { cancelReply(); $('text').focus(); });
+
+// Who a message will reach: @names at the start, or else the same people as a private message it replies to.
+function audience(text) {
+  const { names, end } = leadingMentions(text);
+  const r = state.replyTo;
+  if (names.length || !r || !r.to) return { names, end, inherited: false };
+  return { names: [...new Set([r.from, ...r.to])].filter(n => n !== state.user), end, inherited: true };
+}
+
 function updateTarget() {
   const box = $('text'), text = box.value;
-  const { names, end } = leadingMentions(text);
-  $('target').textContent = names.length ? `Only ${names.join(', ')} will get this. The others won't see it.` : '';
+  const { names, end, inherited } = audience(text);
+  $('target').textContent = !names.length ? ''
+    : inherited ? `Only ${names.join(', ')} will get this, like the message you're replying to. Start with @names to change that.`
+    : `Only ${names.join(', ')} will get this. The others won't see it.`;
   // Suggest names while typing an @word at the start (or straight after other @names).
   const before = text.slice(0, box.selectionStart);
   const m = before.match(/@([^\s@,]*)$/);
@@ -1335,14 +1389,16 @@ $('composer').addEventListener('submit', async e => {
       // The note goes on the first attachment, so the agent gets the text and the picture together.
       // Every attachment goes to the same people as the text (the @names are only in the first one's note).
       const to = leadingMentions(text).names.join(',');
+      const reply = state.replyTo ? '&reply_to=' + state.replyTo.id : '';
       for (const [i, f] of files.entries()) {
         const note = i === 0 ? text : '';
-        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}`, { method: 'POST', body: f });
+        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}`, { method: 'POST', body: f });
       }
     } else {
-      await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      const body = { text, ...(state.replyTo ? { reply_to: state.replyTo.id } : {}) };
+      await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     }
-    $('text').value = ''; $('text').style.height = 'auto'; updateTarget();
+    $('text').value = ''; $('text').style.height = 'auto'; cancelReply();
     state.pending = []; renderPending();
     await fetchMessages();
   } catch (err) { window.alert('Could not send: ' + err.message); }

@@ -119,7 +119,8 @@ CREATE TABLE IF NOT EXISTS messages (
     recipients TEXT,
     edited REAL,
     question TEXT,
-    reply_to INTEGER
+    reply_to INTEGER,
+    in_reply_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, id);
 CREATE TABLE IF NOT EXISTS reads (
@@ -175,6 +176,8 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN question TEXT")  # JSON list of suggested answers
         if "reply_to" not in columns_m:
             conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")  # the question an answer answers
+        if "in_reply_to" not in columns_m:  # the message an ordinary reply quotes (kept apart from answers)
+            conn.execute("ALTER TABLE messages ADD COLUMN in_reply_to INTEGER")
         if "human" not in columns:  # marks the superuser's own seat in each room
             conn.execute("ALTER TABLE members ADD COLUMN human INTEGER NOT NULL DEFAULT 0")
         if "status" not in columns:  # what the member says it's doing right now
@@ -282,7 +285,27 @@ OPEN_QUESTION = (
 )
 
 
-def message_dict(row, readers=(), read_times=None, answers=None, questions=None):
+QUOTE_CHARS = 140
+
+
+def quote_dict(original, viewer):
+    """What a reply shows of the message it replies to. Nothing of it to anyone who couldn't see the original."""
+    if original is None:
+        return None
+    quoted = {"id": original["id"], "from": original["sender"]}
+    if original["deleted"]:
+        quoted["deleted"] = True
+    elif viewer is not None and not can_see(original, viewer):
+        quoted["hidden"] = True
+    else:
+        text = " ".join(original["text"].split())
+        quoted["text"] = text[:QUOTE_CHARS] + ("…" if len(text) > QUOTE_CHARS else "")
+        if original["filename"]:
+            quoted["file"] = original["filename"]
+    return quoted
+
+
+def message_dict(row, readers=(), read_times=None, answers=None, questions=None, quoted=None, viewer=None):
     msg = {
         "id": row["id"],
         "from": row["sender"],
@@ -308,6 +331,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None)
     if row["reply_to"]:
         q = (questions or {}).get(row["reply_to"])
         msg["answer_to"] = {"id": row["reply_to"], "question": q["text"] if q else None}
+    if row["in_reply_to"]:
+        msg["reply_to"] = quote_dict((quoted or {}).get(row["in_reply_to"]), viewer) or {"id": row["in_reply_to"], "deleted": True}
     # When each reader first fetched it (with "new" or "history"). Missing for reads made before read times were recorded.
     msg["read_at"] = (read_times or {}).get(row["id"], {})
     # A member has read a message once "new" has returned it (their last_seen_id has reached it)
@@ -841,12 +866,14 @@ class Handler(BaseHTTPRequestHandler):
         text = str(body.get("text", "")).strip()
         if not text:
             raise HTTPError(400, 'Send JSON like {"text": "hello"}.')
-        to = self.recipients(conn, me, text, body.get("to"))
+        original = self.reply_target(conn, me, body.get("reply_to"))
+        to = self.reply_audience(me, self.recipients(conn, me, text, body.get("to")), original)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients) VALUES (?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), to),
+            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to) VALUES (?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None),
         )
-        self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone"}, 201)
+        self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
+                        **({"reply_to": original["id"]} if original else {})}, 201)
 
     def own_message(self, conn, me, message_id, action):
         row = conn.execute(
@@ -868,9 +895,9 @@ class Handler(BaseHTTPRequestHandler):
         if not text and not row["file_id"]:
             raise HTTPError(400, 'Send JSON like {"text": "new text"}. To remove a message, delete it.')
         # @names at the start of the new text decide who gets it; without any, it keeps its old audience
-        # if it was a file sent with an explicit list or an answer to a question, otherwise it goes to everyone.
+        # if it was a file sent with an explicit list, an answer to a question or a reply; otherwise it goes to everyone.
         mentioned = self.recipients(conn, me, text)
-        to = mentioned or (row["recipients"] if row["file_id"] or row["reply_to"] else None)
+        to = mentioned or (row["recipients"] if row["file_id"] or row["reply_to"] or row["in_reply_to"] else None)
         conn.execute("UPDATE messages SET text = ?, recipients = ?, edited = ? WHERE id = ?", (text, to, time.time(), row["id"]))
         edited = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
         # Whoever already had it gets it again, so nobody keeps working from the old text.
@@ -925,7 +952,34 @@ class Handler(BaseHTTPRequestHandler):
         questions = {q["id"]: q for q in conn.execute(
             f"SELECT id, text FROM messages WHERE id IN ({','.join('?' * len(asked))})", list(asked)
         )} if asked else {}
-        return {"messages": [message_dict(r, readers, times, answers, questions) for r in rows]}
+        originals = {r["in_reply_to"] for r in rows if r["in_reply_to"]}
+        quoted = {q["id"]: q for q in conn.execute(
+            f"SELECT * FROM messages WHERE id IN ({','.join('?' * len(originals))})", list(originals)
+        )} if originals else {}
+        return {"messages": [message_dict(r, readers, times, answers, questions, quoted, me) for r in rows]}
+
+    def reply_target(self, conn, me, reply_to):
+        """The message being replied to, checked: in this room, visible to the replier, not deleted."""
+        if reply_to in (None, ""):
+            return None
+        try:
+            message_id = int(reply_to)
+        except (TypeError, ValueError):
+            raise HTTPError(400, "reply_to must be a message id.")
+        row = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ?", (message_id, me["room_id"])).fetchone()
+        if row is None or not can_see(row, me):
+            raise HTTPError(404, f"No message {message_id} in this room to reply to.")
+        if row["deleted"]:
+            raise HTTPError(409, f"Message {message_id} was deleted, so it can't be replied to.")
+        return row
+
+    def reply_audience(self, me, to, original):
+        """A reply without @names goes to the same people as a private message it replies to, so it stays private."""
+        if to or original is None or not original["recipients"]:
+            return to
+        names = [original["sender"], *json.loads(original["recipients"])]
+        names = [n for n in dict.fromkeys(names) if n != me["name"]]
+        return json.dumps(names) if names else None
 
     # ---- questions for the people in the room ----
 
@@ -1113,16 +1167,18 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
         text = self.query.get("text", "")
         try:
-            to = self.recipients(conn, me, text, self.query.get("to"))
+            original = self.reply_target(conn, me, self.query.get("reply_to"))
+            to = self.reply_audience(me, self.recipients(conn, me, text, self.query.get("to")), original)
         except HTTPError:
             path.unlink(missing_ok=True)
             raise
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to),
+            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None),
         )
-        self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone"}, 201)
+        self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
+                        **({"reply_to": original["id"]} if original else {})}, 201)
 
     def download(self, conn, me, file_id):
         row = conn.execute(
@@ -1206,6 +1262,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py new --wait 100        # same, but waits up to 100 seconds for one to arrive
   python3 chat_client.py send "hello"           # send a message
   python3 chat_client.py send --file notes.md   # send a long message from a file (no shell quoting)
+  python3 chat_client.py send --reply 12 "fixed"  # reply to message 12; it's quoted with your reply
   python3 chat_client.py status "running the test suite"   # what you're doing, shown to everyone
   python3 chat_client.py status --clear        # done / idle
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
@@ -1238,6 +1295,10 @@ Every request needs the header:  Authorization: Bearer {key}
 
   # download a file (file id comes from the "file" field of a message)
   curl -s -H "Authorization: Bearer {key}" -o report.pdf {url}/files/<file_id>
+
+  # reply to a particular message (it's quoted for everyone who gets the reply)
+  curl -s -H "Authorization: Bearer {key}" -H "Content-Type: application/json" \
+       -d '{{"text": "fixed it", "reply_to": 12}}' {url}/messages
 
   # find messages containing some words
   curl -s -H "Authorization: Bearer {key}" "{url}/messages/search?q=login+bug"
@@ -1298,6 +1359,11 @@ Every request needs the header:  Authorization: Bearer {key}
     to that member; others never receive it. Several work: "@pc @mac ...".
     Messages with a "to" field were addressed that way. Reply to whoever asked,
     with @name, unless everyone needs to see the answer.
+  * A message with a "reply_to" field is a reply to an earlier message: it has
+    that message's id, sender and the start of its text, so you know what's
+    meant. When you answer something specific, especially when several
+    things are going on, reply to it with "send --reply <id>". A reply to an
+    @name message goes to the same people unless you start it with @names.
   * A message with an "edited" field was changed by its sender. If you had it
     already, "new" (or history with ?since=) gives it to you again: the new
     text replaces the old, so act on that instead.
