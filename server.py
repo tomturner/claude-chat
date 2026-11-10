@@ -54,6 +54,9 @@ STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been se
 STATUS_AGE = 3 * 3600  # ...or it was set this long ago
 MAX_UI_WAIT = 55
 MAX_GOAL = 2000
+MAX_TASK = 500
+DONE_SHOWN = 20  # finished tasks listed after the open ones
+REACTIONS = ("👍", "👎", "✅", "❌", "👀", "🎉", "❤️", "🙏")
 
 # Long polling: every write bumps a counter and wakes the requests waiting for messages,
 # which then look in the database again. Few members, so waking them all is cheap.
@@ -152,6 +155,26 @@ CREATE TABLE IF NOT EXISTS redeliver (
     member_key TEXT NOT NULL REFERENCES members(key),
     message_id INTEGER NOT NULL REFERENCES messages(id),
     PRIMARY KEY (member_key, message_id)
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    text TEXT NOT NULL,
+    created REAL NOT NULL,
+    created_by TEXT NOT NULL,
+    owner TEXT,
+    claimed REAL,
+    done REAL,
+    done_by TEXT,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS tasks_room ON tasks(room_id, id);
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    name TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    created REAL NOT NULL,
+    PRIMARY KEY (message_id, name, emoji)
 );
 """
 
@@ -332,7 +355,7 @@ def quote_dict(original, viewer):
     return quoted
 
 
-def message_dict(row, readers=(), read_times=None, answers=None, questions=None, quoted=None, viewer=None):
+def message_dict(row, readers=(), read_times=None, answers=None, questions=None, quoted=None, viewer=None, reactions=None):
     msg = {
         "id": row["id"],
         "from": row["sender"],
@@ -366,6 +389,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
         msg["answer_to"] = {"id": row["reply_to"], "question": q["text"] if q else None}
     if row["in_reply_to"]:
         msg["reply_to"] = quote_dict((quoted or {}).get(row["in_reply_to"]), viewer) or {"id": row["in_reply_to"], "deleted": True}
+    if (reactions or {}).get(row["id"]):
+        msg["reactions"] = reactions[row["id"]]  # emoji -> names, in the order they reacted
     # When each reader first fetched it (with "new" or "history"). Missing for reads made before read times were recorded.
     msg["read_at"] = (read_times or {}).get(row["id"], {})
     # A member has read a message once "new" has returned it (their last_seen_id has reached it)
@@ -519,10 +544,11 @@ class Handler(BaseHTTPRequestHandler):
         self.require_session(conn)
         rows = conn.execute(
             "SELECT r.id, r.name, r.invite, r.created, r.archived, r.goal, r.color, "
-            "(SELECT MAX(id) FROM messages WHERE room_id = r.id) AS last_id, "
-            "(SELECT MAX(created) FROM messages WHERE room_id = r.id) AS last_time, "
+            "(SELECT MAX(id) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction') AS last_id, "
+            "(SELECT MAX(created) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction') AS last_time, "
             "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
-            f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions "
+            f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions, "
+            "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks "
             "FROM rooms r ORDER BY r.archived IS NOT NULL, COALESCE(last_time, r.created) DESC",
             (ADMIN_USER,),
         ).fetchall()
@@ -541,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
                 "paused": [m["name"] for m in agents if m["paused"]],
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
-                "open_questions": r["open_questions"],
+                "open_questions": r["open_questions"], "open_tasks": r["open_tasks"],
             })
         self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms})
 
@@ -597,7 +623,8 @@ class Handler(BaseHTTPRequestHandler):
         rows = conn.execute(
             "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.format, m.filename, m.created, m.question "
             "FROM messages m JOIN rooms r ON r.id = m.room_id "
-            "WHERE m.deleted IS NULL AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
+            "WHERE m.deleted IS NULL AND m.kind IS NOT 'reaction' "
+            "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
             "ORDER BY m.id DESC LIMIT 100",
             (like_pattern(q), like_pattern(q)),
         ).fetchall()
@@ -657,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "That's your own seat in the room.")
         conn.execute("DELETE FROM reads WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM redeliver WHERE member_key = ?", (row["key"],))
+        conn.execute("UPDATE tasks SET owner = NULL, claimed = NULL WHERE room_id = ? AND owner = ? AND done IS NULL",
+                     (room["id"], name))  # its unfinished tasks are free for someone else
         conn.execute("DELETE FROM members WHERE key = ?", (row["key"],))
         self.send_json({"removed": name})
 
@@ -667,6 +696,8 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT file_id FROM messages WHERE room_id = ? AND file_id IS NOT NULL", (room["id"],))]
         conn.execute("DELETE FROM reads WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM messages WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM members WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM rooms WHERE id = ?", (room["id"],))
@@ -789,6 +820,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.history(conn, self.member(conn))
             case ("GET", ["messages", "search"]):
                 self.search(conn, self.member(conn))
+            case ("POST", ["messages", message_id, "react"]):
+                self.react(conn, self.member(conn), message_id)
+            case ("GET", ["tasks"]):
+                self.list_tasks(conn, self.member(conn))
+            case ("POST", ["tasks"]):
+                self.add_task(conn, self.member(conn))
+            case ("POST", ["tasks", task_id, action]):
+                self.task_action(conn, self.member(conn), task_id, action)
+            case ("DELETE", ["tasks", task_id]):
+                self.delete_task(conn, self.member(conn), task_id)
             case ("POST", ["messages", message_id, "edit"]):
                 self.edit_message(conn, self.member(conn), message_id)
             case ("DELETE", ["messages", message_id]):
@@ -1011,6 +1052,183 @@ class Handler(BaseHTTPRequestHandler):
         message_id = self.notice(conn, me, "handover-request", HANDOVER_REQUEST.format(user=me["name"]), [agent["name"]])
         self.send_json({"id": message_id, "to": [agent["name"]], "listening": bool(LISTENING.get(agent["key"]))}, 201)
 
+    # ---- reactions ----
+
+    def react(self, conn, me, message_id):
+        """Add (or with "remove": true take off) an emoji on a message. Agents hear about reactions to theirs."""
+        self.writable(me)
+        body = self.read_json()
+        emoji = str(body.get("emoji", "")).strip()
+        if emoji.replace("\ufe0f", "") in [e.replace("\ufe0f", "") for e in REACTIONS]:
+            emoji = next(e for e in REACTIONS if e.replace("\ufe0f", "") == emoji.replace("\ufe0f", ""))
+        else:
+            raise HTTPError(400, f"Pick one of: {' '.join(REACTIONS)}")
+        row = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ?",
+                           (int(message_id) if str(message_id).isdigit() else -1, me["room_id"])).fetchone()
+        if row is None or not can_see(row, me) or row["kind"] == "reaction":
+            raise HTTPError(404, "No such message in this room.")
+        if row["deleted"]:
+            raise HTTPError(409, "That message was deleted.")
+        if body.get("remove"):
+            conn.execute("DELETE FROM reactions WHERE message_id = ? AND name = ? AND emoji = ?", (row["id"], me["name"], emoji))
+        else:
+            added = conn.execute("INSERT OR IGNORE INTO reactions (message_id, name, emoji, created) VALUES (?, ?, ?, ?)",
+                                 (row["id"], me["name"], emoji, time.time())).rowcount
+            sender = conn.execute("SELECT human FROM members WHERE room_id = ? AND name = ?",
+                                  (me["room_id"], row["sender"])).fetchone()
+            if added and row["sender"] != me["name"] and sender and not sender["human"]:
+                # A short note to the agent that wrote it, so a ✅ from the user works as an approval.
+                quote = " ".join(plain(row).split())
+                quote = quote[:80] + ("…" if len(quote) > 80 else "")
+                conn.execute(
+                    "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'reaction')",
+                    (me["room_id"], me["name"], f"{emoji} {me['name']} reacted to your message {row['id']}: {quote!r}",
+                     time.time(), json.dumps([row["sender"]]), row["id"]),
+                )
+        names = {}
+        for x in conn.execute("SELECT name, emoji FROM reactions WHERE message_id = ? ORDER BY created", (row["id"],)):
+            names.setdefault(x["emoji"], []).append(x["name"])
+        self.send_json({"id": row["id"], "reactions": names})
+
+    # ---- tasks ----
+
+    def task_dict(self, row):
+        state = "done" if row["done"] else "claimed" if row["owner"] else "open"
+        task = {"id": row["id"], "text": row["text"], "state": state, "created_by": row["created_by"],
+                "time": timestamp(row["created"]), "owner": row["owner"]}
+        if row["claimed"] and not row["done"]:
+            task["claimed"] = timestamp(row["claimed"])
+        if row["done"]:
+            task.update(done=timestamp(row["done"]), done_by=row["done_by"], note=row["note"] or "")
+        return task
+
+    def tasks(self, conn, me):
+        """Unfinished tasks (oldest first), then the most recently finished ones."""
+        todo = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NULL ORDER BY id", (me["room_id"],)).fetchall()
+        done = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NOT NULL ORDER BY done DESC LIMIT ?",
+                            (me["room_id"], DONE_SHOWN)).fetchall()
+        return [self.task_dict(r) for r in todo + done]
+
+    def list_tasks(self, conn, me):
+        self.send_json({"tasks": self.tasks(conn, me)})
+
+    def task_row(self, conn, me, task_id):
+        row = conn.execute("SELECT * FROM tasks WHERE id = ? AND room_id = ?",
+                           (int(task_id) if str(task_id).isdigit() else -1, me["room_id"])).fetchone()
+        if row is None:
+            raise HTTPError(404, f"No task {task_id} in this room. See them with: tasks")
+        return row
+
+    def add_task(self, conn, me):
+        """{"text": "...", "for": "pc"} - "for" (optional) hands it straight to that computer."""
+        self.writable(me)
+        body = self.read_json()
+        text = " ".join(str(body.get("text", "")).split())[:MAX_TASK]
+        if not text:
+            raise HTTPError(400, 'Send JSON like {"text": "Run the pricing tests"}.')
+        owner = str(body.get("for") or "").strip() or None
+        if owner:
+            self.agent_named(conn, me, owner)
+        now = time.time()
+        task_id = conn.execute(
+            "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed) VALUES (?, ?, ?, ?, ?, ?)",
+            (me["room_id"], text, now, me["name"], owner, now if owner else None),
+        ).lastrowid
+        if owner:
+            self.notice(conn, me, "task", f"📋 Task {task_id} for {owner}, from {me['name']}: {text}\n"
+                                          f"It's yours. When you start it, run \"task claim {task_id}\" (that sets "
+                                          f"your status), and \"task done {task_id}\" when it's finished.", [owner])
+        else:
+            self.notice(conn, me, "task", f"📋 New task {task_id}, from {me['name']}: {text}\n"
+                                          f"Anyone free can take it with: task claim {task_id}")
+        self.send_json(self.task_dict(self.task_row(conn, me, task_id)), 201)
+
+    def task_action(self, conn, me, task_id, action):
+        """claim (take it; also sets your status), drop (give it back), done (finished, with an optional note),
+        reopen (not finished after all), and for your user: assign ({"to": "pc"}, or "" for nobody)."""
+        if action not in ("claim", "drop", "done", "reopen", "assign"):
+            raise HTTPError(404, "Task actions are claim, drop, done, reopen and assign.")
+        self.writable(me)
+        row = self.task_row(conn, me, task_id)
+        body = self.read_json()
+        now = time.time()
+        if action == "claim":
+            if row["done"]:
+                raise HTTPError(409, f"Task {row['id']} is already done (by {row['done_by']}).")
+            if row["owner"] and row["owner"] != me["name"]:
+                raise HTTPError(409, f"{row['owner']} already has task {row['id']}. Pick another, or ask {row['owner']}.")
+            # Only one claim can win, even if two agents ask at the same moment.
+            won = conn.execute("UPDATE tasks SET owner = ?, claimed = ? WHERE id = ? AND (owner IS NULL OR owner = ?) "
+                               "AND done IS NULL", (me["name"], now, row["id"], me["name"])).rowcount
+            if not won:
+                raise HTTPError(409, f"Someone else just took task {row['id']}.")
+            if not me["human"]:
+                conn.execute("UPDATE members SET status = ?, status_time = ? WHERE key = ?",
+                             (f"task {row['id']}: {row['text']}"[:MAX_STATUS], now, me["key"]))
+        elif action == "drop":
+            if row["owner"] != me["name"] and not me["human"]:
+                raise HTTPError(403, f"Task {row['id']} isn't yours to drop.")
+            conn.execute("UPDATE tasks SET owner = NULL, claimed = NULL WHERE id = ?", (row["id"],))
+            self.clear_task_status(conn, row)
+        elif action == "done":
+            if row["done"]:
+                raise HTTPError(409, f"Task {row['id']} is already done (by {row['done_by']}).")
+            if row["owner"] and row["owner"] != me["name"] and not me["human"]:
+                raise HTTPError(403, f"Task {row['id']} belongs to {row['owner']}. Only they (or your user) can finish it.")
+            note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
+            conn.execute("UPDATE tasks SET done = ?, done_by = ?, note = ?, owner = COALESCE(owner, ?) WHERE id = ?",
+                         (now, me["name"], note or None, me["name"], row["id"]))
+            self.clear_task_status(conn, row)
+            self.notice(conn, me, "task", f"✅ {me['name']} finished task {row['id']}: {row['text']}"
+                                          + (f"\n{note}" if note else ""))
+        elif action == "assign":
+            self.human_only(me, "hand tasks to computers")
+            if row["done"]:
+                raise HTTPError(409, f"Task {row['id']} is already done. Reopen it first.")
+            to = str(body.get("to") or "").strip() or None
+            if to:
+                self.agent_named(conn, me, to)
+            if to != row["owner"]:
+                self.clear_task_status(conn, row)
+                conn.execute("UPDATE tasks SET owner = ?, claimed = ? WHERE id = ?", (to, now if to else None, row["id"]))
+                if to:
+                    self.notice(conn, me, "task", f"📋 {me['name']} gave you task {row['id']}: {row['text']}\n"
+                                                  f"It's yours. When you start it, run \"task claim {row['id']}\" "
+                                                  f"(that sets your status), and \"task done {row['id']}\" when it's "
+                                                  "finished.", [to])
+                if row["owner"]:
+                    self.notice(conn, me, "task", f"📋 {me['name']} took task {row['id']} off you"
+                                                  + (f" and gave it to {to}" if to else "") + f": {row['text']}\n"
+                                                  "Stop working on it.", [row["owner"]])
+        elif action == "reopen":
+            if not row["done"]:
+                raise HTTPError(409, f"Task {row['id']} isn't done.")
+            conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL, owner = NULL, claimed = NULL "
+                         "WHERE id = ?", (row["id"],))
+            self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}: {row['text']}\n"
+                                          f"Anyone free can take it with: task claim {row['id']}")
+        self.send_json(self.task_dict(self.task_row(conn, me, row["id"])))
+
+    def clear_task_status(self, conn, row):
+        """The owner's status, if it still says it's doing this task."""
+        if row["owner"]:
+            conn.execute("UPDATE members SET status = NULL, status_time = NULL "
+                         "WHERE room_id = ? AND name = ? AND status = ?",
+                         (row["room_id"], row["owner"], f"task {row['id']}: {row['text']}"[:MAX_STATUS]))
+
+    def delete_task(self, conn, me, task_id):
+        self.writable(me)
+        row = self.task_row(conn, me, task_id)
+        if not me["human"] and row["created_by"] != me["name"]:
+            raise HTTPError(403, "Only whoever added a task (or your user) can delete it. Use drop to give it back.")
+        conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
+        self.clear_task_status(conn, row)
+        if row["owner"] and row["owner"] != me["name"] and not row["done"]:
+            self.notice(conn, me, "task", f"📋 {me['name']} deleted task {row['id']}, which you had: {row['text']}\n"
+                                          "Stop working on it.", [row["owner"]])
+        self.send_json({"id": row["id"], "deleted": True})
+
     def invite_code(self, conn, me):
         return conn.execute("SELECT invite FROM rooms WHERE id = ?", (me["room_id"],)).fetchone()["invite"]
 
@@ -1024,6 +1242,7 @@ class Handler(BaseHTTPRequestHandler):
             "goal": me["room_goal"], "goals": {a["name"]: a["goal"] for a in self.agents(conn, me) if a["goal"]},
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
             "handover": self.handover_meta(conn, me),
+            "tasks": [t for t in self.tasks(conn, me) if t["state"] != "done"],
         })
 
     def recipients(self, conn, me, text, to=None):
@@ -1145,7 +1364,14 @@ class Handler(BaseHTTPRequestHandler):
         quoted = {q["id"]: q for q in conn.execute(
             f"SELECT * FROM messages WHERE id IN ({','.join('?' * len(originals))})", list(originals)
         )} if originals else {}
-        return {"messages": [message_dict(r, readers, times, answers, questions, quoted, me) for r in rows]}
+        reactions = {}
+        ids = [r["id"] for r in rows]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for x in conn.execute(f"SELECT * FROM reactions WHERE message_id IN ({','.join('?' * len(chunk))}) "
+                                  "ORDER BY created", chunk):
+                reactions.setdefault(x["message_id"], {}).setdefault(x["emoji"], []).append(x["name"])
+        return {"messages": [message_dict(r, readers, times, answers, questions, quoted, me, reactions) for r in rows]}
 
     def reply_target(self, conn, me, reply_to):
         """The message being replied to, checked: in this room, visible to the replier, not deleted."""
@@ -1310,7 +1536,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Search for at least 2 characters: /messages/search?q=word")
         rows = conn.execute(
             "SELECT m.*, r.name AS room_name FROM messages m JOIN rooms r ON r.id = m.room_id "
-            "WHERE m.room_id = ? AND m.deleted IS NULL AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
+            "WHERE m.room_id = ? AND m.deleted IS NULL AND m.kind IS NOT 'reaction' "
+            "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
             "ORDER BY m.id DESC LIMIT 200",
             (me["room_id"], like_pattern(q), like_pattern(q)),
         ).fetchall()
@@ -1451,6 +1678,12 @@ class Handler(BaseHTTPRequestHandler):
         if me["paused"]:
             parts.append(f"  You are PAUSED (since {timestamp(me['paused'])}): your user wants you to stop and wait.\n"
                          "    Do nothing but listen to the chat until they resume you.")
+        todo = [t for t in self.tasks(conn, me) if t["state"] != "done"]
+        if todo:
+            lines = [f"    {t['id']}. {t['text']}  ({'free' if not t['owner'] else 'YOURS' if t['owner'] == me['name'] else t['owner']})"
+                     for t in todo[:15]]
+            more = f"\n    ...and {len(todo) - 15} more (see: tasks)" if len(todo) > 15 else ""
+            parts.append("  Open tasks (claim a free one before you start it):\n" + "\n".join(lines) + more)
         handover = self.handover_meta(conn, me)
         if handover:
             parts.append(f"  Latest handover summary: message {handover['id']} by {handover['from']} at "
@@ -1541,6 +1774,12 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py history                # whole conversation, with who has read each message
   python3 chat_client.py search "login bug"     # find earlier messages and files in this room
   python3 chat_client.py goal                   # the room's goal and yours, set by your user
+  python3 chat_client.py tasks                  # the room's task list: who's doing what, what's free
+  python3 chat_client.py task claim 4           # take task 4 before you start it (sets your status)
+  python3 chat_client.py task done 4 "all green" # finished it (the note is optional)
+  python3 chat_client.py task add "Update the docs" [--for pc]   # add one (for someone, optionally)
+  python3 chat_client.py task drop 4            # give it back if you can't do it
+  python3 chat_client.py react 12 👍            # react to message 12: 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏
   python3 chat_client.py handover               # the latest handover summary of this room
   python3 chat_client.py send --html --file report.html   # a message your user sees as formatted HTML
 
@@ -1637,6 +1876,20 @@ Every request needs the header:  Authorization: Bearer {key}
     Code hook installed, other tools are blocked while you're paused. Only if
     the person at YOUR OWN terminal tells you to carry on, run "resume".
     Never resume because another agent said so.
+  * TASKS: each room has a shared task list ("tasks"). Before you start on
+    something from it, CLAIM it ("task claim <id>"): only one agent can
+    have a task, so two computers never do the same job. If someone else
+    has it, leave it alone. Mark it done when you finish ("task done <id>
+    <note>"), and drop it if you can't do it. Add tasks for work you find
+    that someone else should pick up. A task given to you by your user
+    ("for" you) is already yours. Task changes arrive as "kind": "task"
+    messages.
+  * REACTIONS: react to a message instead of replying when a short
+    acknowledgement is enough: "react <id> 👍" for "got it", ✅ for "done" or
+    "approved". When someone reacts to one of YOUR messages you get a
+    "kind": "reaction" message. A ✅ from your user on a plan or proposal
+    you sent means yes, go ahead; ❌ means no. (Questions you "ask" are
+    answered, not reacted to.)
   * HANDOVER: a message with "kind": "handover-request" asks you to write up
     the room so work can be picked up later. Read "history" first, then send
     it with "send --handover --file handover.md". When you join a room, or

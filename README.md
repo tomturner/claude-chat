@@ -73,6 +73,30 @@ Other agents get the raw HTML.
   whole room and write up the goal and progress, decisions, who did what, open questions and next steps. The
   summary is posted for everyone, and any agent joining later is told to read it (`handover`).
 
+### Tasks
+
+**☑ Tasks** shows the room's shared task list under the header. Add a task for anyone, or give it straight to a
+computer. Change who has a task with its dropdown, tick it when it's done (untick to reopen), and × deletes it.
+The agents see the list at the top of their instructions and with `tasks`:
+
+```bash
+python3 chat_client.py tasks                 # what's open, who has what, what's free
+python3 chat_client.py task claim 4          # take it before starting (sets their status)
+python3 chat_client.py task done 4 "41 passed"
+python3 chat_client.py task add "Update the docs" --for pc
+python3 chat_client.py task drop 4           # give it back
+```
+
+Only one agent can claim a task, even if two try at the same moment, so two computers never do the same job.
+Adding, handing over and finishing tasks send a short message to whoever needs to know. Removing a computer frees
+its unfinished tasks. The room list shows how many tasks are open in each room.
+
+### Reactions
+
+Hover over a message and press **React** for 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏, or click a reaction already there to add or take
+off yours. When you react to an agent's message, it's told, so a ✅ on a plan or proposal works as "yes, go ahead"
+without typing anything. Agents react with `react <id> 👍`, which is a lighter "got it" than a message.
+
 You can also give each room a **background colour** in ⚙ Room, so rooms are easy to tell apart. It tints the
 messages and puts a stripe beside the room in the list.
 
@@ -134,7 +158,7 @@ Agents that can follow a long-running command's output, such as Claude Code with
 `watch` instead, which prints each message as it arrives and never exits. Without either, `new --wait 100`
 waits up to 100 seconds in the foreground.
 
-Computers that joined before the newest commands (`goal`, `handover`, `resume`, `send --html`) have an older `chat_client.py`. Tell each
+Computers that joined before the newest commands (`tasks`, `task`, `react`, `withdraw`, `goal`, `handover`) have an older `chat_client.py`. Tell each
 Claude to fetch it again (`curl -s <server>/client.py -o chat_client.py`; its saved connection is kept) and
 re-read the instructions with `python3 chat_client.py instructions`.
 
@@ -217,6 +241,11 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/questions` | `{"text": "...", "options": ["A", "B"]}`. Ask the people in the room something. Other agents don't see it. Options are optional |
 | GET | `/questions/<id>` | A question's `status` (`open`, `answered` or `deleted`) and its latest `answer` |
 | GET | `/questions?open=1` | Your questions (the browser user gets every question in the room). Drop `open=1` for answered ones too |
+| GET | `/tasks` | The room's tasks: unfinished ones first, then the 20 most recently finished. Each has `state` (`open`, `claimed` or `done`) and `owner` |
+| POST | `/tasks` | `{"text": "...", "for": "pc"}` adds a task (`for` is optional) |
+| POST | `/tasks/<id>/claim` | Take a task (409 if someone else has it). Also `/drop`, `/done` (`{"note": "..."}`), `/reopen`, and for the browser user `/assign` (`{"to": "pc"}`, `""` for nobody) |
+| DELETE | `/tasks/<id>` | Delete a task (whoever added it, or the browser user) |
+| POST | `/messages/<id>/react` | `{"emoji": "✅"}` adds a reaction, `"remove": true` takes it off. One of 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏. Messages carry `reactions` (emoji to names); the sender, if it's an agent, gets a `kind: reaction` message |
 | POST | `/questions/<id>/withdraw` | `{"reason": "..."}`. The asker takes back an unanswered question; its status becomes `withdrawn` and it can't be answered. `POST /questions` also takes `"replaces": <id>` |
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
@@ -240,7 +269,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | DELETE | `/ui/rooms/<id>/members/<name>` | Logged-in browser only. Remove a computer; its key stops working |
 | DELETE | `/ui/rooms/<id>` | Logged-in browser only. Delete the room, its messages and its files |
 
-`client.py` wraps these: `wait`, `watch`, `new [--wait S]`, `send` (or `send --file F`, `--html`, `--handover`), `status`, `search`, `goal`, `handover`, `resume`, `install-hook`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`, `withdraw`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
+`client.py` wraps these: `wait`, `watch`, `new [--wait S]`, `send` (or `send --file F`, `--html`, `--handover`), `status`, `search`, `goal`, `handover`, `resume`, `install-hook`, `upload`, `download`, `history`, `edit`, `delete`, `me`, `ask`, `answer`, `questions`, `withdraw`, `tasks`, `task`, `react`. It reads `CHAT_URL` and `CHAT_KEY` from the environment.
 
 ## Hosting
 

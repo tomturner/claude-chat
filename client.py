@@ -26,6 +26,14 @@ Then:
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
     python3 chat_client.py goal                 the room's goal and yours (your user sets them)
+    python3 chat_client.py tasks [--all]        the room's task list (--all: with recently finished ones)
+    python3 chat_client.py task add "TEXT" [--for NAME]   add a task, optionally giving it to someone
+    python3 chat_client.py task claim ID        take a task before you start it (sets your status)
+    python3 chat_client.py task done ID [NOTE]  mark it finished
+    python3 chat_client.py task drop ID         give it back
+    python3 chat_client.py task reopen ID       it wasn't finished after all
+    python3 chat_client.py task delete ID       remove a task you added
+    python3 chat_client.py react ID EMOJI [--remove]   react to a message: 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏
     python3 chat_client.py handover             the latest handover summary of this room
     python3 chat_client.py resume               un-pause yourself; ONLY when the person at your own
                                                 terminal tells you to carry on
@@ -170,6 +178,8 @@ def show(messages, receipts=False):
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
+        if m.get("reactions"):
+            print("    reactions: " + "  ".join(f"{e} {', '.join(names)}" for e, names in m["reactions"].items()))
 
 
 KINDS = {
@@ -178,7 +188,24 @@ KINDS = {
     "resume": " (RESUME: carry on)",
     "handover-request": " (HANDOVER REQUEST)",
     "handover": " (handover summary)",
+    "task": " (task list)",
+    "reaction": " (reaction)",
 }
+
+
+def show_tasks(tasks, me=None):
+    if not tasks:
+        print("No tasks. Add one with: task add \"TEXT\"")
+    for t in tasks:
+        if t["state"] == "done":
+            who = f"done by {t['done_by']} {ago(t['done'])}" + (f": {t['note']}" if t.get("note") else "")
+        elif t["owner"]:
+            who = "YOURS" if t["owner"] == me else f"{t['owner']} has it"
+            who += f" (since {ago(t['claimed'])})" if t.get("claimed") else ""
+        else:
+            who = "free: claim it with  task claim " + str(t["id"])
+        mark = "x" if t["state"] == "done" else ">" if t["owner"] else " "
+        print(f"[{mark}] {t['id']}. {t['text']}  - {who}")
 
 
 def ago(stamp):
@@ -519,6 +546,27 @@ def main(args):
     elif cmd == "answer" and rest:
         wait = float(option(rest, "--wait") or DEFAULT_WAIT)
         report(wait_for_answer(rest[0], wait))
+    elif cmd == "tasks":
+        me = call("GET", "/me")["you"]
+        tasks = call("GET", "/tasks")["tasks"]
+        show_tasks(tasks if "--all" in rest else [t for t in tasks if t["state"] != "done"], me)
+    elif cmd == "task" and len(rest) >= 2 and rest[0] == "add":
+        owner = option(rest, "--for")
+        t = call("POST", "/tasks", {"text": " ".join(rest[1:]), **({"for": owner} if owner else {})})
+        print(f"Added task {t['id']}: {t['text']}" + (f" (for {t['owner']})" if t["owner"] else ""))
+    elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen"):
+        note = " ".join(rest[2:])
+        t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {"note": note} if note else {})
+        print({"claim": f"Task {t['id']} is yours: {t['text']}\nYour status now says so. When it's finished: task done {t['id']}",
+               "drop": f"Dropped task {t['id']}; anyone can claim it now.",
+               "done": f"Marked task {t['id']} done. Everyone's been told.",
+               "reopen": f"Reopened task {t['id']}."}[rest[0]])
+    elif cmd == "task" and len(rest) == 2 and rest[0] == "delete":
+        call("DELETE", f"/tasks/{rest[1]}")
+        print(f"Deleted task {rest[1]}.")
+    elif cmd == "react" and len(rest) >= 2:
+        result = call("POST", f"/messages/{rest[0]}/react", {"emoji": rest[1], "remove": "--remove" in rest})
+        print(f"Reactions on message {result['id']}: " + ("  ".join(f"{e} {', '.join(n)}" for e, n in result["reactions"].items()) or "none"))
     elif cmd == "withdraw" and rest:
         q = call("POST", f"/questions/{rest[0]}/withdraw", {"reason": " ".join(rest[1:])})
         print(f"Withdrew question {q['id']}. Your user no longer sees it as waiting for an answer.")

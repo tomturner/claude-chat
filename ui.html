@@ -207,6 +207,33 @@
   #rcolors .swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--panel) inset; }
   #rcolors .swatch.none { background: var(--bg); font-size: 12px; color: var(--muted); }
   #rcolor { width: 36px; height: 28px; padding: 0 2px; border-radius: 6px; cursor: pointer; }
+  /* tasks */
+  #taskpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 40vh; overflow-y: auto; }
+  #taskpanel .task { display: flex; gap: 8px; align-items: center; padding: 3px 0; min-width: 0; }
+  #taskpanel .task input[type=checkbox] { width: auto; flex: none; margin: 0; cursor: pointer; }
+  #taskpanel .task .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #taskpanel .task .what .id { color: var(--muted); margin-right: 4px; }
+  #taskpanel .task.done .what { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+  #taskpanel .task .who { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #taskpanel .task .who.mine, #taskpanel .task .who.theirs { color: var(--accent); }
+  #taskpanel select { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; max-width: 130px; }
+  #taskpanel .x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 14px; visibility: hidden; }
+  #taskpanel .task:hover .x, #taskpanel .x:focus { visibility: visible; }
+  #taskpanel .x:hover { color: #c0392b; }
+  #taskpanel .add { display: flex; gap: 6px; margin-top: 6px; }
+  #taskpanel .add input { flex: 1; padding: 5px 8px; font-size: 14px; }
+  #taskpanel .add select { max-width: 150px; font-size: 13px; }
+  #taskpanel .add button { padding: 4px 10px; }
+  #taskpanel .showdone { border: none; background: none; color: var(--muted); font-size: 12px; padding: 2px 0; }
+  #taskpanel .none { color: var(--muted); font-size: 13px; }
+  /* reactions */
+  .msg .reacts { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+  .msg .reacts:empty { display: none; }
+  .msg .reacts button { font-size: 13px; padding: 0 7px; border-radius: 10px; line-height: 1.6; }
+  .msg .reacts button.mine { border-color: var(--accent); background: var(--mine); }
+  .msg .picker { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 4px; }
+  .msg .picker button { font-size: 16px; padding: 0 5px; border: none; background: none; border-radius: 6px; }
+  .msg .picker button:hover { background: var(--bg); }
   /* goals, pause, handover */
   #goalbar { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 13px; cursor: pointer; }
   #goalbar .text { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -274,6 +301,7 @@
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
+        <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
@@ -282,6 +310,7 @@
       <div class="muted" id="roominfo"></div>
     </div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
+    <div id="taskpanel" class="hidden"></div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="asks"></div>
@@ -507,7 +536,8 @@ function renderRooms() {
       q.textContent = '❓ ' + r.open_questions; q.title = r.open_questions + ' question(s) waiting for your answer';
       el.prepend(q);
     }
-    el.querySelector('.muted').textContent = (r.members.join(', ') || 'no agents yet') + (r.last_message ? ' · ' + ago(r.last_message) : '');
+    el.querySelector('.muted').textContent = (r.members.join(', ') || 'no agents yet') + (r.last_message ? ' · ' + ago(r.last_message) : '')
+      + (r.open_tasks ? ` · ☑ ${r.open_tasks} task${r.open_tasks === 1 ? '' : 's'}` : '');
     el.addEventListener('click', () => openRoom(r.id));
     box.appendChild(el);
   }
@@ -522,6 +552,7 @@ function closeRoom() {
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); showColor(null);
+  state.tasks = []; $('taskpanel').classList.add('hidden');
   renderRooms();
 }
 
@@ -542,7 +573,9 @@ async function openRoom(id) {
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
   renderRooms();
+  state.tasks = []; $('taskpanel').classList.add('hidden');
   await refreshInfo();
+  await refreshTasks().catch(() => {});
   await fetchMessages();
   await refreshQuestions();
   $('text').focus();
@@ -622,6 +655,123 @@ function renderRoomExtras() {
   $('resumeall').textContent = paused.length > 1 ? '▶ Resume all' : '▶ Resume';
   $('pausebtn').classList.toggle('hidden', !live || !agents.length || all);
   $('handoverbtn').classList.toggle('hidden', !live || !agents.length);
+  $('tasksbtn').classList.toggle('hidden', !room || !me);
+  const open = me ? (me.tasks || []).length : 0;
+  $('tasksbtn').textContent = open ? `☑ Tasks (${open})` : '☑ Tasks';
+}
+
+// ---- the room's task list ----
+
+// Shown when the room has tasks, unless you've hidden it with the button (remembered in this browser).
+function tasksPref() { try { return localStorage.getItem('tasks-shown'); } catch { return null; } }
+$('tasksbtn').addEventListener('click', () => {
+  const show = $('taskpanel').classList.contains('hidden');
+  try { localStorage.setItem('tasks-shown', show ? '1' : '0'); } catch {}
+  state.tasksShow = show;
+  renderTasks();
+  if (show) $('taskpanel').querySelector('.add input')?.focus();
+});
+
+async function refreshTasks() {
+  const room = state.room;
+  if (!room || !state.key) return;
+  const { tasks } = await keyed('/tasks');
+  if (room !== state.room) return;
+  state.tasks = tasks;
+  renderTasks();
+}
+
+function renderTasks() {
+  const panel = $('taskpanel'), tasks = state.tasks || [], room = state.room;
+  const pref = state.tasksShow === undefined ? tasksPref() : state.tasksShow ? '1' : '0';
+  const show = !!room && (pref === '1' || (pref !== '0' && tasks.length > 0));
+  panel.classList.toggle('hidden', !show);
+  if (!show) { panel.dataset.key = ''; return; }
+  // Only redraw when something changed, so an open dropdown or a selection isn't thrown away.
+  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id]);
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  // Keep a task being typed, and its "for", while the list redraws.
+  const typing = panel.querySelector('.add input'), forWho = panel.querySelector('.add select');
+  const draft = typing ? typing.value : '', draftFor = forWho ? forWho.value : '', focused = document.activeElement === typing;
+  panel.innerHTML = '';
+  const live = !room.archived;
+  const todo = tasks.filter(t => t.state !== 'done'), done = tasks.filter(t => t.state === 'done');
+  if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them.'; panel.appendChild(n); }
+  for (const t of [...todo, ...(state.showDone ? done : [])]) panel.appendChild(taskRow(t, live));
+  if (done.length) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone';
+    b.textContent = state.showDone ? 'Hide finished' : `Show ${done.length} finished`;
+    b.addEventListener('click', () => { state.showDone = !state.showDone; renderTasks(); });
+    panel.appendChild(b);
+  }
+  if (!live) return;
+  const add = document.createElement('div'); add.className = 'add';
+  const input = document.createElement('input'); input.placeholder = 'Add a task…'; input.maxLength = 500; input.value = draft;
+  const sel = document.createElement('select'); sel.title = 'Give it to a computer straight away, or leave it for anyone to claim';
+  for (const [v, label] of [['', 'for anyone'], ...state.members.map(n => [n, 'for ' + n])]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o);
+  }
+  sel.value = state.members.includes(draftFor) ? draftFor : '';
+  const go = document.createElement('button'); go.type = 'button'; go.textContent = 'Add';
+  const submit = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    try {
+      await postJson('/tasks', { text, ...(sel.value ? { for: sel.value } : {}) });
+      input.value = ''; await refreshTasks(); await tick();
+      panel.querySelector('.add input')?.focus();
+    } catch (err) { window.alert('Could not add the task: ' + err.message); }
+  };
+  go.addEventListener('click', submit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
+  add.append(input, sel, go); panel.appendChild(add);
+  if (focused) { input.focus(); input.setSelectionRange(draft.length, draft.length); }
+}
+
+function taskRow(t, live) {
+  const row = document.createElement('div'); row.className = 'task' + (t.state === 'done' ? ' done' : '');
+  const box = document.createElement('input'); box.type = 'checkbox'; box.checked = t.state === 'done'; box.disabled = !live;
+  box.title = t.state === 'done' ? 'Not finished after all: reopen it' : 'Mark it done';
+  box.addEventListener('change', () => taskAction(t, t.state === 'done' ? 'reopen' : 'done'));
+  const what = document.createElement('div'); what.className = 'what';
+  const id = document.createElement('span'); id.className = 'id'; id.textContent = t.id + '.';
+  what.append(id, t.text);
+  what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\nDone by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
+  row.append(box, what);
+  if (t.state === 'done') {
+    const who = document.createElement('span'); who.className = 'who';
+    who.textContent = `${t.done_by === state.user ? 'you' : t.done_by} · ${ago(t.done)}` + (t.note ? ` · ${t.note}` : '');
+    row.appendChild(who);
+  } else if (live) {
+    // Who has it; changing this hands it to another computer (or back to anyone).
+    const sel = document.createElement('select');
+    sel.title = t.owner ? `${t.owner} has it${t.claimed ? ' since ' + ago(t.claimed) : ''}. Change to hand it over.` : 'Nobody has it yet. Pick a computer to give it to.';
+    const names = [...new Set([...state.members, ...(t.owner ? [t.owner] : [])])];
+    for (const [v, label] of [['', 'free'], ...names.map(n => [n, n === state.user ? 'you' : n])]) {
+      const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o);
+    }
+    sel.value = t.owner || '';
+    sel.addEventListener('change', () => taskAction(t, 'assign', { to: sel.value }));
+    row.appendChild(sel);
+  } else {
+    const who = document.createElement('span'); who.className = 'who'; who.textContent = t.owner || 'free'; row.appendChild(who);
+  }
+  if (live) {
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.title = 'Delete this task';
+    x.addEventListener('click', async () => {
+      if (!window.confirm(`Delete task ${t.id}: "${t.text}"?`)) return;
+      try { await keyed('/tasks/' + t.id, { method: 'DELETE' }); await refreshTasks(); } catch (err) { window.alert(err.message); }
+    });
+    row.appendChild(x);
+  }
+  return row;
+}
+
+async function taskAction(t, action, body = {}) {
+  try { await postJson(`/tasks/${t.id}/${action}`, body); }
+  catch (err) { window.alert('Could not update the task: ' + err.message); }
+  await refreshTasks(); await tick();
 }
 
 async function fetchMessages() {
@@ -632,7 +782,7 @@ async function fetchMessages() {
     const box = $('messages');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     for (const m of data.messages) { addMessage(m); state.lastId = m.id; }
-    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user))) box.scrollTop = box.scrollHeight;
+    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && m.kind !== 'reaction'))) box.scrollTop = box.scrollHeight;
     if (data.messages.length < 500) break;
   }
   keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
@@ -653,7 +803,51 @@ async function refreshReceipts() {
       el.replaceWith(buildMessage(m)); continue;
     }
     setReceipt(el.querySelector('.receipt'), m);
+    setReactions(el, m);
   }
+}
+
+// ---- reactions ----
+
+function setReactions(el, m) {
+  const box = el.querySelector('.reacts');
+  if (!box) return;
+  const key = JSON.stringify(m.reactions || {});
+  if (box.dataset.key === key) return;
+  box.dataset.key = key; box.innerHTML = '';
+  state.msgs.set(m.id, { ...(state.msgs.get(m.id) || m), reactions: m.reactions });
+  for (const [emoji, names] of Object.entries(m.reactions || {})) {
+    const mine = names.includes(state.user);
+    const b = document.createElement('button'); b.type = 'button'; b.className = mine ? 'mine' : '';
+    b.textContent = `${emoji} ${names.length}`;
+    b.title = names.map(n => n === state.user ? 'You' : n).join(', ') + (mine ? '\nClick to take yours off' : '\nClick to add yours');
+    b.disabled = !!state.room?.archived || !!m.deleted;
+    b.addEventListener('click', () => react(m, el, emoji, mine));
+    box.appendChild(b);
+  }
+}
+
+function togglePicker(m, el) {
+  const open = el.querySelector('.picker');
+  if (open) { open.remove(); return; }
+  const picker = document.createElement('div'); picker.className = 'picker';
+  for (const emoji of REACTIONS) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = emoji; b.title = 'React ' + emoji;
+    b.addEventListener('click', () => {
+      picker.remove();
+      const mine = ((state.msgs.get(m.id) || m).reactions?.[emoji] || []).includes(state.user);
+      react(m, el, emoji, mine);
+    });
+    picker.appendChild(b);
+  }
+  el.querySelector('.reacts').before(picker);
+}
+
+async function react(m, el, emoji, remove) {
+  try {
+    const r = await postJson(`/messages/${m.id}/react`, { emoji, remove });
+    setReactions(el, { ...m, reactions: r.reactions });
+  } catch (err) { window.alert('Could not react: ' + err.message); }
 }
 
 // Who has seen a message, other than you and whoever sent it, with when they first fetched it.
@@ -701,6 +895,7 @@ function shortTime(iso) {
 }
 
 function addMessage(m) {
+  if (m.kind === 'reaction') return;  // a note to an agent that someone reacted; the chips show it here
   const box = $('messages');
   if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
   box.appendChild(buildMessage(m));
@@ -720,6 +915,13 @@ function buildMessage(m) {
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
+  // Not on a question waiting for an answer: answer it instead (a reaction wouldn't answer it).
+  if (!m.deleted && !state.room?.archived && !(m.question && !m.question.answered && !m.question.withdrawn)) {
+    const react = document.createElement('button'); react.type = 'button'; react.className = 'del'; react.textContent = 'React';
+    react.title = 'React with an emoji. An agent hears about reactions to its messages: ✅ means yes, go ahead.';
+    react.addEventListener('click', () => togglePicker(m, el));
+    meta.prepend(react);
+  }
   if (!m.deleted && !m.question && !state.room?.archived) {
     const reply = document.createElement('button'); reply.type = 'button'; reply.className = 'del'; reply.textContent = 'Reply';
     reply.title = 'Reply to this message. It is quoted above your reply.';
@@ -792,12 +994,15 @@ function buildMessage(m) {
     const d = document.createElement('div'); d.appendChild(a); el.appendChild(d);
   }
   if (m.question && !m.deleted) el.appendChild(m.question.answered ? answerShown(m) : m.question.withdrawn ? withdrawnShown(m) : answerBox(m, el));
+  const reacts = document.createElement('div'); reacts.className = 'reacts';
+  el.appendChild(reacts); setReactions(el, m);
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task'];
+const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
 // Agent HTML never goes into this page, which holds your session and the room keys. It's shown in a
@@ -1230,7 +1435,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); }
   } catch (e) { console.warn(e); }
 }
 
