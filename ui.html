@@ -65,6 +65,7 @@
   .msg .editor textarea { resize: vertical; min-height: 60px; }
   .msg .editor div { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
   @media (hover: none) { .msg .del { visibility: visible; } }
+  .room .t { float: right; font-size: 12px; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
   .room .q { float: right; font-size: 12px; font-weight: 600; color: #fff; background: var(--accent); border-radius: 10px; padding: 0 7px; }
   #asks { border-bottom: 1px solid var(--line); background: var(--mine); padding: 8px 16px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; }
   #asks:empty { display: none; }
@@ -226,6 +227,38 @@
   #taskpanel .add button { padding: 4px 10px; }
   #taskpanel .showdone { border: none; background: none; color: var(--muted); font-size: 12px; padding: 2px 0; }
   #taskpanel .none { color: var(--muted); font-size: 13px; }
+  #taskpanel .task.foryou { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 6px; padding: 3px 6px; margin: 2px -6px; }
+  #taskpanel .tag { font-size: 11px; border-radius: 6px; padding: 0 5px; white-space: nowrap; border: 1px solid var(--accent); color: var(--accent); }
+  #taskpanel .tag.failed { border-color: #c0392b; color: #c0392b; }
+  #taskpanel .nogo { font-size: 12px; padding: 2px 8px; border-color: #c0392b; color: #c0392b; background: none; white-space: nowrap; }
+  #taskpanel .why { display: flex; gap: 6px; padding: 2px 0 6px 26px; }
+  #taskpanel .why input { flex: 1; padding: 4px 8px; font-size: 13px; }
+  #taskpanel .why button { padding: 3px 10px; font-size: 13px; }
+  #planpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 45vh; overflow-y: auto; }
+  #planpanel .plan { margin-bottom: 10px; }
+  #planpanel .plan .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  #planpanel .plan .head .sub { color: var(--muted); font-size: 12px; }
+  #planpanel .step { display: flex; gap: 8px; padding: 1px 0 1px 4px; min-width: 0; }
+  #planpanel .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #planpanel .step.done .what { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+  #planpanel .step .when { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #planpanel .step.late .when { color: #c0392b; }
+  #planpanel .step.next .what { font-weight: 600; }
+  #planpanel .ask { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  #planpanel .ask input { flex: 1; min-width: 160px; padding: 5px 8px; font-size: 14px; }
+  #planpanel .ask select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
+  #planpanel .x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 14px; visibility: hidden; margin-left: auto; }
+  #planpanel .plan:hover .x, #planpanel .x:focus { visibility: visible; }
+  #planpanel .x:hover { color: #c0392b; }
+  #planpanel .none { color: var(--muted); font-size: 13px; }
+  .pstate { font-size: 11px; border-radius: 6px; padding: 0 5px; white-space: nowrap; border: 1px solid #3a9a5b; color: #2f8a4f; font-style: normal; }
+  .pstate.behind { border-color: #c0392b; color: #c0392b; }
+  .pstate.done { border-color: var(--muted); color: var(--muted); }
+  .agent .pstate { margin-left: 6px; cursor: pointer; }
+  .room .plan { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .room .plan.behind { color: #c0392b; }
+  #planbtn.behind { border-color: #c0392b; color: #c0392b; }
+  #tasksbtn.foryou { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   /* reactions */
   .msg .reacts { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
   .msg .reacts:empty { display: none; }
@@ -307,6 +340,7 @@
       <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
+        <button type="button" id="planbtn" class="hidden" title="Each computer's timetable, and whether it's on track. Ask one for a timetable here.">📅 Timetable</button>
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
@@ -316,6 +350,7 @@
     </div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="taskpanel" class="hidden"></div>
+    <div id="planpanel" class="hidden"></div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="asks"></div>
@@ -531,6 +566,15 @@ function renderRooms() {
       if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; d.appendChild(o); }
       el.appendChild(d);
     }
+    for (const [name, sm] of Object.entries(r.plans || {})) {
+      if (!sm.steps) continue;
+      const p = planState(sm);
+      const d = document.createElement('div'); d.className = 'plan' + (p.state === 'behind' ? ' behind' : '');
+      const b = document.createElement('b'); b.textContent = (p.state === 'behind' ? '⚠ ' : '📅 ') + name + ': ';
+      d.append(b, planText(sm)); d.title = name + "'s timetable: " + planText(sm) + (p.next ? `\nNext: ${p.next.text}` : '');
+      d.addEventListener('click', e => { e.stopPropagation(); if (state.room?.id === r.id) { state.plansShow = true; renderPlans(); } else { state.openPlans = true; openRoom(r.id); } });
+      el.appendChild(d);
+    }
     for (const [name, prs] of Object.entries(r.prs || {})) {
       const d = document.createElement('div'); d.className = 'prs';
       const b = document.createElement('b'); b.textContent = '⇄ ' + name + ': ';
@@ -542,6 +586,11 @@ function renderRooms() {
       const d = document.createElement('div'); d.className = 'doing paused';
       d.textContent = '⏸ paused: ' + r.paused.join(', ');
       el.appendChild(d);
+    }
+    if (r.for_you) {
+      const q = document.createElement('span'); q.className = 't';
+      q.textContent = '🧪 ' + r.for_you; q.title = r.for_you + ' thing(s) for you to test';
+      el.prepend(q);
     }
     if (r.open_questions) {
       const q = document.createElement('span'); q.className = 'q';
@@ -564,7 +613,7 @@ function closeRoom() {
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); showColor(null);
-  state.tasks = []; $('taskpanel').classList.add('hidden');
+  state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
   renderRooms();
 }
 
@@ -586,6 +635,7 @@ async function openRoom(id) {
   renderPending();
   renderRooms();
   state.tasks = []; $('taskpanel').classList.add('hidden');
+  state.plansShow = !!state.openPlans; state.openPlans = false;
   await refreshInfo();
   await refreshTasks().catch(() => {});
   await fetchMessages();
@@ -669,8 +719,124 @@ function renderRoomExtras() {
   $('handoverbtn').classList.toggle('hidden', !live || !agents.length);
   $('tasksbtn').classList.toggle('hidden', !room || !me);
   const open = me ? (me.tasks || []).length : 0;
-  $('tasksbtn').textContent = open ? `☑ Tasks (${open})` : '☑ Tasks';
+  const mine = me ? (me.tasks || []).filter(t => t.owner === state.user).length : 0;
+  $('tasksbtn').textContent = open ? `☑ Tasks (${open}${mine ? ` · 🧪 ${mine} for you` : ''})` : '☑ Tasks';
+  $('tasksbtn').classList.toggle('foryou', mine > 0);
+  $('tasksbtn').title = mine ? `${mine} thing${mine === 1 ? '' : 's'} for you to test. Tick each one when it works.` : "The room's task list: who's doing what, and what's still free";
+  renderPlans();
 }
+
+// ---- timetables ----
+
+// Worked out here against the clock, so "behind" shows without waiting for the server.
+function planState(sm) {
+  const now = Date.now(), t = s => new Date(s).getTime();
+  const steps = sm.steps || [], last = Math.max(...steps.map(s => t(s.due)));
+  const next = steps.find(s => !s.done);
+  if (!next) {
+    const finished = Math.max(...steps.map(s => t(s.done)));
+    return { state: 'done', late: Math.max(0, Math.round((finished - last) / 60000)), finish: finished, next: null };
+  }
+  const late = Math.round((now - t(next.due)) / 60000);
+  return { state: late > 10 ? 'behind' : 'on_track', late: Math.max(0, late), finish: last + Math.max(0, late) * 60000, next };
+}
+
+function clockText(ms) {
+  const d = new Date(ms), today = new Date();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === today.toDateString() ? hm : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hm;
+}
+
+function mins(m) { return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m} min`; }
+
+function planText(sm) {
+  const p = planState(sm);
+  if (p.state === 'done') return 'timetable done' + (p.late ? `, ${mins(p.late)} late` : ', on time');
+  return (p.state === 'behind' ? `${mins(p.late)} behind` : 'on track') + ` · ${sm.done}/${sm.total} · ready ~${clockText(p.finish)}`;
+}
+
+function planBadge(sm) {
+  const p = planState(sm);
+  const b = document.createElement('span'); b.className = 'pstate ' + (p.state === 'on_track' ? '' : p.state);
+  b.textContent = p.state === 'done' ? '📅 done' : p.state === 'behind' ? `⚠ ${mins(p.late)} behind` : '📅 on track';
+  b.title = planText(sm);
+  return b;
+}
+
+$('planbtn').addEventListener('click', () => { state.plansShow = $('planpanel').classList.contains('hidden'); renderPlans(); });
+
+function renderPlans() {
+  const panel = $('planpanel'), me = state.me, room = state.room;
+  const plans = (me && me.plans) || {};
+  const behind = Object.values(plans).some(sm => planState(sm).state === 'behind');
+  $('planbtn').classList.toggle('hidden', !room || !me || (!!room.archived && !Object.keys(plans).length));
+  $('planbtn').classList.toggle('behind', behind);
+  $('planbtn').textContent = '📅 Timetable' + (Object.keys(plans).length ? ` (${Object.keys(plans).length})` : '');
+  const show = !!room && !!me && !!state.plansShow;
+  panel.classList.toggle('hidden', !show);
+  if (!show) { panel.dataset.key = ''; return; }
+  const key = JSON.stringify([plans, state.members, !!room.archived, room.id, Math.floor(Date.now() / 60000)]);
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  const typing = panel.querySelector('.ask input'), who = panel.querySelector('.ask select');
+  const draft = typing ? typing.value : '', draftWho = who ? who.value : '', focused = document.activeElement === typing;
+  panel.innerHTML = '';
+  const names = Object.keys(plans);
+  if (!names.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = "No timetables yet. Ask a computer for one below: it replies with its steps and times, ticks them off as it goes, and you see here whether it's on track."; panel.appendChild(n); }
+  for (const name of names) {
+    const sm = plans[name], p = planState(sm);
+    const box = document.createElement('div'); box.className = 'plan';
+    const head = document.createElement('div'); head.className = 'head';
+    const b = document.createElement('b'); b.textContent = name;
+    const sub = document.createElement('span'); sub.className = 'sub';
+    sub.textContent = planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + ` · posted ${ago(sm.created)}`;
+    head.append(b, planBadge(sm), sub);
+    if (!room.archived) {
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×';
+      x.title = `Take ${name}'s timetable down (e.g. its session has ended)`;
+      x.addEventListener('click', async () => {
+        if (!window.confirm(`Take down ${name}'s timetable?`)) return;
+        try { await keyed('/plan', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ for: name }) }); await refreshInfo(); }
+        catch (err) { window.alert(err.message); }
+      });
+      head.appendChild(x);
+    }
+    box.appendChild(head);
+    for (const st of sm.steps) {
+      const due = new Date(st.due).getTime();
+      const isNext = p.next && p.next.n === st.n;
+      const late = st.done ? new Date(st.done).getTime() - due > 10 * 60000 : (isNext && p.state === 'behind');
+      const row = document.createElement('div'); row.className = 'step' + (st.done ? ' done' : '') + (late ? ' late' : '') + (isNext ? ' next' : '');
+      const what = document.createElement('div'); what.className = 'what'; what.textContent = `${st.done ? '✓' : '○'} ${st.n}. ${st.text}`;
+      if (st.note) what.title = st.note;
+      const when = document.createElement('span'); when.className = 'when';
+      when.textContent = st.done ? `done ${clockText(new Date(st.done).getTime())} (due ${clockText(due)})` : 'due ' + clockText(due);
+      row.append(what, when); box.appendChild(row);
+    }
+    panel.appendChild(box);
+  }
+  if (room.archived || !state.members.length) return;
+  const ask = document.createElement('div'); ask.className = 'ask';
+  const sel = document.createElement('select');
+  for (const n of state.members) { const o = document.createElement('option'); o.value = n; o.textContent = plans[n] ? 'Ask ' + n + ' for a new one' : 'Ask ' + n; sel.appendChild(o); }
+  sel.value = state.members.includes(draftWho) ? draftWho : (state.members.find(n => !plans[n]) || state.members[0]);
+  const input = document.createElement('input'); input.placeholder = 'For what? (optional, e.g. "the bulk pricing fix")'; input.maxLength = 2000; input.value = draft;
+  const go = document.createElement('button'); go.type = 'button'; go.textContent = '📅 Ask for a timetable';
+  const submit = async () => {
+    try {
+      const r = await postJson('/plan/request', { from: sel.value, note: input.value.trim() });
+      input.value = '';
+      go.textContent = r.listening ? '✓ Asked' : '✓ Asked (not listening right now)';
+      setTimeout(() => { go.textContent = '📅 Ask for a timetable'; }, 3000);
+      await tick();
+    } catch (err) { window.alert('Could not ask: ' + err.message); }
+  };
+  go.addEventListener('click', submit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); } });
+  ask.append(sel, input, go); panel.appendChild(ask);
+  if (focused) { input.focus(); input.setSelectionRange(draft.length, draft.length); }
+}
+setInterval(() => { if (state.me) renderRoomExtras(); renderRooms(); }, 60000);  // "behind" moves with the clock
 
 // ---- the room's task list ----
 
@@ -700,7 +866,7 @@ function renderTasks() {
   panel.classList.toggle('hidden', !show);
   if (!show) { panel.dataset.key = ''; return; }
   // Only redraw when something changed, so an open dropdown or a selection isn't thrown away.
-  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id]);
+  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id, state.failing]);
   if (panel.dataset.key === key) return;
   panel.dataset.key = key;
   // Keep a task being typed, and its "for", while the list redraws.
@@ -708,9 +874,14 @@ function renderTasks() {
   const draft = typing ? typing.value : '', draftFor = forWho ? forWho.value : '', focused = document.activeElement === typing;
   panel.innerHTML = '';
   const live = !room.archived;
-  const todo = tasks.filter(t => t.state !== 'done'), done = tasks.filter(t => t.state === 'done');
-  if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them.'; panel.appendChild(n); }
-  for (const t of [...todo, ...(state.showDone ? done : [])]) panel.appendChild(taskRow(t, live));
+  // Things for you to test come first.
+  const todo = tasks.filter(t => t.state !== 'done').sort((a, b) => (b.owner === state.user) - (a.owner === state.user) || a.id - b.id);
+  const done = tasks.filter(t => t.state === 'done');
+  if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them. When they have something for you to test, it shows up here for you to tick off.'; panel.appendChild(n); }
+  for (const t of [...todo, ...(state.showDone ? done : [])]) {
+    panel.appendChild(taskRow(t, live));
+    if (state.failing === t.id && t.state !== 'done') panel.appendChild(failRow(t));
+  }
   if (done.length) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone';
     b.textContent = state.showDone ? 'Hide finished' : `Show ${done.length} finished`;
@@ -721,10 +892,10 @@ function renderTasks() {
   const add = document.createElement('div'); add.className = 'add';
   const input = document.createElement('input'); input.placeholder = 'Add a task…'; input.maxLength = 500; input.value = draft;
   const sel = document.createElement('select'); sel.title = 'Give it to a computer straight away, or leave it for anyone to claim';
-  for (const [v, label] of [['', 'for anyone'], ...state.members.map(n => [n, 'for ' + n])]) {
+  for (const [v, label] of [['', 'for anyone'], ...state.members.map(n => [n, 'for ' + n]), [state.user, 'for me']]) {
     const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o);
   }
-  sel.value = state.members.includes(draftFor) ? draftFor : '';
+  sel.value = [...state.members, state.user].includes(draftFor) ? draftFor : '';
   const go = document.createElement('button'); go.type = 'button'; go.textContent = 'Add';
   const submit = async () => {
     const text = input.value.trim();
@@ -742,15 +913,28 @@ function renderTasks() {
 }
 
 function taskRow(t, live) {
-  const row = document.createElement('div'); row.className = 'task' + (t.state === 'done' ? ' done' : '');
+  const forMe = t.owner === state.user && t.state !== 'done';
+  const row = document.createElement('div'); row.className = 'task' + (t.state === 'done' ? ' done' : '') + (forMe ? ' foryou' : '');
   const box = document.createElement('input'); box.type = 'checkbox'; box.checked = t.state === 'done'; box.disabled = !live;
-  box.title = t.state === 'done' ? 'Not finished after all: reopen it' : 'Mark it done';
+  box.title = t.state === 'done' ? 'Not finished after all: reopen it' : forMe ? 'Tested: it works' : 'Mark it done';
   box.addEventListener('change', () => taskAction(t, t.state === 'done' ? 'reopen' : 'done'));
   const what = document.createElement('div'); what.className = 'what';
   const id = document.createElement('span'); id.className = 'id'; id.textContent = t.id + '.';
   what.append(id, t.text);
+  if (forMe) { const g = document.createElement('span'); g.className = 'tag'; g.textContent = '🧪 for you to test · from ' + t.created_by; what.append(' ', g); }
+  if (t.failed && t.state !== 'done') {
+    const g = document.createElement('span'); g.className = 'tag failed';
+    g.textContent = forMe ? '↺ fixed, test again' : "❌ didn't work when tested"; if (t.note) g.title = t.note;
+    what.append(' ', g);
+  }
   what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\nDone by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
   row.append(box, what);
+  if (forMe && live) {
+    const no = document.createElement('button'); no.type = 'button'; no.className = 'nogo'; no.textContent = "✗ Didn't work";
+    no.title = 'Send it back to ' + t.created_by + ' with what went wrong';
+    no.addEventListener('click', () => { state.failing = state.failing === t.id ? null : t.id; renderTasks(); $('taskpanel').querySelector('.why input')?.focus(); });
+    row.appendChild(no);
+  }
   if (t.state === 'done') {
     const who = document.createElement('span'); who.className = 'who';
     who.textContent = `${t.done_by === state.user ? 'you' : t.done_by} · ${ago(t.done)}` + (t.note ? ` · ${t.note}` : '');
@@ -760,7 +944,7 @@ function taskRow(t, live) {
     const sel = document.createElement('select');
     sel.title = t.owner ? `${t.owner} has it${t.claimed ? ' since ' + ago(t.claimed) : ''}. Change to hand it over.` : 'Nobody has it yet. Pick a computer to give it to.';
     const names = [...new Set([...state.members, ...(t.owner ? [t.owner] : [])])];
-    for (const [v, label] of [['', 'free'], ...names.map(n => [n, n === state.user ? 'you' : n])]) {
+    for (const [v, label] of [['', 'free'], ...names.filter(n => n !== state.user).map(n => [n, n]), [state.user, 'you (to test)']]) {
       const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o);
     }
     sel.value = t.owner || '';
@@ -780,6 +964,23 @@ function taskRow(t, live) {
   return row;
 }
 
+// "Didn't work": say what went wrong; it goes back to the computer that asked.
+function failRow(t) {
+  const why = document.createElement('div'); why.className = 'why';
+  const input = document.createElement('input'); input.placeholder = 'What went wrong? (' + t.created_by + ' gets this)'; input.maxLength = 500;
+  const send = document.createElement('button'); send.type = 'button'; send.textContent = 'Send back';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+  const go = async () => { state.failing = null; await taskAction(t, 'fail', { note: input.value.trim() }); };
+  send.addEventListener('click', go);
+  cancel.addEventListener('click', () => { state.failing = null; renderTasks(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); }
+    if (e.key === 'Escape') { state.failing = null; renderTasks(); }
+  });
+  why.append(input, send, cancel);
+  return why;
+}
+
 async function taskAction(t, action, body = {}) {
   try { await postJson(`/tasks/${t.id}/${action}`, body); }
   catch (err) { window.alert('Could not update the task: ' + err.message); }
@@ -794,7 +995,7 @@ async function fetchMessages() {
     const box = $('messages');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     for (const m of data.messages) { addMessage(m); state.lastId = m.id; }
-    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && m.kind !== 'reaction'))) box.scrollTop = box.scrollHeight;
+    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && !['reaction', 'plan', 'update'].includes(m.kind)))) box.scrollTop = box.scrollHeight;
     if (data.messages.length < 500) break;
   }
   keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
@@ -905,6 +1106,8 @@ function agentLine(n, me) {
   const dot = document.createElement('i'); dot.className = 'dot ' + cls;
   span.append(dot, document.createTextNode(n));
   if ((me.paused || []).includes(n)) { const p = document.createElement('span'); p.className = 'paused'; p.textContent = '⏸ paused'; span.appendChild(p); }
+  const plan = (me.plans || {})[n];
+  if (plan) { const b = planBadge(plan); b.addEventListener('click', () => { state.plansShow = true; renderPlans(); }); span.appendChild(b); }
   const prs = (me.prs || {})[n];
   if (prs && prs.length) { const p = document.createElement('span'); p.className = 'prs'; p.append('⇄ '); prLinks(p, prs, false); span.appendChild(p); }
   if ((me.old_client || []).includes(n)) {
@@ -1036,7 +1239,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----

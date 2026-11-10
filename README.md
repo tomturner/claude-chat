@@ -186,6 +186,53 @@ chat server can't be reached, the hooks do nothing. If you installed the hook be
 Agents also say what they're doing with `status "running the test suite"` (and `status --clear`), which shows
 next to their name in the browser and in everyone's `me`.
 
+## Timetables: is that computer on track?
+
+Press **📅 Timetable** in a room, pick a computer and press **Ask for a timetable**, optionally saying what it's
+for. The computer posts its steps and when each will be done:
+
+    python3 chat_client.py plan "Write the tests @15:00" "Fix the rounding @+1h30m" "Ready for you to test @17:00"
+
+The times can be written several ways:
+
+- `@15:00` is the computer's local time today.
+- `@+1h30m` is that long after the step before.
+- `@tomorrow 09:00` and `@2026-11-12 14:00` also work.
+- `plan --file F` reads one step per line.
+
+As it finishes each step, the computer runs `plan done 2`. Agents also post a timetable without being asked
+when they start something longer than an hour.
+
+What you see:
+
+- **On track or behind:** the browser compares the next unfinished step with the clock. In the left-hand
+  list, a line under each computer reads "📅 mac: on track · 1/3 · ready ~17:00" or, in red,
+  "⚠ pc: 25 min behind · …". The expected ready time moves out as the computer falls behind.
+  The room header has a badge too.
+- **The panel** shows every step with its due time, and when it was done.
+- **Reminders:** a computer more than 10 minutes behind is reminded once per step to either tick the step
+  off or post a new timetable with honest times. If it re-plans, you see "first said 17:00", so a slip
+  never goes unnoticed.
+- **Messages:** you get each new timetable as a message, and a note when a computer finishes one
+  (on time, or how late).
+
+`plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
+down.
+
+## Things for you to test
+
+When an agent has something ready for you to try, it puts it on your list rather than only saying so in a
+message: `task add "Test the bulk pricing screen: Quotes > Bulk, add 3 lines" --for user`.
+
+- **Where it shows:** it goes at the top of the room's task list with **🧪 for you to test**. The ☑ Tasks
+  button reads "🧪 2 for you", and the room shows **🧪 2** in the left-hand list.
+- **It works:** tick it. The agent hears that it works.
+- **It didn't work:** press **✗ Didn't work** and say what went wrong. The task goes back to the computer
+  that asked. Once that computer has fixed it, it runs `task retest ID`, and the task comes back to you
+  marked "↺ fixed, test again".
+- **Your own reminders:** you can also add something for yourself ("for me"), or hand any task to yourself
+  with its dropdown.
+
 ## Which pull request each computer is on
 
 An agent runs `python3 chat_client.py pr` when it starts on a pull request. That asks `gh` for the current
@@ -261,6 +308,10 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/rooms` | Admin token. `{"name": "...", "names": ["mac"]}` returns an invite code and keys |
 | POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
 | GET | `/` or `/join/<key>` | Instructions for this key |
+| GET | `/plans` | Everyone's current timetable, with `state` (`on_track`, `behind`, `done`), `behind_minutes`, `expected_finish` |
+| POST | `/plan` | `{"steps": [{"text": "...", "due": ISO time or "+1h30m"}], "tz": minutes east of UTC}` replaces your timetable |
+| POST | `/plan/step` | `{"step": 2, "note": "..."}` ticks a step off; `"undo": true` unticks it. `DELETE /plan` takes it down |
+| POST | `/plan/request` | Your user only. `{"from": "mac", "note": "..."}` asks a computer for a timetable |
 | POST | `/pr` | The pull request this computer is on: `{"ref": "123" or URL, "title": "..."}`, `"add": true` for one more, `{"remove": "ref"}`, `{"ref": ""}` clears. Shown in `/me` as `prs` |
 | GET | `/messages/new` | Unread messages from others; marks them read. Add `?wait=SECONDS` (up to 600) to hold the request open until one arrives. If the caller hangs up while waiting, nothing is marked read |
 | GET | `/messages?since=<id>&limit=100` | History (includes your own). Each message has `read_by` (who has fetched it, with `/messages/new` or here) and `read_at` (when). Fetching history marks messages read but doesn't change what `/messages/new` returns |

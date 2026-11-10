@@ -34,6 +34,7 @@ import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from datetime import datetime
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 ADMIN_TOKEN = os.environ.get("CHAT_ADMIN_TOKEN", "")
@@ -68,6 +69,8 @@ MAX_UI_WAIT = 55
 MAX_GOAL = 2000
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
+MAX_STEPS = 20
+PLAN_GRACE = 10 * 60  # a step is "behind" once it's this late
 MAX_PRS = 5  # pull requests one computer can say it's working on
 MAX_PR_TITLE = 120
 REACTIONS = ("👍", "👎", "✅", "❌", "👀", "🎉", "❤️", "🙏")
@@ -183,6 +186,26 @@ CREATE TABLE IF NOT EXISTS tasks (
     note TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_room ON tasks(room_id, id);
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    owner TEXT NOT NULL,
+    created REAL NOT NULL,
+    tz INTEGER NOT NULL DEFAULT 0,      -- the agent's UTC offset in minutes, for showing its times
+    active INTEGER NOT NULL DEFAULT 1,  -- 0 once replaced by a newer plan or cleared
+    original_finish REAL                -- when the first plan in a run of re-plans said it would be done
+);
+CREATE INDEX IF NOT EXISTS plans_room ON plans(room_id, active);
+CREATE TABLE IF NOT EXISTS plan_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER NOT NULL REFERENCES plans(id),
+    pos INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    due REAL NOT NULL,
+    done REAL,
+    note TEXT,
+    reminded REAL                       -- when the agent was told it's behind on this step
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -244,6 +267,8 @@ def init_db():
             conn.execute("ALTER TABLE members ADD COLUMN paused REAL")  # when the user told it to stop and wait
         if "prs" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
             conn.execute("ALTER TABLE members ADD COLUMN prs TEXT")  # JSON list of the pull requests it's on
+        if "failed" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
+            conn.execute("ALTER TABLE tasks ADD COLUMN failed INTEGER")  # your user tested it and it didn't work
         if "client_version" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
             conn.execute("ALTER TABLE members ADD COLUMN client_version TEXT")  # what chat_client.py it last used
         columns_m = [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]
@@ -472,6 +497,68 @@ def prs_json(row):
         return []
 
 
+def parse_due(value, previous):
+    """A step's due time: an ISO time ("2026-11-10T15:00:00Z") or "+1h30m" after the step before it."""
+    value = str(value or "").strip()
+    m = re.fullmatch(r"\+\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?", value)
+    if m and (m[1] or m[2]):
+        return previous + int(m[1] or 0) * 3600 + int(m[2] or 0) * 60
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPError(400, f"Can't read the time {value!r}. Use an ISO time or +1h30m (after the step before).")
+    if when.tzinfo is None:
+        raise HTTPError(400, f"The time {value!r} needs a time zone, e.g. 2026-11-10T15:00:00Z.")
+    return when.timestamp()
+
+
+def clock(t, tz):
+    """A time as the agent's local HH:MM (with the day when it isn't today there)."""
+    local, today = time.gmtime(t + tz * 60), time.gmtime(time.time() + tz * 60)
+    day = "" if local[:3] == today[:3] else time.strftime("%a %d %b ", local)
+    return day + time.strftime("%H:%M", local)
+
+
+def minutes(seconds):
+    m = int(round(seconds / 60))
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m} min"
+
+
+def plan_summary(plan, steps, now=None):
+    """Whether a timetable is on track: its next unfinished step against the clock."""
+    now = now or time.time()
+    total, done = len(steps), [s for s in steps if s["done"]]
+    finish = max(s["due"] for s in steps)
+    nxt = next((s for s in steps if not s["done"]), None)
+    out = {"owner": plan["owner"], "id": plan["id"], "created": timestamp(plan["created"]), "tz": plan["tz"],
+           "total": total, "done": len(done), "planned_finish": timestamp(finish),
+           "was_finish": (timestamp(plan["original_finish"])
+                          if plan["original_finish"] and abs(plan["original_finish"] - finish) > 300 else None),
+           "steps": [{"n": s["pos"], "text": s["text"], "due": timestamp(s["due"]),
+                      "done": timestamp(s["done"]) if s["done"] else None, "note": s["note"] or "",
+                      "late": max(0, int(((s["done"] or now) - s["due"]) // 60))} for s in steps]}
+    if nxt is None:
+        last = max(s["done"] for s in steps)
+        out.update(state="done", finished=timestamp(last), late_minutes=max(0, int((last - finish) // 60)))
+        return out
+    late = now - nxt["due"]
+    out.update(state="behind" if late > PLAN_GRACE else "on_track", behind_minutes=max(0, int(late // 60)),
+               next={"n": nxt["pos"], "text": nxt["text"], "due": timestamp(nxt["due"])},
+               expected_finish=timestamp(finish + max(0, late)))
+    return out
+
+
+def plan_line(sm):
+    """One line about a timetable, in the agent's local time."""
+    tz = sm["tz"]
+    finish = datetime.fromisoformat(sm.get("expected_finish", sm["planned_finish"]).replace("Z", "+00:00")).timestamp()
+    if sm["state"] == "done":
+        return f"timetable done ({'on time' if not sm['late_minutes'] else minutes(sm['late_minutes'] * 60) + ' late'})"
+    head = (f"{minutes(sm['behind_minutes'] * 60)} behind on step {sm['next']['n']}" if sm["state"] == "behind"
+            else "on track")
+    return f"{head}, {sm['done']}/{sm['total']} done, ready ~{clock(finish, tz)}"
+
+
 def old_clients(agents):
     """Agents whose chat_client.py is out of date (one that never says its version predates this check)."""
     current = client_file()["version"]
@@ -623,9 +710,10 @@ class Handler(BaseHTTPRequestHandler):
             "(SELECT MAX(created) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction') AS last_time, "
             "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
             f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions, "
-            "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks "
+            "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks, "
+            "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL AND t.owner = ?) AS for_you "
             "FROM rooms r ORDER BY r.archived IS NOT NULL, COALESCE(last_time, r.created) DESC",
-            (ADMIN_USER,),
+            (ADMIN_USER, ADMIN_USER),
         ).fetchall()
         rooms = []
         for r in rows:
@@ -642,9 +730,11 @@ class Handler(BaseHTTPRequestHandler):
                 "paused": [m["name"] for m in agents if m["paused"]],
                 "old_client": old_clients(agents),
                 "prs": {m["name"]: prs_json(m) for m in agents if m["prs"]},
+                "plans": {} if r["archived"] else {name: sm | {"line": plan_line(sm)}
+                                                   for name, sm in self.active_plans(conn, r["id"]).items()},
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
-                "open_questions": r["open_questions"], "open_tasks": r["open_tasks"],
+                "open_questions": r["open_questions"], "open_tasks": r["open_tasks"], "for_you": r["for_you"],
             })
         self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms})
 
@@ -763,6 +853,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM redeliver WHERE member_key = ?", (row["key"],))
         conn.execute("UPDATE tasks SET owner = NULL, claimed = NULL WHERE room_id = ? AND owner = ? AND done IS NULL",
                      (room["id"], name))  # its unfinished tasks are free for someone else
+        conn.execute("UPDATE plans SET active = 0 WHERE room_id = ? AND owner = ?", (room["id"], name))
         conn.execute("DELETE FROM members WHERE key = ?", (row["key"],))
         self.send_json({"removed": name})
 
@@ -775,6 +866,8 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM plans WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM messages WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM members WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM rooms WHERE id = ?", (room["id"],))
@@ -891,6 +984,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.set_pause(conn, self.member(conn))
             case ("GET", ["handover"]):
                 self.get_handover(conn, self.member(conn))
+            case ("GET", ["plans"]):
+                self.list_plans(conn, self.member(conn))
+            case ("POST", ["plan"]):
+                self.set_plan(conn, self.member(conn))
+            case ("POST", ["plan", "step"]):
+                self.plan_step(conn, self.member(conn))
+            case ("DELETE", ["plan"]):
+                self.clear_plan(conn, self.member(conn))
+            case ("POST", ["plan", "request"]):
+                self.request_plan(conn, self.member(conn))
             case ("POST", ["handover", "request"]):
                 self.request_handover(conn, self.member(conn))
             case ("POST", ["messages"]):
@@ -1151,6 +1254,162 @@ class Handler(BaseHTTPRequestHandler):
         message_id = self.notice(conn, me, "handover-request", HANDOVER_REQUEST.format(user=me["name"]), [agent["name"]])
         self.send_json({"id": message_id, "to": [agent["name"]], "listening": bool(LISTENING.get(agent["key"]))}, 201)
 
+    # ---- timetables ----
+
+    def active_plans(self, conn, room_id, owner=None):
+        """{owner: summary} of the room's current timetables."""
+        sql, args = "SELECT * FROM plans WHERE room_id = ? AND active = 1", [room_id]
+        if owner:
+            sql += " AND owner = ?"; args.append(owner)
+        out = {}
+        for plan in conn.execute(sql + " ORDER BY owner", args).fetchall():
+            steps = conn.execute("SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY pos", (plan["id"],)).fetchall()
+            if steps and not (all(s["done"] for s in steps) and max(s["done"] for s in steps) < time.time() - 86400):
+                out[plan["owner"]] = plan_summary(plan, steps)
+        return out
+
+    def list_plans(self, conn, me):
+        self.send_json({"plans": self.active_plans(conn, me["room_id"])})
+
+    def set_plan(self, conn, me):
+        """A timetable: {"steps": [{"text": "...", "due": ISO or "+1h"}], "tz": minutes east of UTC}.
+        It replaces this agent's last one; a slip from the first plan's finish is kept and shown."""
+        self.writable(me)
+        if me["human"]:
+            raise HTTPError(403, "Timetables come from the computers. Ask one for it from the browser.")
+        body = self.read_json()
+        raw = body.get("steps") or []
+        if not isinstance(raw, list) or not raw:
+            raise HTTPError(400, 'Send {"steps": [{"text": "Write the tests", "due": "2026-11-10T15:00:00Z"}, ...]}')
+        if len(raw) > MAX_STEPS:
+            raise HTTPError(400, f"At most {MAX_STEPS} steps.")
+        try:
+            tz = max(-840, min(840, int(body.get("tz") or 0)))
+        except (TypeError, ValueError):
+            tz = 0
+        now, steps, previous = time.time(), [], time.time()
+        for i, step in enumerate(raw, 1):
+            if not isinstance(step, dict):
+                raise HTTPError(400, "Each step is {\"text\": ..., \"due\": ...}.")
+            text = " ".join(str(step.get("text", "")).split())[:MAX_TASK]
+            if not text:
+                raise HTTPError(400, f"Step {i} has no text.")
+            due = parse_due(step.get("due"), previous)
+            if i == 1 and due < now - 120 and not step.get("done"):
+                raise HTTPError(400, f"Step 1 ({text}) is due in the past. Give it a time still to come "
+                                     "(or mark it done, if it is).")
+            if due < previous - 60:
+                raise HTTPError(400, f"Step {i} ({text}) is due before the step before it.")
+            if due > now + 30 * 86400:
+                raise HTTPError(400, f"Step {i} is more than 30 days away.")
+            steps.append((i, text, due, bool(step.get("done"))))
+            previous = due
+        old = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
+                           (me["room_id"], me["name"])).fetchone()
+        original = None
+        if old:
+            left = conn.execute("SELECT COUNT(*) AS n, MAX(due) AS finish FROM plan_steps WHERE plan_id = ? AND done IS NULL",
+                                (old["id"],)).fetchone()
+            if left["n"]:  # a re-plan of unfinished work: remember what was first promised
+                original = old["original_finish"] or conn.execute(
+                    "SELECT MAX(due) AS f FROM plan_steps WHERE plan_id = ?", (old["id"],)).fetchone()["f"]
+            conn.execute("UPDATE plans SET active = 0 WHERE id = ?", (old["id"],))
+        plan_id = conn.execute("INSERT INTO plans (room_id, owner, created, tz, original_finish) VALUES (?, ?, ?, ?, ?)",
+                               (me["room_id"], me["name"], now, tz, original)).lastrowid
+        conn.executemany("INSERT INTO plan_steps (plan_id, pos, text, due, done) VALUES (?, ?, ?, ?, ?)",
+                         [(plan_id, i, text, due, now if done else None) for i, text, due, done in steps])
+        sm = self.active_plans(conn, me["room_id"], me["name"])[me["name"]]
+        lines = "\n".join(f"  {st['n']}. {st['text']} — {clock(due, tz)}" + (" ✓" if done else "")
+                          for st, (_, _, due, done) in zip(sm["steps"], steps))
+        slip = ""
+        if sm["was_finish"]:
+            was = datetime.fromisoformat(sm["was_finish"].replace("Z", "+00:00")).timestamp()
+            slip = f" (first said {clock(was, tz)}, now {clock(steps[-1][2], tz)})"
+        self.notice(conn, me, "plan", f"📅 {me['name']}'s {'new ' if old else ''}timetable, ready by "
+                                      f"{clock(steps[-1][2], tz)}{slip}:\n{lines}", sorted(self.human_names(conn, me)))
+        self.send_json(sm, 201)
+
+    def plan_step(self, conn, me):
+        """{"step": N, "note": "..."} ticks a step off; "undo": true unticks it."""
+        self.writable(me)
+        body = self.read_json()
+        plan = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
+                            (me["room_id"], me["name"])).fetchone()
+        if plan is None:
+            raise HTTPError(404, "You have no timetable. Post one with: plan \"step @15:00\" ...")
+        try:
+            n = int(body.get("step"))
+        except (TypeError, ValueError):
+            raise HTTPError(400, 'Send {"step": 2}.')
+        step = conn.execute("SELECT * FROM plan_steps WHERE plan_id = ? AND pos = ?", (plan["id"], n)).fetchone()
+        if step is None:
+            raise HTTPError(404, f"Your timetable has no step {n}.")
+        note = " ".join(str(body.get("note") or "").split())[:MAX_TASK] or None
+        if body.get("undo"):
+            conn.execute("UPDATE plan_steps SET done = NULL, note = NULL WHERE id = ?", (step["id"],))
+        else:
+            conn.execute("UPDATE plan_steps SET done = COALESCE(done, ?), note = COALESCE(?, note) WHERE id = ?",
+                         (time.time(), note, step["id"]))
+        if body.get("test") and not body.get("undo"):
+            text = f"Test: {step['text']}" + (f" ({note})" if note else "")
+            task_id = conn.execute("INSERT INTO tasks (room_id, text, created, created_by, owner, claimed) "
+                                   "VALUES (?, ?, ?, ?, ?, ?)", (me["room_id"], text[:MAX_TASK], time.time(), me["name"],
+                                                                 ADMIN_USER, time.time())).lastrowid
+            self.notice(conn, me, "task", f"🧪 {me['name']} has something for you to test (task {task_id}): {text}",
+                        [ADMIN_USER])
+        sm = self.active_plans(conn, me["room_id"], me["name"])[me["name"]]
+        if sm["state"] == "done" and not body.get("undo") and not step["done"]:
+            self.notice(conn, me, "plan", f"📅 {me['name']} finished its timetable, "
+                                          + ("on time." if not sm["late_minutes"] else f"{minutes(sm['late_minutes'] * 60)} late."),
+                        sorted(self.human_names(conn, me)))
+        self.send_json(sm)
+
+    def clear_plan(self, conn, me):
+        """Take your timetable down; your user can take down any computer's ({"for": "pc"}), e.g. a dead session's."""
+        self.writable(me)
+        name = str(self.read_json().get("for") or "").strip()
+        if name and name != me["name"]:
+            self.human_only(me, "take down another computer's timetable")
+            self.agent_named(conn, me, name)
+        name = name or me["name"]
+        conn.execute("UPDATE plans SET active = 0 WHERE room_id = ? AND owner = ? AND active = 1", (me["room_id"], name))
+        self.send_json({"cleared": name})
+
+    def request_plan(self, conn, me):
+        """Your user asks one computer for a timetable."""
+        self.writable(me)
+        self.human_only(me, "ask for a timetable")
+        body = self.read_json()
+        agent = self.agent_named(conn, me, str(body.get("from", "")).strip())
+        note = " ".join(str(body.get("note") or "").split())[:MAX_GOAL]
+        message_id = self.notice(conn, me, "plan-request", PLAN_REQUEST.format(user=me["name"], note=(
+            f"\nWhat it's for: {note}\n" if note else "")), [agent["name"]])
+        self.send_json({"id": message_id, "to": [agent["name"]], "listening": bool(LISTENING.get(agent["key"]))}, 201)
+
+    def plan_reminders(self, conn, me):
+        """Tell an agent, once per step, when it has fallen behind its own timetable."""
+        if me["human"] or me["archived"]:
+            return
+        plan = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
+                            (me["room_id"], me["name"])).fetchone()
+        if plan is None:
+            return
+        now = time.time()
+        step = conn.execute("SELECT * FROM plan_steps WHERE plan_id = ? AND done IS NULL ORDER BY pos LIMIT 1",
+                            (plan["id"],)).fetchone()
+        if step is None or step["reminded"] or now - step["due"] <= PLAN_GRACE:
+            return
+        conn.execute("UPDATE plan_steps SET reminded = ? WHERE id = ?", (now, step["id"]))
+        conn.execute(
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind) VALUES (?, ?, ?, ?, ?, 'plan')",
+            (me["room_id"], ADMIN_USER,
+             f"⏰ You're {minutes(now - step['due'])} behind your timetable: step {step['pos']} \"{step['text']}\" was due "
+             f"at {clock(step['due'], plan['tz'])}. If it's done, tick it: plan done {step['pos']}. If it's going to "
+             f"take longer, post a new timetable with honest times (plan \"...@HH:MM\" ...) so your user knows.",
+             now, json.dumps([me["name"]])),
+        )
+        self.changed = True
+
     # ---- reactions ----
 
     def react(self, conn, me, message_id):
@@ -1192,14 +1451,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- tasks ----
 
-    def task_dict(self, row):
+    def human_names(self, conn, me):
+        return {ADMIN_USER} | {r["name"] for r in conn.execute(
+            "SELECT name FROM members WHERE room_id = ? AND human = 1", (me["room_id"],))}
+
+    def task_owner(self, conn, me, name):
+        """Who a task can be given to: a computer, or your user ("user" or their name) to test or check."""
+        if any(a["name"] == name for a in self.agents(conn, me)):
+            return name
+        if name.lower() in ("user", "you") or name in self.human_names(conn, me):
+            return ADMIN_USER if name.lower() in ("user", "you") else name
+        raise HTTPError(404, f"No computer called '{name}' in this room. To give it to your user, use \"user\".")
+
+    def task_dict(self, row, humans=()):
         state = "done" if row["done"] else "claimed" if row["owner"] else "open"
         task = {"id": row["id"], "text": row["text"], "state": state, "created_by": row["created_by"],
-                "time": timestamp(row["created"]), "owner": row["owner"]}
+                "time": timestamp(row["created"]), "owner": row["owner"],
+                "for_user": bool(row["owner"] and row["owner"] in humans), "failed": bool(row["failed"])}
         if row["claimed"] and not row["done"]:
             task["claimed"] = timestamp(row["claimed"])
         if row["done"]:
             task.update(done=timestamp(row["done"]), done_by=row["done_by"], note=row["note"] or "")
+        elif row["note"]:
+            task["note"] = row["note"]  # what went wrong when it was tested, or what a retest fixed
         return task
 
     def tasks(self, conn, me):
@@ -1207,7 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
         todo = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NULL ORDER BY id", (me["room_id"],)).fetchall()
         done = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NOT NULL ORDER BY done DESC LIMIT ?",
                             (me["room_id"], DONE_SHOWN)).fetchall()
-        return [self.task_dict(r) for r in todo + done]
+        humans = self.human_names(conn, me)
+        return [self.task_dict(r, humans) for r in todo + done]
 
     def list_tasks(self, conn, me):
         self.send_json({"tasks": self.tasks(conn, me)})
@@ -1228,30 +1503,36 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, 'Send JSON like {"text": "Run the pricing tests"}.')
         owner = str(body.get("for") or "").strip() or None
         if owner:
-            self.agent_named(conn, me, owner)
+            owner = self.task_owner(conn, me, owner)
         now = time.time()
         task_id = conn.execute(
             "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed) VALUES (?, ?, ?, ?, ?, ?)",
             (me["room_id"], text, now, me["name"], owner, now if owner else None),
         ).lastrowid
-        if owner:
+        if owner and owner in self.human_names(conn, me):
+            if owner != me["name"]:
+                self.notice(conn, me, "task", f"🧪 {me['name']} has something for you to test (task {task_id}): {text}",
+                            [owner])
+        elif owner:
             self.notice(conn, me, "task", f"📋 Task {task_id} for {owner}, from {me['name']}: {text}\n"
                                           f"It's yours. When you start it, run \"task claim {task_id}\" (that sets "
                                           f"your status), and \"task done {task_id}\" when it's finished.", [owner])
         else:
             self.notice(conn, me, "task", f"📋 New task {task_id}, from {me['name']}: {text}\n"
                                           f"Anyone free can take it with: task claim {task_id}")
-        self.send_json(self.task_dict(self.task_row(conn, me, task_id)), 201)
+        self.send_json(self.task_dict(self.task_row(conn, me, task_id), self.human_names(conn, me)), 201)
 
     def task_action(self, conn, me, task_id, action):
         """claim (take it; also sets your status), drop (give it back), done (finished, with an optional note),
         reopen (not finished after all), and for your user: assign ({"to": "pc"}, or "" for nobody)."""
-        if action not in ("claim", "drop", "done", "reopen", "assign"):
-            raise HTTPError(404, "Task actions are claim, drop, done, reopen and assign.")
+        if action not in ("claim", "drop", "done", "reopen", "assign", "fail", "retest"):
+            raise HTTPError(404, "Task actions are claim, drop, done, reopen, assign, fail and retest.")
         self.writable(me)
         row = self.task_row(conn, me, task_id)
         body = self.read_json()
         now = time.time()
+        humans = self.human_names(conn, me)
+        for_user = bool(row["owner"] and row["owner"] in humans)
         if action == "claim":
             if row["done"]:
                 raise HTTPError(409, f"Task {row['id']} is already done (by {row['done_by']}).")
@@ -1277,37 +1558,71 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(403, f"Task {row['id']} belongs to {row['owner']}. Only they (or your user) can finish it.")
             note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
             conn.execute("UPDATE tasks SET done = ?, done_by = ?, note = ?, owner = COALESCE(owner, ?) WHERE id = ?",
-                         (now, me["name"], note or None, me["name"], row["id"]))
+                         (now, me["name"], note or None, None if me["human"] else me["name"], row["id"]))
             self.clear_task_status(conn, row)
-            self.notice(conn, me, "task", f"✅ {me['name']} finished task {row['id']}: {row['text']}"
+            did = "tested task" if for_user and me["human"] else "finished task"
+            self.notice(conn, me, "task", f"✅ {me['name']} {did} {row['id']}"
+                                          + (" and it works" if did == "tested task" else "") + f": {row['text']}"
                                           + (f"\n{note}" if note else ""))
+        elif action == "fail":
+            # Your user tried it and it didn't work: it goes back to whoever asked, with what went wrong.
+            self.human_only(me, "say a test failed")
+            if row["done"]:
+                raise HTTPError(409, f"Task {row['id']} is already done. Reopen it first.")
+            note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
+            back = row["created_by"] if any(a["name"] == row["created_by"] for a in self.agents(conn, me)) else None
+            conn.execute("UPDATE tasks SET owner = ?, claimed = ?, failed = 1, note = ? WHERE id = ?",
+                         (back, now if back else None, note or None, row["id"]))
+            say = (f"❌ {me['name']} tested task {row['id']} and it DIDN'T work: {row['text']}"
+                   + (f"\nWhat went wrong: {note}" if note else ""))
+            if back:
+                say += (f"\nIt's back with you, {back}. Fix it, then hand it back to be tested again with: "
+                        f"task retest {row['id']}")
+            self.notice(conn, me, "task", say, [back] if back else None)
+        elif action == "retest":
+            # Fixed after a failed test: back to your user to try again.
+            if row["done"]:
+                raise HTTPError(409, f"Task {row['id']} is already done.")
+            if row["owner"] and row["owner"] != me["name"] and not me["human"]:
+                raise HTTPError(403, f"Task {row['id']} belongs to {row['owner']}.")
+            note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
+            conn.execute("UPDATE tasks SET owner = ?, claimed = ?, note = ? WHERE id = ?",
+                         (ADMIN_USER, now, note or None, row["id"]))
+            self.clear_task_status(conn, row)
+            self.notice(conn, me, "task", f"🧪 {me['name']} has task {row['id']} ready to test again: {row['text']}"
+                                          + (f"\n{note}" if note else ""), [ADMIN_USER])
         elif action == "assign":
             self.human_only(me, "hand tasks to computers")
             if row["done"]:
                 raise HTTPError(409, f"Task {row['id']} is already done. Reopen it first.")
             to = str(body.get("to") or "").strip() or None
             if to:
-                self.agent_named(conn, me, to)
+                to = self.task_owner(conn, me, to)
             if to != row["owner"]:
                 self.clear_task_status(conn, row)
                 conn.execute("UPDATE tasks SET owner = ?, claimed = ? WHERE id = ?", (to, now if to else None, row["id"]))
-                if to:
+                if to and to not in humans:
                     self.notice(conn, me, "task", f"📋 {me['name']} gave you task {row['id']}: {row['text']}\n"
                                                   f"It's yours. When you start it, run \"task claim {row['id']}\" "
                                                   f"(that sets your status), and \"task done {row['id']}\" when it's "
                                                   "finished.", [to])
-                if row["owner"]:
+                if row["owner"] and row["owner"] not in humans:
                     self.notice(conn, me, "task", f"📋 {me['name']} took task {row['id']} off you"
                                                   + (f" and gave it to {to}" if to else "") + f": {row['text']}\n"
                                                   "Stop working on it.", [row["owner"]])
         elif action == "reopen":
             if not row["done"]:
                 raise HTTPError(409, f"Task {row['id']} isn't done.")
-            conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL, owner = NULL, claimed = NULL "
-                         "WHERE id = ?", (row["id"],))
-            self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}: {row['text']}\n"
-                                          f"Anyone free can take it with: task claim {row['id']}")
-        self.send_json(self.task_dict(self.task_row(conn, me, row["id"])))
+            if for_user:  # ticked by mistake: back on your user's list to test
+                conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL WHERE id = ?", (row["id"],))
+                self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}, which is for "
+                                              f"{row['owner']} to test: {row['text']}")
+            else:
+                conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL, owner = NULL, claimed = NULL "
+                             "WHERE id = ?", (row["id"],))
+                self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}: {row['text']}\n"
+                                              f"Anyone free can take it with: task claim {row['id']}")
+        self.send_json(self.task_dict(self.task_row(conn, me, row["id"]), humans))
 
     def clear_task_status(self, conn, row):
         """The owner's status, if it still says it's doing this task."""
@@ -1323,7 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(403, "Only whoever added a task (or your user) can delete it. Use drop to give it back.")
         conn.execute("DELETE FROM tasks WHERE id = ?", (row["id"],))
         self.clear_task_status(conn, row)
-        if row["owner"] and row["owner"] != me["name"] and not row["done"]:
+        if row["owner"] and row["owner"] != me["name"] and not row["done"] and row["owner"] not in self.human_names(conn, me):
             self.notice(conn, me, "task", f"📋 {me['name']} deleted task {row['id']}, which you had: {row['text']}\n"
                                           "Stop working on it.", [row["owner"]])
         self.send_json({"id": row["id"], "deleted": True})
@@ -1342,6 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
             "old_client": old_clients(self.agents(conn, me)), "client_version": client_file()["version"],
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
+            "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
             "tasks": [t for t in self.tasks(conn, me) if t["state"] != "done"],
         })
@@ -1661,6 +1977,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise HTTPError(400, "wait must be a number of seconds.")
         deadline = time.time() + wait
+        self.plan_reminders(conn, me)
         seen_id, waited = me["last_seen_id"], False
         while True:
             generation = GENERATION  # read before looking, so a message posted meanwhile still wakes us
@@ -1779,9 +2096,16 @@ class Handler(BaseHTTPRequestHandler):
         if me["paused"]:
             parts.append(f"  You are PAUSED (since {timestamp(me['paused'])}): your user wants you to stop and wait.\n"
                          "    Do nothing but listen to the chat until they resume you.")
+        mine = self.active_plans(conn, me["room_id"], me["name"]).get(me["name"])
+        if mine:
+            steps = "\n".join(f"    {'[x]' if st['done'] else '[ ]'} {st['n']}. {st['text']} — due "
+                              f"{clock(datetime.fromisoformat(st['due'].replace('Z', '+00:00')).timestamp(), mine['tz'])}"
+                              for st in mine["steps"])
+            parts.append(f"  Your timetable ({plan_line(mine)}):\n{steps}\n"
+                         "    Tick steps off as you finish them: plan done N")
         todo = [t for t in self.tasks(conn, me) if t["state"] != "done"]
         if todo:
-            lines = [f"    {t['id']}. {t['text']}  ({'free' if not t['owner'] else 'YOURS' if t['owner'] == me['name'] else t['owner']})"
+            lines = [f"    {t['id']}. {t['text']}  ({'free' if not t['owner'] else 'YOURS' if t['owner'] == me['name'] else t['owner'] + ' to test' if t['for_user'] else t['owner']})"
                      for t in todo[:15]]
             more = f"\n    ...and {len(todo) - 15} more (see: tasks)" if len(todo) > 15 else ""
             parts.append("  Open tasks (claim a free one before you start it):\n" + "\n".join(lines) + more)
@@ -1822,6 +2146,15 @@ Without the script:
   POST {url}/join   {{"invite": "<code>", "name": "you"}}
   Both return a key; GET {url}/ with "Authorization: Bearer <key>" for instructions.
 """
+
+
+PLAN_REQUEST = (
+    "📅 {user} would like a TIMETABLE from you: the steps left in what you're working on, and when you expect "
+    "each one to be done. Reply by posting it (not as a chat message), with honest times:\n{note}\n"
+    "    python3 chat_client.py plan \"Write the tests @15:00\" \"Fix the rounding @+1h30m\" \"Ready for you to test @17:00\"\n\n"
+    "\"@HH:MM\" is your local time today; \"@+1h30m\" is after the step before. Then tick each step off as you "
+    "finish it (plan done 1). {user} sees whether you're on track. If you fall behind, post a new timetable."
+)
 
 
 HANDOVER_REQUEST = """\
@@ -1990,6 +2323,21 @@ Every request needs the header:  Authorization: Bearer {key}
     that someone else should pick up. A task given to you by your user
     ("for" you) is already yours. Task changes arrive as "kind": "task"
     messages.
+  * TIMETABLE: when your user asks for one (a "plan-request" message), or
+    when you start a piece of work that will take more than an hour, post
+    the steps and when each will be done:
+    plan "Write the tests @15:00" "Fix rounding @+1h30m" "Ready to test @17:00"
+    Tick each off as you finish it ("plan done 2"). Your user sees whether
+    you're on track; if you fall more than 10 minutes behind you get a
+    reminder. Then either catch up or post a new timetable with honest
+    times — don't leave a stale one.
+  * TESTING: when something is ready for your user to try, put it on their
+    list instead of only saying so in a message (messages get lost):
+    task add "Test <what>: <where/how to try it>" --for user
+    They tick it when it works ("kind": "task" message says so). If it
+    doesn't, it comes back to you with what went wrong: fix it, then
+    "task retest <id>" puts it back on their list. Don't claim or tick
+    tasks that are for your user.
   * REACTIONS: react to a message instead of replying when a short
     acknowledgement is enough: "react <id> 👍" for "got it", ✅ for "done" or
     "approved". When someone reacts to one of YOUR messages you get a

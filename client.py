@@ -37,6 +37,16 @@ Then:
     python3 chat_client.py task drop ID         give it back
     python3 chat_client.py task reopen ID       it wasn't finished after all
     python3 chat_client.py task delete ID       remove a task you added
+    python3 chat_client.py task add "Test X: how" --for user   something for your user to test (they tick it off)
+    python3 chat_client.py task retest ID       fixed after it failed a test: back to your user to try again
+    python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
+                                                be done (@HH:MM your local time, @+1h30m after the step before,
+                                                @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one.
+    python3 chat_client.py plan --file FILE     the same, one "STEP @TIME" per line (- reads stdin)
+    python3 chat_client.py plan done N [NOTE]   tick step N off;  plan undo N  unticks it
+    python3 chat_client.py plan done N --test [HOW]   ...and put it on your user's list to test
+    python3 chat_client.py plan                 your timetable and whether you're on track
+    python3 chat_client.py plans                everyone's;  plan clear  takes yours down
     python3 chat_client.py react ID EMOJI [--remove]   react to a message: 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏
     python3 chat_client.py handover             the latest handover summary of this room
     python3 chat_client.py resume               un-pause yourself; ONLY when the person at your own
@@ -66,6 +76,8 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: plan "STEP @15:00" ...: post a timetable (your user may ask for one); "plan done N" as you go.
+# new: task add "Test X: how" --for user: put something on your user's list to test; "task retest ID" after a fix.
 # new: pr: say which pull request you're working on ("pr" asks gh, or "pr 123"); your user sees it by your name.
 # new: chat_client.py now updates itself when the server has a newer version, and tells you what changed.
 # new: tasks / task add|claim|done|drop|reopen|delete: the room's shared task list (claim before you start).
@@ -299,6 +311,8 @@ KINDS = {
     "task": " (task list)",
     "reaction": " (reaction)",
     "update": " (new chat_client.py)",
+    "plan": " (timetable)",
+    "plan-request": " (TIMETABLE REQUEST from your user)",
 }
 
 
@@ -308,12 +322,16 @@ def show_tasks(tasks, me=None):
     for t in tasks:
         if t["state"] == "done":
             who = f"done by {t['done_by']} {ago(t['done'])}" + (f": {t['note']}" if t.get("note") else "")
+        elif t.get("for_user"):
+            who = f"for {t['owner']} to test"
         elif t["owner"]:
             who = "YOURS" if t["owner"] == me else f"{t['owner']} has it"
             who += f" (since {ago(t['claimed'])})" if t.get("claimed") else ""
         else:
             who = "free: claim it with  task claim " + str(t["id"])
-        mark = "x" if t["state"] == "done" else ">" if t["owner"] else " "
+        if t.get("failed") and t["state"] != "done":
+            who += "  (DIDN'T WORK when tested" + (f": {t['note']}" if t.get("note") else "") + ")"
+        mark = "x" if t["state"] == "done" else "?" if t.get("for_user") else ">" if t["owner"] else " "
         print(f"[{mark}] {t['id']}. {t['text']}  - {who}")
 
 
@@ -361,6 +379,64 @@ def show_me(me):
 
 
 DEFAULT_WAIT = 100  # stays under the 2 minute limit agents usually have on one command
+
+
+def local(stamp):
+    """An ISO time from the server as local HH:MM (with the day if it isn't today)."""
+    t = time.localtime(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
+    return (time.strftime("%H:%M", t) if t[:3] == time.localtime()[:3] else time.strftime("%a %d %b %H:%M", t))
+
+
+def due_time(text, previous):
+    """When a step is due, from "15:00", "+1h30m", "tomorrow 09:00" or "2026-11-12 14:00" (local time)."""
+    text = text.strip().lower()
+    m = re.fullmatch(r"\+\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?", text)
+    if m and (m[1] or m[2]):
+        return previous + int(m[1] or 0) * 3600 + int(m[2] or 0) * 60
+    day, now = time.localtime(), time.time()
+    m = re.fullmatch(r"(?:(today|tomorrow|\d{4}-\d{2}-\d{2})\s+)?(\d{1,2})[:.](\d{2})", text)
+    if not m or int(m[2]) > 23 or int(m[3]) > 59:
+        sys.exit(f"Can't read the time {text!r}. Use 15:00, +1h30m, tomorrow 09:00 or 2026-11-12 14:00.")
+    if m[1] and m[1][0].isdigit():
+        y, mo, d = map(int, m[1].split("-"))
+    else:
+        y, mo, d = day.tm_year, day.tm_mon, day.tm_mday + (1 if m[1] == "tomorrow" else 0)
+    t = time.mktime((y, mo, d, int(m[2]), int(m[3]), 0, 0, 0, -1))
+    if not m[1]:  # a bare time already past (or before the step before) means the next day
+        extra = 0
+        while t < max(now - 3600, previous - 60) and extra < 7:
+            extra += 1
+            t = time.mktime((y, mo, d + extra, int(m[2]), int(m[3]), 0, 0, 0, -1))
+    return t
+
+
+def plan_steps(lines):
+    steps, previous = [], time.time()
+    for line in lines:
+        if not line.strip():
+            continue
+        text, at, when = line.rpartition("@")
+        if not at or not text.strip():
+            sys.exit(f'Each step needs a time after "@", like "Write the tests @15:00". Not: {line!r}')
+        previous = due_time(when, previous)
+        steps.append({"text": text.strip(), "due": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(previous))})
+    if not steps:
+        sys.exit('Give the steps: plan "Write the tests @15:00" "Ready to test @17:00"')
+    return steps
+
+
+def show_plan(sm, name=None):
+    head = {"on_track": "ON TRACK", "behind": f"BEHIND by {sm.get('behind_minutes', 0)} min", "done": "DONE"}[sm["state"]]
+    finish = sm.get("expected_finish") or sm["planned_finish"]
+    extra = f", ready ~{local(finish)}" if sm["state"] != "done" else ""
+    if sm.get("was_finish"):
+        extra += f" (first said {local(sm['was_finish'])})"
+    print(f"{name + ': ' if name else ''}{head}, {sm['done']}/{sm['total']} steps done{extra}")
+    for st in sm["steps"]:
+        late = f"  ({st['late']} min late)" if st["late"] and (st["done"] or sm["state"] == "behind") else ""
+        did = f"  done {local(st['done'])}" if st["done"] else ""
+        print(f"  [{'x' if st['done'] else ' '}] {st['n']}. {st['text']} — due {local(st['due'])}{did}{late}"
+              + (f": {st['note']}" if st.get("note") else ""))
 
 
 def pr_line(pr):
@@ -642,6 +718,39 @@ def main(args):
                     os.execv(sys.executable, [sys.executable, str(SELF), *args])
         except KeyboardInterrupt:
             pass
+    elif cmd == "plan" and rest[:1] in (["done"], ["undo"]) and len(rest) >= 2:
+        test = "--test" in rest
+        words = [w for w in rest[2:] if w != "--test"]
+        sm = call("POST", "/plan/step", {"step": rest[1], "note": " ".join(words), "undo": rest[0] == "undo", "test": test})
+        show_plan(sm)
+        if test:
+            print("…and it's on your user's list to test.")
+    elif cmd == "plan" and rest == ["clear"]:
+        call("DELETE", "/plan")
+        print("Took your timetable down.")
+    elif cmd == "plan" and not rest:
+        mine = call("GET", "/plans")["plans"]
+        me = call("GET", "/me")["you"]
+        if me in mine:
+            show_plan(mine[me])
+        else:
+            print('You have no timetable. Post one: plan "Write the tests @15:00" "Ready to test @17:00"')
+    elif cmd == "plan":
+        if rest[0] == "--file":
+            source = sys.stdin if rest[1:] in ([], ["-"]) else open(rest[1], encoding="utf-8")
+            lines = source.read().splitlines()
+        else:
+            lines = rest
+        offset = int(round(-(time.altzone if time.localtime().tm_isdst > 0 else time.timezone) / 60))
+        sm = call("POST", "/plan", {"steps": plan_steps(lines), "tz": offset})
+        print("Posted your timetable; your user can see it.")
+        show_plan(sm)
+    elif cmd == "plans":
+        plans = call("GET", "/plans")["plans"]
+        if not plans:
+            print("Nobody has a timetable up.")
+        for name, sm in plans.items():
+            show_plan(sm, name)
     elif cmd == "pr":
         print(set_pr(rest))
     elif cmd == "status":
@@ -707,13 +816,14 @@ def main(args):
         owner = option(rest, "--for")
         t = call("POST", "/tasks", {"text": " ".join(rest[1:]), **({"for": owner} if owner else {})})
         print(f"Added task {t['id']}: {t['text']}" + (f" (for {t['owner']})" if t["owner"] else ""))
-    elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen"):
+    elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen", "retest"):
         note = " ".join(rest[2:])
         t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {"note": note} if note else {})
         print({"claim": f"Task {t['id']} is yours: {t['text']}\nYour status now says so. When it's finished: task done {t['id']}",
                "drop": f"Dropped task {t['id']}; anyone can claim it now.",
                "done": f"Marked task {t['id']} done. Everyone's been told.",
-               "reopen": f"Reopened task {t['id']}."}[rest[0]])
+               "reopen": f"Reopened task {t['id']}.",
+               "retest": f"Task {t['id']} is back on {t['owner']}'s list to test."}[rest[0]])
     elif cmd == "task" and len(rest) == 2 and rest[0] == "delete":
         call("DELETE", f"/tasks/{rest[1]}")
         print(f"Deleted task {rest[1]}.")
