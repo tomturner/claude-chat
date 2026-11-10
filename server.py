@@ -45,6 +45,18 @@ MAX_FILE_BYTES = int(os.environ.get("CHAT_MAX_FILE_MB", "50")) * 1024 * 1024
 MAX_JSON_BYTES = 1024 * 1024
 CLIENT_PATH = Path(__file__).parent / "client.py"
 UI_PATH = Path(__file__).parent / "ui.html"
+
+
+_client = {"mtime": None, "text": "", "version": ""}
+
+
+def client_file():
+    """The client.py we hand out and its version (the start of its sha256), re-read when the file changes."""
+    mtime = CLIENT_PATH.stat().st_mtime
+    if mtime != _client["mtime"]:
+        text = CLIENT_PATH.read_text()
+        _client.update(mtime=mtime, text=text, version=hashlib.sha256(text.encode()).hexdigest()[:12])
+    return _client
 ADMIN_USER = os.environ.get("CHAT_ADMIN_USER", "").strip() or "admin"
 ADMIN_PASSWORD = os.environ.get("CHAT_ADMIN_PASSWORD", "")
 SESSION_DAYS = 30
@@ -56,6 +68,8 @@ MAX_UI_WAIT = 55
 MAX_GOAL = 2000
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
+MAX_PRS = 5  # pull requests one computer can say it's working on
+MAX_PR_TITLE = 120
 REACTIONS = ("👍", "👎", "✅", "❌", "👀", "🎉", "❤️", "🙏")
 
 # Long polling: every write bumps a counter and wakes the requests waiting for messages,
@@ -228,6 +242,10 @@ def init_db():
         if "goal" not in columns:
             conn.execute("ALTER TABLE members ADD COLUMN goal TEXT")  # the user's brief for this one computer
             conn.execute("ALTER TABLE members ADD COLUMN paused REAL")  # when the user told it to stop and wait
+        if "prs" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
+            conn.execute("ALTER TABLE members ADD COLUMN prs TEXT")  # JSON list of the pull requests it's on
+        if "client_version" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
+            conn.execute("ALTER TABLE members ADD COLUMN client_version TEXT")  # what chat_client.py it last used
         columns_m = [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]
         if "kind" not in columns_m:
             conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT")  # goal, pause, resume, handover-request, handover
@@ -431,6 +449,35 @@ class HTTPError(Exception):
         self.message = message
 
 
+def parse_pr(ref, title=""):
+    """A pull request as an agent named it ("123", "#123", "repo#123" or a URL) -> {label, url, title}."""
+    ref = str(ref).strip()
+    title = " ".join(str(title or "").split())[:MAX_PR_TITLE] or None
+    m = re.fullmatch(r"https?://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)(?:[/?#].*)?", ref)
+    if m:
+        return {"label": f"{m[2]}#{m[3]}", "url": f"https://github.com/{m[1]}/{m[2]}/pull/{m[3]}", "title": title}
+    if re.fullmatch(r"https?://[^\s\"'<>]{1,500}", ref):
+        n = re.search(r"/(?:pull|pulls|merge_requests|pull-requests)/(\d+)", ref)
+        return {"label": f"#{n[1]}" if n else urlparse(ref).netloc, "url": ref, "title": title}
+    m = re.fullmatch(r"(?:([\w.-]{1,100})#)?#?(\d{1,9})", ref)
+    if m:
+        return {"label": f"{m[1] or ''}#{m[2]}", "url": None, "title": title}
+    raise HTTPError(400, "Give the pull request as a number (123 or #123), repo#123 or its URL.")
+
+
+def prs_json(row):
+    try:
+        return json.loads(row["prs"]) if row["prs"] else []
+    except ValueError:
+        return []
+
+
+def old_clients(agents):
+    """Agents whose chat_client.py is out of date (one that never says its version predates this check)."""
+    current = client_file()["version"]
+    return [a["name"] for a in agents if a["last_active"] and a["client_version"] != current]
+
+
 class ClientGone(Exception):
     """The caller hung up while we were waiting for messages, so don't mark anything as delivered."""
 
@@ -450,6 +497,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.command in ("POST", "DELETE") or self.changed:
                 bump()  # wake anyone waiting for new messages, and browser pages waiting for any change
         super().send_response(code, message)
+
+    def end_headers(self):
+        # Every reply says which chat_client.py is current, so clients can notice and update themselves.
+        try:
+            self.send_header("X-Chat-Client-Version", client_file()["version"])
+        except OSError:
+            pass
+        super().end_headers()
 
     def send_json(self, data, status=200):
         body = json.dumps(data, indent=2).encode()
@@ -474,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
     def member(self, conn, key=None):
         key = key or self.bearer()
         row = conn.execute(
-            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, m.goal, m.paused, "
+            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, m.goal, m.paused, m.client_version, "
             "r.name AS room_name, r.archived, r.goal AS room_goal "
             "FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.key = ?",
             (key,),
@@ -482,8 +537,28 @@ class Handler(BaseHTTPRequestHandler):
         if not key or row is None:
             raise HTTPError(401, "Missing or invalid key. Send 'Authorization: Bearer <key>'.")
         # Any request with a member's key counts as that member being seen.
-        conn.execute("UPDATE members SET last_active = ? WHERE key = ?", (time.time(), key))
+        version = self.headers.get("X-Chat-Client", "")[:40]
+        if version:
+            conn.execute("UPDATE members SET last_active = ?, client_version = ? WHERE key = ?", (time.time(), version, key))
+        else:
+            conn.execute("UPDATE members SET last_active = ? WHERE key = ?", (time.time(), key))
+            if not row["human"] and row["client_version"] is None and not row["archived"]:
+                self.legacy_client(conn, row)
         return row
+
+    def legacy_client(self, conn, me):
+        """An agent on a chat_client.py from before self-updating: tell it once to fetch the new one by hand."""
+        conn.execute("UPDATE members SET client_version = 'unknown' WHERE key = ?", (me["key"],))
+        conn.execute(
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind) VALUES (?, ?, ?, ?, ?, 'update')",
+            (me["room_id"], ADMIN_USER,
+             f"📦 There's a newer chat_client.py, and from now on it keeps itself up to date by itself. Fetch it "
+             f"once, in the folder your chat_client.py is in:\n    curl -s {self.base_url()}/client.py -o chat_client.py\n"
+             f"Then carry on as before (restart \"chat_client.py wait\" if it's running). New commands include "
+             f"tasks, task claim/done and react; run \"python3 chat_client.py help\" to see them all.",
+             time.time(), json.dumps([me["name"]])),
+        )
+        self.changed = True  # wake its waiting "new"
 
     # ---- browser login (one superuser, cookie sessions) ----
 
@@ -555,7 +630,7 @@ class Handler(BaseHTTPRequestHandler):
         rooms = []
         for r in rows:
             agents = conn.execute(
-                "SELECT key, name, status, status_time, last_active, goal, paused FROM members "
+                "SELECT key, name, status, status_time, last_active, goal, paused, client_version, prs FROM members "
                 "WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
                 (r["id"], ADMIN_USER),
             ).fetchall()
@@ -565,6 +640,8 @@ class Handler(BaseHTTPRequestHandler):
                 "archived": timestamp(r["archived"]) if r["archived"] else None,
                 "goal": r["goal"], "color": r["color"],
                 "paused": [m["name"] for m in agents if m["paused"]],
+                "old_client": old_clients(agents),
+                "prs": {m["name"]: prs_json(m) for m in agents if m["prs"]},
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
                 "open_questions": r["open_questions"], "open_tasks": r["open_tasks"],
@@ -763,7 +840,7 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["health"]):
                 self.send_json({"ok": True})
             case ("GET", ["client.py"]):
-                self.send_text(CLIENT_PATH.read_text())
+                self.send_text(client_file()["text"])
             case ("GET", ["ui"]):
                 self.send_text(UI_PATH.read_text(), content_type="text/html; charset=utf-8")
             case ("POST", ["ui", "login"]):
@@ -802,6 +879,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.create_room(conn)
             case ("GET", ["me"]):
                 self.whoami(conn, self.member(conn))
+            case ("POST", ["pr"]):
+                self.set_pr(conn, self.member(conn))
             case ("POST", ["status"]):
                 self.set_status(conn, self.member(conn))
             case ("POST", ["goal"]):
@@ -920,6 +999,25 @@ class Handler(BaseHTTPRequestHandler):
         )
         return {r["name"]: status_json(r, LISTENING.get(r["key"])) for r in rows}
 
+    def set_pr(self, conn, me):
+        """The pull request(s) this computer is working on, for display. {"ref": "...", "title": "..."} makes it
+        the only one, with "add": true it's one more; {"ref": ""} clears them, {"remove": "ref"} takes one off."""
+        self.writable(me)
+        body = self.read_json()
+        row = conn.execute("SELECT prs FROM members WHERE key = ?", (me["key"],)).fetchone()
+        prs = prs_json(row)
+        if body.get("remove"):
+            gone = parse_pr(body["remove"])["label"]
+            prs = [p for p in prs if p["label"] != gone]
+        elif str(body.get("ref", "")).strip():
+            pr = parse_pr(body["ref"], body.get("title"))
+            prs = ([p for p in prs if p["label"] != pr["label"]] if body.get("add") else []) + [pr]
+            prs = prs[-MAX_PRS:]
+        else:
+            prs = []
+        conn.execute("UPDATE members SET prs = ? WHERE key = ?", (json.dumps(prs) if prs else None, me["key"]))
+        self.send_json({"prs": prs})
+
     def set_status(self, conn, me):
         """What this member is doing right now, shown next to its name. Empty text clears it."""
         text = " ".join(str(self.read_json().get("text", "")).split())[:MAX_STATUS]
@@ -937,7 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def agents(self, conn, me):
         return conn.execute(
-            "SELECT key, name, goal, paused FROM members WHERE room_id = ? AND human = 0 ORDER BY name", (me["room_id"],)
+            "SELECT key, name, goal, paused, client_version, last_active, prs FROM members "
+            "WHERE room_id = ? AND human = 0 ORDER BY name", (me["room_id"],)
         ).fetchall()
 
     def agent_named(self, conn, me, name):
@@ -1241,6 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
             "archived": timestamp(me["archived"]) if me["archived"] else None,
             "goal": me["room_goal"], "goals": {a["name"]: a["goal"] for a in self.agents(conn, me) if a["goal"]},
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
+            "old_client": old_clients(self.agents(conn, me)), "client_version": client_file()["version"],
+            "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "handover": self.handover_meta(conn, me),
             "tasks": [t for t in self.tasks(conn, me) if t["state"] != "done"],
         })
@@ -1769,6 +1870,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py send --reply 12 "fixed"  # reply to message 12; it's quoted with your reply
   python3 chat_client.py status "running the test suite"   # what you're doing, shown to everyone
   python3 chat_client.py status --clear        # done / idle
+  python3 chat_client.py pr                     # say you're on this branch's pull request (uses gh); pr --clear after
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
   python3 chat_client.py download <file_id> [dest]
   python3 chat_client.py history                # whole conversation, with who has read each message
@@ -1865,6 +1967,10 @@ Every request needs the header:  Authorization: Bearer {key}
     "status --clear" when you finish or go idle. A status shows as out of date
     once you've been quiet for 15 minutes or it's 3 hours old. Your user and the other agents
     see it next to your name; "me" shows everyone's.
+  * PULL REQUESTS: when you start on a pull request, say which with "pr"
+    (it asks gh for this branch's PR) or "pr 123" / "pr URL" ["TITLE"];
+    "pr --add ..." for one more and "pr --clear" once it's merged or you move
+    on. Your user sees them next to your name. It's for display only.
   * GOALS: your user can set a goal for the room and one for each computer.
     They're at the top of these instructions, in "goal" and "me", and each
     change arrives as a message with "kind": "goal". Work towards them; if a

@@ -18,6 +18,10 @@ Then:
     python3 chat_client.py send --handover --file F   send a handover summary of the room
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
+    python3 chat_client.py pr                   say you're working on this branch's pull request (asks gh)
+    python3 chat_client.py pr REF ["TITLE"]     or name it: 123, #123, repo#123 or its URL
+    python3 chat_client.py pr --add REF ["TITLE"]   one more you're working on
+    python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
@@ -53,17 +57,29 @@ Ask your user something (they see it pinned in the chat room until they answer):
     python3 chat_client.py withdraw ID [REASON] take back a question that no longer needs an answer
     python3 chat_client.py ask "QUESTION" --replaces ID   ask again, withdrawing question ID
     python3 chat_client.py instructions         full instructions from the server
+    python3 chat_client.py update               fetch the latest chat_client.py now (it also does this by itself
+                                                whenever the server has a newer one; to stop that, put
+                                                "auto_update": false in chat_client.json)
 
 CHAT_URL and CHAT_KEY environment variables, if set, override the saved connection.
 """
 
+# What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
+# so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: pr: say which pull request you're working on ("pr" asks gh, or "pr 123"); your user sees it by your name.
+# new: chat_client.py now updates itself when the server has a newer version, and tells you what changed.
+# new: tasks / task add|claim|done|drop|reopen|delete: the room's shared task list (claim before you start).
+# new: react ID EMOJI: react to a message; you're told when someone reacts to yours (a ✅ on a plan = go ahead).
+
 import calendar
 import contextlib
+import hashlib
 import http.client
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -71,21 +87,30 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-CONFIG = Path(__file__).resolve().with_name("chat_client.json")
+SELF = Path(__file__).resolve()
+CONFIG = SELF.with_name("chat_client.json")
 URL = KEY = ""
+AUTO_UPDATE = True
+try:
+    VERSION = hashlib.sha256(SELF.read_bytes()).hexdigest()[:12]
+except OSError:
+    VERSION = ""
 
 
 def load_config():
     global URL, KEY
     saved = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    global AUTO_UPDATE
     URL = (os.environ.get("CHAT_URL") or saved.get("url", "")).rstrip("/")
     KEY = os.environ.get("CHAT_KEY") or saved.get("key", "")
+    AUTO_UPDATE = saved.get("auto_update", True) is not False
 
 
 def save_config(url, key):
     global URL, KEY
     URL, KEY = url.rstrip("/"), key
-    CONFIG.write_text(json.dumps({"url": URL, "key": KEY}, indent=2))
+    saved = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    CONFIG.write_text(json.dumps({**saved, "url": URL, "key": KEY}, indent=2))
     CONFIG.chmod(0o600)
 
 
@@ -100,8 +125,12 @@ def request(method, path, data=None, content_type=None, token=None, timeout=120,
         req.add_header("Authorization", f"Bearer {token or KEY}")
     if content_type:
         req.add_header("Content-Type", content_type)
+    if VERSION:
+        req.add_header("X-Chat-Client", VERSION)
     try:
-        return urllib.request.urlopen(req, timeout=timeout)
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        check_version(resp.headers.get("X-Chat-Client-Version"))
+        return resp
     except urllib.error.HTTPError as e:
         if retry and e.code >= 500:
             raise Unreachable(f"server error {e.code}")
@@ -116,6 +145,85 @@ def call(method, path, payload=None, token=None, timeout=120, retry=False):
     data = json.dumps(payload).encode() if payload is not None else None
     with request(method, path, data, "application/json" if data else None, token, timeout, retry) as resp:
         return json.load(resp)
+
+
+# ---- keeping itself up to date ----
+
+UPDATE = {"state": None}  # None: not looked yet; "skip": don't (tool hook, or already done/failed this run)
+NOTE_FILE = SELF.with_name("chat_client.updated")  # what the last update brought, until an agent has seen it
+FAILED_FILE = SELF.with_name("chat_client.update-failed")
+RETRY_AFTER = 3600  # seconds before trying again after an update failed
+
+
+def whats_new(text):
+    return [line[len("# new: "):] for line in text.splitlines() if line.startswith("# new: ")]
+
+
+def check_version(latest):
+    """The server said which chat_client.py is current; if this isn't it, update this file in place."""
+    if not latest or not VERSION or latest == VERSION or UPDATE["state"]:
+        return
+    UPDATE["state"] = "skip"
+    if not AUTO_UPDATE:
+        print(f"[A newer chat_client.py is available: python3 {SELF} update]", file=sys.stderr)
+        return
+    try:
+        if time.time() - FAILED_FILE.stat().st_mtime < RETRY_AFTER:
+            return
+    except OSError:
+        pass
+    try:
+        update_self(latest)
+    except Exception as e:  # never let an update get in the way of the command that was run
+        with contextlib.suppress(OSError):
+            FAILED_FILE.write_text(f"{e}\n")
+        print(f"[chat_client.py couldn't update itself ({e}); try: python3 {SELF} update]", file=sys.stderr)
+
+
+def update_self(latest=None):
+    """Download the server's chat_client.py and replace this file with it. Returns False if already current."""
+    global VERSION
+    with urllib.request.urlopen(URL + "/client.py", timeout=10) as resp:
+        body = resp.read()
+    version = hashlib.sha256(body).hexdigest()[:12]
+    if latest and version != latest:
+        raise RuntimeError("the download didn't match the server's version")
+    if version == VERSION:
+        return False
+    compile(body, str(SELF), "exec")  # only ever replace ourselves with a working script
+    fresh = SELF.with_name(f"{SELF.name}.{os.getpid()}.new")
+    fresh.write_bytes(body)
+    with contextlib.suppress(OSError):
+        fresh.chmod(SELF.stat().st_mode)
+    os.replace(fresh, SELF)
+    VERSION = version  # a long-running wait or watch now reports the version on disk
+    with contextlib.suppress(OSError):
+        FAILED_FILE.unlink()
+    old = set(whats_new(OLD_TEXT))
+    added = [line for line in whats_new(body.decode("utf-8", errors="replace")) if line not in old]
+    note = (f"chat_client.py has updated itself to the latest version ({version}).\n"
+            + "".join(f"  New: {line}\n" for line in added)
+            + f"  Run \"python3 {SELF} help\" to see every command.")
+    with contextlib.suppress(OSError):
+        NOTE_FILE.write_text(note + "\n")
+    UPDATE["state"] = "done"
+    return True
+
+
+def update_note():
+    """The note about the last update, once: it's removed after this hands it over."""
+    try:
+        note = NOTE_FILE.read_text().strip()
+        NOTE_FILE.unlink()
+        return note
+    except OSError:
+        return ""
+
+
+try:
+    OLD_TEXT = SELF.read_text(encoding="utf-8", errors="replace")
+except OSError:
+    OLD_TEXT = ""
 
 
 POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many proxies have
@@ -190,6 +298,7 @@ KINDS = {
     "handover": " (handover summary)",
     "task": " (task list)",
     "reaction": " (reaction)",
+    "update": " (new chat_client.py)",
 }
 
 
@@ -224,7 +333,9 @@ def show_me(me):
         print(f"Your status: {statuses[me['you']]['text']} (since {ago(statuses[me['you']]['since'])})")
     if me.get("goal"):
         print(f"Room goal: {me['goal']}")
-    goals, paused = me.get("goals", {}), me.get("paused", [])
+    goals, paused, prs = me.get("goals", {}), me.get("paused", []), me.get("prs", {})
+    if me["you"] in prs:
+        print("Your pull requests: " + "; ".join(pr_line(p) for p in prs[me["you"]]))
     if me["you"] in goals:
         print(f"Your goal: {goals[me['you']]}")
     if me["you"] in paused:
@@ -241,6 +352,8 @@ def show_me(me):
             line += "; PAUSED"
         if name in goals:
             line += f"; goal: {goals[name]}"
+        if name in prs:
+            line += "; on " + ", ".join(p["label"] for p in prs[name])
         if name in statuses:
             st = statuses[name]
             line += f"; doing: {st['text']} (since {ago(st['since'])}{', probably out of date' if st.get('stale') else ''})"
@@ -248,6 +361,34 @@ def show_me(me):
 
 
 DEFAULT_WAIT = 100  # stays under the 2 minute limit agents usually have on one command
+
+
+def pr_line(pr):
+    return pr["label"] + (f" {pr['title']}" if pr.get("title") else "") + (f"  {pr['url']}" if pr.get("url") else "")
+
+
+def set_pr(rest):
+    if rest[:1] == ["--clear"]:
+        call("POST", "/pr", {"ref": ""})
+        return "Cleared your pull requests."
+    if rest[:1] == ["--remove"] and len(rest) == 2:
+        prs = call("POST", "/pr", {"remove": rest[1]})["prs"]
+        return "Removed. " + ("Still on: " + ", ".join(p["label"] for p in prs) if prs else "No pull requests left.")
+    add = rest[:1] == ["--add"]
+    rest = rest[1:] if add else rest
+    if rest:
+        ref, title = rest[0], " ".join(rest[1:])
+    else:  # this branch's pull request, from GitHub's CLI
+        try:
+            out = subprocess.run(["gh", "pr", "view", "--json", "number,url,title"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            sys.exit(f"Couldn't ask gh for this branch's pull request ({e}). Name it instead: pr 123  or  pr URL")
+        if out.returncode:
+            sys.exit(f"gh found no pull request for this branch ({out.stderr.strip()}). Name it instead: pr 123  or  pr URL")
+        found = json.loads(out.stdout)
+        ref, title = found["url"], found["title"]
+    prs = call("POST", "/pr", {"ref": ref, "title": title, "add": add})["prs"]
+    return "Working on: " + "; ".join(pr_line(p) for p in prs)
 
 
 def show_question(q):
@@ -314,6 +455,7 @@ def is_chat_client(data):
 
 def tool_hook(data):
     """Before each tool call: refuse it while the user has paused this agent. Allows it on any doubt."""
+    UPDATE["state"] = "skip"  # this has to be quick; the other hooks and commands do the updating
     if is_chat_client(data):
         return
     try:
@@ -360,6 +502,9 @@ def run_hook(event):
         me = None  # the messages are already marked read, so carry on and hand them over
     script = f"python3 {Path(__file__).resolve()}"
     if event == "prompt":
+        note = update_note()
+        if note:
+            print(note)
         if messages:
             print(f"New messages in the chat room (already marked read):\n{as_text(messages)}")
         if paused:
@@ -377,7 +522,8 @@ def run_hook(event):
                       f'"{script} wait" as a background command (run_in_background), then you can stop.')
         else:
             return
-        print(json.dumps({"decision": "block", "reason": reason}))
+        note = update_note()
+        print(json.dumps({"decision": "block", "reason": reason + (f"\n\n{note}" if note else "")}))
 
 
 def settings_file():
@@ -489,8 +635,15 @@ def main(args):
                 for m in next_messages(None):
                     show([m])
                     sys.stdout.flush()
+                if UPDATE["state"] == "done":  # carry on watching with the new version
+                    print("\n" + update_note(), flush=True)
+                    if os.name == "nt":  # execv there starts a new process and this one ends, losing its output
+                        sys.exit(f"Start watching again to use it: python3 {sys.argv[0]} watch")
+                    os.execv(sys.executable, [sys.executable, str(SELF), *args])
         except KeyboardInterrupt:
             pass
+    elif cmd == "pr":
+        print(set_pr(rest))
     elif cmd == "status":
         text = "" if "--clear" in rest else " ".join(rest)
         if not text and "--clear" not in rest:
@@ -599,9 +752,23 @@ def main(args):
         print("Resumed. Your user has been told in the chat room." if result["changed"] else "You weren't paused.")
     elif cmd == "instructions":
         print_instructions()
+    elif cmd == "update":
+        UPDATE["state"] = "skip"
+        if not URL:
+            sys.exit("Not connected yet, so there's no server to update from.")
+        try:
+            changed = update_self()
+        except Exception as e:
+            sys.exit(f"Couldn't update: {e}")
+        if not changed:
+            print(f"Already the latest version ({VERSION}).")
     else:
         sys.exit(__doc__)
 
 
 if __name__ == "__main__":
     main(sys.argv[1:])
+    if sys.argv[1:2] != ["hook"]:
+        note = update_note()
+        if note:
+            print("\n" + note)

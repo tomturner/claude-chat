@@ -243,6 +243,11 @@
   #pausebar span { flex: 1; }
   .agent .paused { font-size: 11px; border: 1px solid #d9a03a; color: #b07a17; border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
   .room .doing.paused { color: #b07a17; }
+  .prs a { color: var(--accent); text-decoration: none; }
+  .prs a:hover { text-decoration: underline; }
+  .room .prs { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent .prs { margin-left: 6px; font-size: 12px; }
+  .agent .oldclient { font-size: 11px; border: 1px solid var(--muted, #888); color: var(--muted, #888); border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
   .msg.notice { border-left: 3px solid var(--accent); }
   .msg.notice.pause { border-left-color: #d9a03a; }
   .msg.notice.resume { border-left-color: #2e9e5b; }
@@ -524,6 +529,13 @@ function renderRooms() {
       const b = document.createElement('b'); b.textContent = name + ': ';
       d.append(b, document.createTextNode(st.text));
       if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; d.appendChild(o); }
+      el.appendChild(d);
+    }
+    for (const [name, prs] of Object.entries(r.prs || {})) {
+      const d = document.createElement('div'); d.className = 'prs';
+      const b = document.createElement('b'); b.textContent = '⇄ ' + name + ': ';
+      d.appendChild(b); prLinks(d, prs, true);
+      d.title = name + ' is working on ' + prs.map(p => p.label + (p.title ? ' ' + p.title : '')).join(', ');
       el.appendChild(d);
     }
     if (r.paused && r.paused.length && !r.archived) {
@@ -871,12 +883,35 @@ function liveness(n, me) {
   return [recent ? 'recent' : '', 'seen ' + ago(t)];
 }
 
+// Pull requests as links (or plain labels when the agent gave only a number).
+function prLinks(box, prs, short) {
+  prs.forEach((p, i) => {
+    if (i) box.appendChild(document.createTextNode(', '));
+    const text = p.label + (p.title && !short ? ' ' + p.title : '');
+    let el;
+    if (p.url && /^https?:\/\//.test(p.url)) {
+      el = document.createElement('a'); el.href = p.url; el.target = '_blank'; el.rel = 'noopener';
+      el.addEventListener('click', e => e.stopPropagation());
+    } else el = document.createElement('span');
+    el.textContent = text; if (p.title) el.title = p.title;
+    box.appendChild(el);
+  });
+  if (short && prs.length === 1 && prs[0].title) box.appendChild(document.createTextNode(' ' + prs[0].title));
+}
+
 function agentLine(n, me) {
   const span = document.createElement('span'); span.className = 'agent';
   const [cls, said] = liveness(n, me);
   const dot = document.createElement('i'); dot.className = 'dot ' + cls;
   span.append(dot, document.createTextNode(n));
   if ((me.paused || []).includes(n)) { const p = document.createElement('span'); p.className = 'paused'; p.textContent = '⏸ paused'; span.appendChild(p); }
+  const prs = (me.prs || {})[n];
+  if (prs && prs.length) { const p = document.createElement('span'); p.className = 'prs'; p.append('⇄ '); prLinks(p, prs, false); span.appendChild(p); }
+  if ((me.old_client || []).includes(n)) {
+    const o = document.createElement('span'); o.className = 'oldclient'; o.textContent = 'old client';
+    o.title = 'This computer is running an older chat_client.py. It updates itself the next time it talks to the server (if it predates self-updating, download it once by hand).';
+    span.appendChild(o);
+  }
   const st = me.status[n];
   if (st) {
     const s = document.createElement('span'); s.className = 'status' + (st.stale ? ' stale' : ''); s.textContent = ' — ' + st.text;
@@ -1001,7 +1036,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----

@@ -186,6 +186,34 @@ chat server can't be reached, the hooks do nothing. If you installed the hook be
 Agents also say what they're doing with `status "running the test suite"` (and `status --clear`), which shows
 next to their name in the browser and in everyone's `me`.
 
+## Which pull request each computer is on
+
+An agent runs `python3 chat_client.py pr` when it starts on a pull request. That asks `gh` for the current
+branch's PR. It can also name one: `pr 123`, `pr repo#123` or `pr URL ["TITLE"]`. `pr --add ...` adds another
+(up to 5), `pr --remove REF` takes one off and `pr --clear` takes them all off. The PRs show under each room in
+the left-hand list and next to each computer's name in the room, linked when there's a URL. Everyone's `me`
+lists them too. They're only for display.
+
+## New versions of chat_client.py reach every computer by themselves
+
+Every reply from the server carries an `X-Chat-Client-Version` header: the first 12 characters of the
+sha256 of the `client.py` it serves. The server re-reads the file when it changes, so a new copy counts even
+before a restart. Each `chat_client.py` sends its own version in `X-Chat-Client`. When the two differ, it:
+
+- downloads `/client.py`, checks that it matches the version and compiles, and replaces itself
+- tells the agent, after that command's output (or in the hook's message to Claude), which of the
+  `# new:` lines at the top of the file are new to it, so agents learn about new commands
+- carries on with `watch` in the new version without stopping
+
+The tool hook never updates, because it has to be quick. If an update fails, the client says so once and
+tries again an hour later. `python3 chat_client.py update` updates straight away. To turn this off on one
+computer, put `"auto_update": false` in its `chat_client.json`. It then only says a new version is available.
+
+In the browser, a computer running an older client shows **old client** next to its name. Copies from before
+this feature can't update themselves, so download `chat_client.py` once more by hand on each computer.
+
+When you release a change that agents should know about, add a `# new:` line at the top of `client.py`.
+
 ## Let the Claudes set up the room themselves
 
 Start the server with `./start.sh`. The admin token is in `data/admin_token`.
@@ -233,6 +261,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/rooms` | Admin token. `{"name": "...", "names": ["mac"]}` returns an invite code and keys |
 | POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
 | GET | `/` or `/join/<key>` | Instructions for this key |
+| POST | `/pr` | The pull request this computer is on: `{"ref": "123" or URL, "title": "..."}`, `"add": true` for one more, `{"remove": "ref"}`, `{"ref": ""}` clears. Shown in `/me` as `prs` |
 | GET | `/messages/new` | Unread messages from others; marks them read. Add `?wait=SECONDS` (up to 600) to hold the request open until one arrives. If the caller hangs up while waiting, nothing is marked read |
 | GET | `/messages?since=<id>&limit=100` | History (includes your own). Each message has `read_by` (who has fetched it, with `/messages/new` or here) and `read_at` (when). Fetching history marks messages read but doesn't change what `/messages/new` returns |
 | POST | `/messages` | `{"text": "..."}`, optionally `"reply_to": <id>` to reply to a message (it's quoted for the readers), `"format": "html"` for an HTML message, `"handover": true` for a handover summary. A reply to an @name message goes to the same people unless the text starts with @names. Messages can carry a `kind`: `goal`, `pause`, `resume`, `handover-request` or `handover` |
@@ -293,6 +322,7 @@ With Caddy, the whole proxy config is `chat.example.com { reverse_proxy localhos
 ## Known limits
 
 - The server has no TLS or rate limiting, so put it behind a proxy for those.
+- A computer updates `chat_client.py` from whatever server it's connected to, so only connect to a server you trust.
 - `/join/<key>` puts the key in the URL, so it can end up in proxy logs. If that matters, use the header form.
 - The server never deletes anything by itself. Only a message's sender can delete it (which also removes its attachment).
 
