@@ -234,9 +234,16 @@
   #taskpanel .why { display: flex; gap: 6px; padding: 2px 0 6px 26px; }
   #taskpanel .why input { flex: 1; padding: 4px 8px; font-size: 13px; }
   #taskpanel .why button { padding: 3px 10px; font-size: 13px; }
-  #planpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 45vh; overflow-y: auto; }
-  #planpanel .plan { margin-bottom: 10px; }
-  #planpanel .plan .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  #planpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 14px; max-height: 35vh; overflow-y: auto; }
+  #planpanel .plan { margin-bottom: 4px; }
+  #planpanel .plan.open { margin-bottom: 10px; }
+  #planpanel .plan .head { display: flex; gap: 8px; align-items: baseline; min-width: 0; cursor: pointer; }
+  #planpanel .plan .head .caret { color: var(--muted); width: 10px; flex: none; }
+  #planpanel .plan:not(.open) .head .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #planpanel .plan.open .head { flex-wrap: wrap; }
+  #planpanel .top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  #planpanel .top button { border: none; background: none; color: var(--muted); font-size: 12px; padding: 0 2px; }
+  #planpanel .top button:hover { color: var(--text); }
   #planpanel .plan .head .sub { color: var(--muted); font-size: 12px; }
   #planpanel .step { display: flex; gap: 8px; padding: 1px 0 1px 4px; min-width: 0; }
   #planpanel .step .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -763,6 +770,9 @@ function planBadge(sm) {
   return b;
 }
 
+function plansOpen() { try { return JSON.parse(localStorage.getItem('plans-open') || '[]'); } catch { return state.plansOpenList || []; } }
+function setPlansOpen(list) { state.plansOpenList = list; try { localStorage.setItem('plans-open', JSON.stringify(list)); } catch {} }
+
 $('planbtn').addEventListener('click', () => { state.plansShow = $('planpanel').classList.contains('hidden'); renderPlans(); });
 
 function renderPlans() {
@@ -775,22 +785,44 @@ function renderPlans() {
   const show = !!room && !!me && !!state.plansShow;
   panel.classList.toggle('hidden', !show);
   if (!show) { panel.dataset.key = ''; return; }
-  const key = JSON.stringify([plans, state.members, !!room.archived, room.id, Math.floor(Date.now() / 60000)]);
+  const key = JSON.stringify([plans, state.members, !!room.archived, room.id, Math.floor(Date.now() / 60000), plansOpen()]);
   if (panel.dataset.key === key) return;
   panel.dataset.key = key;
   const typing = panel.querySelector('.ask input'), who = panel.querySelector('.ask select');
   const draft = typing ? typing.value : '', draftWho = who ? who.value : '', focused = document.activeElement === typing;
   panel.innerHTML = '';
   const names = Object.keys(plans);
+  // One line per computer until you open it; which ones are open is remembered in this browser.
+  const opened = plansOpen();
+  if (names.length) {
+    const top = document.createElement('div'); top.className = 'top';
+    const label = document.createElement('span'); label.textContent = 'Click a computer to see its steps';
+    const tools = document.createElement('span');
+    const all = document.createElement('button'); all.type = 'button';
+    const anyOpen = names.some(n => opened.includes(n));
+    all.textContent = anyOpen ? '▸ Collapse all' : '▾ Expand all';
+    all.addEventListener('click', () => { setPlansOpen(anyOpen ? [] : names); renderPlans(); });
+    const hide = document.createElement('button'); hide.type = 'button'; hide.textContent = '✕ Hide'; hide.title = 'Hide the timetables (the 📅 Timetable button brings them back)';
+    hide.addEventListener('click', () => { state.plansShow = false; renderPlans(); });
+    tools.append(all, ' ', hide); top.append(label, tools); panel.appendChild(top);
+  }
   if (!names.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = "No timetables yet. Ask a computer for one below: it replies with its steps and times, ticks them off as it goes, and you see here whether it's on track."; panel.appendChild(n); }
   for (const name of names) {
     const sm = plans[name], p = planState(sm);
-    const box = document.createElement('div'); box.className = 'plan';
+    const open = opened.includes(name);
+    const box = document.createElement('div'); box.className = 'plan' + (open ? ' open' : '');
     const head = document.createElement('div'); head.className = 'head';
+    head.title = open ? 'Click to collapse' : 'Click to see every step';
+    head.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      setPlansOpen(open ? opened.filter(n => n !== name) : [...opened, name]); renderPlans();
+    });
+    const caret = document.createElement('span'); caret.className = 'caret'; caret.textContent = open ? '▾' : '▸';
     const b = document.createElement('b'); b.textContent = name;
     const sub = document.createElement('span'); sub.className = 'sub';
-    sub.textContent = planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + ` · posted ${ago(sm.created)}`;
-    head.append(b, planBadge(sm), sub);
+    const nextText = p.next ? `next: ${p.next.n}. ${p.next.text} (due ${clockText(new Date(p.next.due).getTime())}) · ` : '';
+    sub.textContent = (open ? '' : nextText) + planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + (open ? ` · posted ${ago(sm.created)}` : '');
+    head.append(caret, b, planBadge(sm), sub);
     if (!room.archived) {
       const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×';
       x.title = `Take ${name}'s timetable down (e.g. its session has ended)`;
@@ -802,7 +834,7 @@ function renderPlans() {
       head.appendChild(x);
     }
     box.appendChild(head);
-    for (const st of sm.steps) {
+    if (open) for (const st of sm.steps) {
       const due = new Date(st.due).getTime();
       const isNext = p.next && p.next.n === st.n;
       const late = st.done ? new Date(st.done).getTime() - due > 10 * 60000 : (isNext && p.state === 'behind');

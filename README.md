@@ -252,7 +252,7 @@ before a restart. Each `chat_client.py` sends its own version in `X-Chat-Client`
   `# new:` lines at the top of the file are new to it, so agents learn about new commands
 - carries on with `watch` in the new version without stopping
 
-The tool hook never updates, because it has to be quick. If an update fails, the client says so once and
+The tool hook has to be quick, so it starts the download in a separate process and doesn't wait for it. The agent is told what's new at its next turn, or when you next type to it. If an update fails, the client says so once and
 tries again an hour later. `python3 chat_client.py update` updates straight away. To turn this off on one
 computer, put `"auto_update": false` in its `chat_client.json`. It then only says a new version is available.
 

@@ -173,23 +173,46 @@ def whats_new(text):
 
 def check_version(latest):
     """The server said which chat_client.py is current; if this isn't it, update this file in place."""
-    if not latest or not VERSION or latest == VERSION or UPDATE["state"]:
+    if not latest or not VERSION or latest == VERSION or UPDATE["state"] in ("skip", "done"):
         return
+    background = UPDATE["state"] == "background"
     UPDATE["state"] = "skip"
     if not AUTO_UPDATE:
-        print(f"[A newer chat_client.py is available: python3 {SELF} update]", file=sys.stderr)
+        if not background:
+            print(f"[A newer chat_client.py is available: python3 {SELF} update]", file=sys.stderr)
         return
     try:
         if time.time() - FAILED_FILE.stat().st_mtime < RETRY_AFTER:
             return
     except OSError:
         pass
+    if background:  # the tool hook: don't hold up the tool call, fetch it in a separate process
+        return update_in_background()
     try:
         update_self(latest)
     except Exception as e:  # never let an update get in the way of the command that was run
         with contextlib.suppress(OSError):
             FAILED_FILE.write_text(f"{e}\n")
         print(f"[chat_client.py couldn't update itself ({e}); try: python3 {SELF} update]", file=sys.stderr)
+
+
+UPDATING_FILE = SELF.with_name("chat_client.updating")  # a background update is under way
+
+
+def update_in_background():
+    """Start "update --background" detached, unless one started in the last two minutes."""
+    try:
+        if time.time() - UPDATING_FILE.stat().st_mtime < 120:
+            return
+    except OSError:
+        pass
+    try:
+        UPDATING_FILE.touch()
+        flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([sys.executable, str(SELF), "update", "--background"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
+    except Exception:
+        pass
 
 
 def update_self(latest=None):
@@ -531,7 +554,7 @@ def is_chat_client(data):
 
 def tool_hook(data):
     """Before each tool call: refuse it while the user has paused this agent. Allows it on any doubt."""
-    UPDATE["state"] = "skip"  # this has to be quick; the other hooks and commands do the updating
+    UPDATE["state"] = "background"  # this has to be quick: a newer version is fetched in a separate process
     if is_chat_client(data):
         return
     try:
@@ -869,7 +892,16 @@ def main(args):
         try:
             changed = update_self()
         except Exception as e:
+            if rest == ["--background"]:
+                with contextlib.suppress(OSError):
+                    FAILED_FILE.write_text(f"{e}\n")
             sys.exit(f"Couldn't update: {e}")
+        finally:
+            if rest == ["--background"]:
+                with contextlib.suppress(OSError):
+                    UPDATING_FILE.unlink()
+        if rest == ["--background"]:
+            sys.exit(0)  # the note is shown by the next command or hook that talks to Claude
         if not changed:
             print(f"Already the latest version ({VERSION}).")
     else:
