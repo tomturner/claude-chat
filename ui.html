@@ -86,8 +86,12 @@
   #asks { border-bottom: 1px solid var(--line); background: var(--mine); padding: 8px 16px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; }
   #asks:empty { display: none; }
   #asks .title { font-size: 13px; font-weight: 600; color: var(--accent); }
-  #asks button { text-align: left; border: none; background: none; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #asks button:hover { text-decoration: underline; }
+  #asks .ask { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; }
+  #asks .ask.sent { opacity: .5; }
+  #asks button.q { flex: 1 1 240px; min-width: 0; text-align: left; border: none; background: none; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #asks button.q:hover { text-decoration: underline; }
+  #asks button.qa { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 10px; font-size: 13px; border: 1px solid var(--accent); border-radius: 12px; background: none; color: var(--accent); }
+  #asks button.qa:hover:not(:disabled) { background: var(--accent); color: #fff; }
   #asks b { color: var(--accent); }
   .msg.question { border: 2px solid var(--accent); width: min(720px, 85%); }
   .msg.question.answered { border-color: var(--line); border-width: 1px; }
@@ -175,6 +179,29 @@
   #allplansbtn { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 6px 12px; font-size: 13px; color: var(--muted); }
   #allplansbtn:hover { background: var(--panel); color: var(--text); }
   #allplansbtn .behind { color: #c0392b; font-weight: 600; }
+  #digestbtn { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 6px 12px; font-size: 13px; color: var(--muted); }
+  #digestbtn:hover { background: var(--panel); color: var(--text); }
+  #digest { box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+  #digest::backdrop { background: rgba(0,0,0,.5); }
+  #digest h2 { margin: 0; font-size: 18px; }
+  #digest h3 { font-size: 15px; margin: 14px 0 4px; }
+  #digest .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0 10px; font-size: 13px; }
+  #digest .bar .spacer { flex: 1; }
+  #digest .bar select { width: auto; font-size: 13px; }
+  #digest .bar label { display: flex; gap: 4px; align-items: center; color: var(--muted); white-space: nowrap; }
+  #digest .bar input[type=checkbox] { width: auto; margin: 0; }
+  #digest .droom { margin-bottom: 12px; font-size: 14px; }
+  #digest .droom > .name { font-weight: 600; cursor: pointer; border-bottom: 1px solid var(--line); padding-bottom: 2px; margin-bottom: 4px; }
+  #digest .droom > .name:hover { text-decoration: underline; }
+  #digest .line { margin: 2px 0; overflow-wrap: anywhere; }
+  #digest ul { margin: 2px 0 4px; padding-left: 22px; }
+  #digest li { margin: 1px 0; overflow-wrap: anywhere; }
+  #digest .muted { color: var(--muted); }
+  #digest a { cursor: pointer; color: var(--accent); text-decoration: none; }
+  #digest a:hover { text-decoration: underline; }
+  #digest .wait { background: var(--mine); border-radius: 8px; padding: 8px 12px; }
+  #digest .wait h3 { margin-top: 0; }
+  #digest .none { color: var(--muted); }
   #allplans { box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
   #allplans::backdrop { background: rgba(0,0,0,.5); }
   #allplans h2 { margin: 0; font-size: 18px; }
@@ -187,6 +214,8 @@
   #allplans .proom > .name:hover { text-decoration: underline; }
   #allplans .proom > .name .muted { font-weight: normal; font-size: 12px; }
   #allplans .plan { margin-bottom: 4px; font-size: 14px; }
+  .plan .acc { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; cursor: help; }
+  .plan .acc.bad { color: #c0392b; }
   #allplans .plan.open { margin-bottom: 10px; }
   #allplans .plan .head { display: flex; gap: 8px; align-items: baseline; min-width: 0; cursor: pointer; }
   #allplans .plan .head .caret { color: var(--muted); width: 10px; flex: none; }
@@ -278,6 +307,10 @@
   #taskpanel .why { display: flex; gap: 6px; padding: 2px 0 6px 26px; }
   #taskpanel .why input { flex: 1; padding: 4px 8px; font-size: 13px; }
   #taskpanel .why button { padding: 3px 10px; font-size: 13px; }
+  #taskpanel .why.passask { flex-wrap: wrap; align-items: center; font-size: 13px; }
+  #taskpanel .why.passask span { flex: 1 1 260px; }
+  #taskpanel .tag.passing { border-color: var(--accent); color: var(--accent); }
+  #taskpanel a.tag.handoff { text-decoration: none; }
   #planpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 14px; max-height: 35vh; overflow-y: auto; }
   #planpanel .plan { margin-bottom: 4px; }
   #planpanel .plan.open { margin-bottom: 10px; }
@@ -383,6 +416,7 @@
     </header>
     <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"></div>
     <button type="button" id="allplansbtn" class="hidden" title="Every computer's timetable, in every room, on one page"></button>
+    <button type="button" id="digestbtn" class="hidden" title="What every room did yesterday (or another day), and what's waiting on you">☀️ Daily digest</button>
     <div id="rooms"></div>
     <div id="results" class="hidden"></div>
   </aside>
@@ -469,6 +503,25 @@
       <span class="spacer"></span>
       <button value="close">Close</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="digest">
+  <form method="dialog">
+    <h2>☀️ Daily digest</h2>
+    <div class="bar">
+      <select id="digestperiod" title="Which stretch of time to cover">
+        <option value="yesterday">Yesterday</option>
+        <option value="today">Today so far</option>
+        <option value="24h">The last 24 hours</option>
+        <option value="7d">The last 7 days</option>
+      </select>
+      <span id="digestsum" class="muted"></span>
+      <span class="spacer"></span>
+      <label title="Open this the first time you visit each day"><input type="checkbox" id="digestauto"> Show every morning</label>
+      <button value="close">Close</button>
+    </div>
+    <div id="digestbody"></div>
   </form>
 </dialog>
 
@@ -579,6 +632,7 @@ async function start() {
   clearInterval(state.poll);
   state.poll = setInterval(tick, 15000);  // a safety net, and keeps "seen 2m ago" current; listen() does the rest
   listen();
+  morningDigest();
 }
 
 // Wait on the server for anything to change (a message, an edit, a status, a read receipt), then refresh at once.
@@ -607,6 +661,7 @@ async function loadRooms() {
   document.title = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
   renderRooms();
   renderAllPlansButton();
+  $('digestbtn').classList.toggle('hidden', !data.rooms.some(r => !r.archived));
 }
 
 // The live rooms in the order shown; moving one sends the whole order to the server.
@@ -895,6 +950,16 @@ function planBadge(sm) {
   return b;
 }
 
+// How a computer's past steps compared with its times: a small "⏱ ×1.4" next to its timetable.
+function accuracyTag(sm) {
+  const a = sm.accuracy;
+  if (!a) return null;
+  const t = document.createElement('span'); t.className = 'acc' + (a.ratio >= 1.5 ? ' bad' : '');
+  t.textContent = a.ratio >= 1.2 || a.ratio <= 0.8 ? `⏱ ×${a.ratio}` : '⏱ ✓';
+  t.title = `Estimate accuracy: ${a.line.replace(/^its/, 'Its')}. ${a.ratio >= 1.2 ? 'Expect it to take longer than its timetable says. ' : ''}It's told this when it makes its next timetable.`;
+  return t;
+}
+
 function plansOpen() { try { return JSON.parse(localStorage.getItem('plans-open') || '[]'); } catch { return state.plansOpenList || []; } }
 function setPlansOpen(list) { state.plansOpenList = list; try { localStorage.setItem('plans-open', JSON.stringify(list)); } catch {} }
 
@@ -959,7 +1024,7 @@ function renderCatchup() {
   top.append(title, jump, x); card.appendChild(top);
 
   const row = (icon, ...parts) => { const d = document.createElement('div'); d.className = 'row'; d.append(icon + ' ', ...parts); card.appendChild(d); return d; };
-  const chat = fresh.filter(m => !m.kind || m.kind === 'handover');
+  const chat = fresh.filter(m => !m.kind || m.kind === 'handover' || m.kind === 'handoff');
   if (chat.length) {
     const by = {}; for (const m of chat) by[m.from] = (by[m.from] || 0) + 1;
     const who = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} ${c}`).join(' · ');
@@ -1032,6 +1097,7 @@ async function cameBack(mark) {
 }
 
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) morningDigest();  // a tab left open overnight
   if (!state.room) return;
   if (document.hidden) { state.hiddenMark = { room: state.room.id, id: state.lastId, time: Date.now() }; return; }
   const mark = state.hiddenMark; state.hiddenMark = null;
@@ -1043,6 +1109,7 @@ setInterval(() => {
   const now = Date.now(), last = state.awakeMark;
   state.awakeMark = state.room ? { room: state.room.id, id: state.lastId, time: now } : null;
   if (last && !document.hidden && now - last.time >= AWAY_MS) cameBack(last);
+  if (!document.hidden) morningDigest();
 }, 15000);
 
 // ---- every room's timetables on one page ----
@@ -1075,6 +1142,119 @@ function renderAllPlansButton() {
   if (c.behind) { const b = document.createElement('span'); b.className = 'behind'; b.textContent = `⚠ ${c.behind} behind`; btn.append(b, c.on_track || c.done ? ' · ' : ''); }
   btn.append([c.on_track ? `${c.on_track} on track` : '', c.done ? `${c.done} done` : ''].filter(Boolean).join(' · '));
   if ($('allplans').open) renderAllPlans();
+}
+
+// ---- the daily digest: what every room did (from the records: tasks, steps, answers, handovers), and what's
+// waiting on you. It opens by itself the first time you visit each day, covering yesterday.
+
+function digestBounds(period) {
+  const now = new Date(), day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const back = n => new Date(day.getFullYear(), day.getMonth(), day.getDate() - n).getTime();  // DST-safe local midnights
+  return { yesterday: [back(1), day.getTime()], today: [day.getTime(), now.getTime()],
+           '24h': [now.getTime() - 86400000, now.getTime()], '7d': [back(7), now.getTime()] }[period];
+}
+
+function digestAuto() { try { return localStorage.getItem('digest-auto') !== '0'; } catch { return true; } }
+
+async function fetchDigest(period) {
+  const [a, b] = digestBounds(period);
+  return api(`/ui/digest?since=${a / 1000}&until=${b / 1000}`);
+}
+
+async function showDigest(period, data) {
+  $('digestperiod').value = period;
+  $('digestauto').checked = digestAuto();
+  if (!$('digest').open) $('digest').showModal();
+  $('digestbody').textContent = 'Loading…';
+  try { renderDigest(data || await fetchDigest(period), period); }
+  catch (err) { $('digestbody').textContent = 'Could not load the digest: ' + err.message; }
+}
+
+function renderDigest(d, period) {
+  const body = $('digestbody'); body.innerHTML = '';
+  const you = n => n === d.user ? 'you' : n;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const go = async (roomId, msgId) => {
+    $('digest').close();
+    await openRoom(roomId);
+    if (msgId) setTimeout(() => showQuestion(msgId, true), 300);
+  };
+  const link = (text, roomId, msgId) => { const a = el('a', '', text); a.href = '#'; a.addEventListener('click', e => { e.preventDefault(); go(roomId, msgId); }); return a; };
+  const list = (items, max = 8) => {
+    const ul = el('ul');
+    for (const it of items.slice(0, max)) { const li = el('li'); li.append(...[].concat(it)); ul.appendChild(li); }
+    if (items.length > max) ul.appendChild(el('li', 'muted', `and ${items.length - max} more`));
+    return ul;
+  };
+  const per = obj => Object.entries(obj).map(([n, c]) => `${you(n)} ${c}`).join(', ');
+  const count = (items, key) => items.reduce((o, x) => (o[x[key]] = (o[x[key]] || 0) + 1, o), {});
+  const label = $('digestperiod').selectedOptions[0].textContent.toLowerCase();
+  const [a, b] = digestBounds(period);
+  $('digestsum').textContent = period === 'yesterday' ? new Date(a).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
+    : `${new Date(a).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} – now`;
+
+  // Waiting on you, across every room, first.
+  const wait = el('div', 'wait');
+  wait.appendChild(el('h3', '', 'Waiting on you now'));
+  let waiting = 0;
+  for (const r of d.rooms) {
+    const w = r.waiting, items = [];
+    for (const q of w.questions) items.push(['❓ ', link(`${q.from} asks: ${q.text.replace(/\s+/g, ' ').slice(0, 200)}`, r.id, q.id)]);
+    for (const t of w.tests) items.push([t.failed ? '🧪 Test again: ' : '🧪 Test: ', link(t.text, r.id), el('span', 'muted', ` (from ${t.from})`)]);
+    for (const p of w.behind) items.push([`⚠ ${p.who} is `, link(p.line, r.id)]);
+    for (const n of w.paused) items.push([`⏸ ${n} is paused, waiting for you to resume it`]);
+    if (!items.length) continue;
+    waiting += items.length;
+    const line = el('div', 'line'); line.append(el('b', '', r.name));
+    wait.append(line, list(items, 20));
+  }
+  if (!waiting) wait.appendChild(el('div', 'none', 'Nothing. No questions, nothing to test, nobody behind. 🎉'));
+  body.appendChild(wait);
+
+  body.appendChild(el('h3', '', `What happened ${label === 'yesterday' ? 'yesterday' : label === 'today so far' ? 'today' : 'in ' + label}`));
+  let any = 0;
+  for (const r of d.rooms) {
+    const lines = [];
+    const add = (icon, text, extra) => { const l = el('div', 'line'); l.append(icon + ' ', ...[].concat(text)); lines.push(l); if (extra) lines.push(extra); };
+    const msgs = Object.values(r.messages).reduce((x, y) => x + y, 0);
+    if (r.done.length) add('✅', `${r.done.length} task${r.done.length === 1 ? '' : 's'} finished`,
+      list(r.done.map(t => [`${t.id}. ${t.text} `, el('span', 'muted', t.tested ? '— you tested it: works' : `— ${you(t.by)}` + (t.note ? `: ${t.note}` : ''))])));
+    if (r.steps.length) add('📅', `${r.steps.length} timetable step${r.steps.length === 1 ? '' : 's'} ticked off (${per(count(r.steps, 'who'))})`,
+      list(r.steps.map(st => [`${st.text} `, el('span', 'muted', `— ${st.who}` + (st.note ? `: ${st.note}` : ''))]), 6));
+    if (r.answered.length) add('💡', `${r.answered.length} question${r.answered.length === 1 ? '' : 's'} answered`,
+      list(r.answered.map(q => [link(`${q.from}: ${q.text.replace(/\s+/g, ' ').slice(0, 140)}`, r.id, q.id), el('span', 'muted', ` → ${q.answer.replace(/\s+/g, ' ').slice(0, 100)}`)]), 6));
+    for (const n of r.notes) add(n.kind === 'handoff' ? '🤝' : '📝', [link(n.kind === 'handoff' ? `${n.from} passed a task on, with notes` : `${n.from} wrote a handover summary`, r.id, n.id)]);
+    if (r.added) add('📋', `${r.added} new task${r.added === 1 ? '' : 's'} added`);
+    if (r.files) add('📎', `${r.files} file${r.files === 1 ? '' : 's'} shared`);
+    if (msgs) add('💬', `${msgs} message${msgs === 1 ? '' : 's'} (${per(r.messages)})`);
+    if (!lines.length) continue;
+    any++;
+    const box = el('div', 'droom');
+    const name = el('div', 'name', r.name); name.title = 'Open this room';
+    if (r.color) name.style.borderBottomColor = r.color;
+    name.addEventListener('click', () => go(r.id));
+    box.append(name, ...lines);
+    body.appendChild(box);
+  }
+  if (!any) body.appendChild(el('div', 'none', 'Nothing happened in any room.'));
+}
+
+$('digestbtn').addEventListener('click', () => showDigest($('digestperiod').value || 'yesterday'));
+$('digestperiod').addEventListener('change', () => showDigest($('digestperiod').value));
+$('digestauto').addEventListener('change', () => { try { localStorage.setItem('digest-auto', $('digestauto').checked ? '1' : '0'); } catch {} });
+
+// The first visit each day (from 5am), the digest of yesterday opens by itself, if there's anything in it.
+async function morningDigest() {
+  const now = new Date(), today = now.toDateString();
+  if ($('app').classList.contains('hidden') || !digestAuto() || now.getHours() < 5 || $('digest').open) return;
+  try { if (localStorage.getItem('digest-day') === today) return; } catch { return; }
+  if (state.digestLoading) return;
+  state.digestLoading = true;
+  try {
+    const d = await fetchDigest('yesterday');
+    try { localStorage.setItem('digest-day', today); } catch {}  // only once it's loaded: a failed try comes back later
+    if (d.rooms.length && !document.querySelector('dialog[open]')) showDigest('yesterday', d);
+  } catch {} finally { state.digestLoading = false; }
 }
 
 function allPlansOpen() { try { return JSON.parse(localStorage.getItem('allplans-open') || '[]'); } catch { return state.allPlansOpenList || []; } }
@@ -1118,7 +1298,7 @@ function renderAllPlans() {
       const s2 = document.createElement('span'); s2.className = 'sub';
       const nextText = p.next ? `next: ${p.next.n}. ${p.next.text} (due ${clockText(new Date(p.next.due).getTime())}) · ` : '';
       s2.textContent = (open ? '' : nextText) + planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + (open ? ` · posted ${ago(sm.created)}` : '');
-      head.append(caret, b, planBadge(sm), s2);
+      head.append(caret, b, planBadge(sm), ...[accuracyTag(sm)].filter(Boolean), s2);
       row.appendChild(head);
       if (open) planStepRows(row, sm, 'planstep');
       box.appendChild(row); shown++;
@@ -1179,7 +1359,7 @@ function renderPlans() {
     const sub = document.createElement('span'); sub.className = 'sub';
     const nextText = p.next ? `next: ${p.next.n}. ${p.next.text} (due ${clockText(new Date(p.next.due).getTime())}) · ` : '';
     sub.textContent = (open ? '' : nextText) + planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + (open ? ` · posted ${ago(sm.created)}` : '');
-    head.append(caret, b, planBadge(sm), sub);
+    head.append(caret, b, planBadge(sm), ...[accuracyTag(sm)].filter(Boolean), sub);
     if (!room.archived) {
       const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×';
       x.title = `Take ${name}'s timetable down (e.g. its session has ended)`;
@@ -1245,7 +1425,7 @@ function renderTasks() {
   panel.classList.toggle('hidden', !show);
   if (!show) { panel.dataset.key = ''; return; }
   // Only redraw when something changed, so an open dropdown or a selection isn't thrown away.
-  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id, state.failing]);
+  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id, state.failing, state.passing, state.me && state.me.listening]);
   if (panel.dataset.key === key) return;
   panel.dataset.key = key;
   // Keep a task being typed, and its "for", while the list redraws.
@@ -1260,6 +1440,7 @@ function renderTasks() {
   for (const t of [...todo, ...(state.showDone ? done : [])]) {
     panel.appendChild(taskRow(t, live));
     if (state.failing === t.id && t.state !== 'done') panel.appendChild(failRow(t));
+    if (state.passing && state.passing.id === t.id && t.state !== 'done') panel.appendChild(passRow(t, state.passing.to));
   }
   if (done.length) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone';
@@ -1306,6 +1487,18 @@ function taskRow(t, live) {
     g.textContent = forMe ? '↺ fixed, test again' : "❌ didn't work when tested"; if (t.note) g.title = t.note;
     what.append(' ', g);
   }
+  if (t.passing_to && t.state !== 'done') {
+    const g = document.createElement('span'); g.className = 'tag passing';
+    g.textContent = `↪ ${t.owner} is passing it to ${t.passing_to}`;
+    g.title = `You asked ${t.owner} ${ago(t.pass_asked)} to pass this to ${t.passing_to} with notes. It moves when ${t.owner} does that. To move it now without notes, pick ${t.passing_to} again.`;
+    what.append(' ', g);
+  }
+  if (t.handoff) {
+    const g = document.createElement('a'); g.href = '#'; g.className = 'tag handoff'; g.textContent = '🤝 hand-off notes';
+    g.title = 'Show the notes it was passed on with';
+    g.addEventListener('click', e => { e.preventDefault(); showQuestion(t.handoff); });
+    what.append(' ', g);
+  }
   what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\nDone by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
   row.append(box, what);
   if (forMe && live) {
@@ -1327,7 +1520,16 @@ function taskRow(t, live) {
       const o = document.createElement('option'); o.value = v; o.textContent = label; sel.appendChild(o);
     }
     sel.value = t.owner || '';
-    sel.addEventListener('change', () => taskAction(t, 'assign', { to: sel.value }));
+    sel.addEventListener('change', () => {
+      // Moving it from one computer to another: offer to have the first pass it on with notes.
+      const agent = n => n && n !== state.user && state.members.includes(n);
+      if (agent(t.owner) && agent(sel.value) && sel.value !== t.owner && sel.value !== t.passing_to) {
+        state.passing = { id: t.id, to: sel.value }; renderTasks();
+        return;
+      }
+      state.passing = null;
+      taskAction(t, 'assign', { to: sel.value });
+    });
     row.appendChild(sel);
   } else {
     const who = document.createElement('span'); who.className = 'who'; who.textContent = t.owner || 'free'; row.appendChild(who);
@@ -1358,6 +1560,26 @@ function failRow(t) {
   });
   why.append(input, send, cancel);
   return why;
+}
+
+// Moving a task between computers: ask the one that has it to pass it on with notes, or just move it.
+function passRow(t, to) {
+  const div = document.createElement('div'); div.className = 'why passask';
+  const listening = !!(state.me && state.me.listening.includes(t.owner));
+  const paused = !!(state.me && (state.me.paused || []).includes(t.owner));
+  const say = document.createElement('span');
+  say.textContent = `Ask ${t.owner} to pass it to ${to} with notes on where it's got to?`
+    + (!listening ? ` (${t.owner} isn't listening right now.)` : paused ? ` (${t.owner} is paused, but can still do this.)` : '');
+  const ask = document.createElement('button'); ask.type = 'button'; ask.className = 'primary'; ask.textContent = `Ask ${t.owner} for notes`;
+  ask.title = `${t.owner} keeps it until it passes it on, with what's done, what's left and where the work is`;
+  const now = document.createElement('button'); now.type = 'button'; now.textContent = 'Just move it';
+  now.title = `Move it to ${to} straight away, without notes (e.g. ${t.owner} has stopped)`;
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+  ask.addEventListener('click', () => { state.passing = null; taskAction(t, 'assign', { to, notes: true }); });
+  now.addEventListener('click', () => { state.passing = null; taskAction(t, 'assign', { to }); });
+  cancel.addEventListener('click', () => { state.passing = null; renderTasks(); });
+  div.append(say, ask, now, cancel);
+  return div;
 }
 
 async function taskAction(t, action, body = {}) {
@@ -1523,7 +1745,7 @@ function buildMessage(m) {
   const el = document.createElement('div');
   el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '')
     + (m.question ? ' question' + (m.question.answered || m.question.withdrawn ? ' answered' : '') + (m.question.withdrawn ? ' withdrawn' : '') : '')
-    + (NOTICES.includes(m.kind) ? ' notice ' + m.kind : m.kind === 'handover' ? ' handover' : '')
+    + (NOTICES.includes(m.kind) ? ' notice ' + m.kind : m.kind === 'handover' ? ' handover' : m.kind === 'handoff' ? ' handover handoff' : '')
     + (m.format === 'html' && !m.deleted ? ' has-html' : '');
   el.dataset.id = m.id;
   state.msgs.set(m.id, m);
@@ -1568,6 +1790,10 @@ function buildMessage(m) {
   }
   if (m.kind === 'handover' && !m.deleted) {
     const label = document.createElement('div'); label.className = 'klabel'; label.textContent = '📝 Handover summary';
+    el.appendChild(label);
+  }
+  if (m.kind === 'handoff' && !m.deleted) {
+    const label = document.createElement('div'); label.className = 'klabel'; label.textContent = '🤝 Task hand-off';
     el.appendChild(label);
   }
   el.appendChild(meta);
@@ -1618,7 +1844,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -1830,6 +2056,23 @@ function answerShown(m) {
   return div;
 }
 
+// The answers you can give in one tap: the agent's options, or Yes / No for a plain yes-or-no question.
+const YES_NO = /^(should|shall|can|could|do|does|did|is|are|was|were|will|would|may|might|have|has|ok|okay|ready|happy|want|any objection)\b/i;
+function quickAnswers(options, text) {
+  if (options && options.length) return options;
+  const t = String(text || '').trim();
+  if (!t.endsWith('?')) return [];
+  const last = t.split(/(?<=[.!?:])\s+|\n+/).filter(Boolean).pop().replace(/^[\s*>\-–—"'(]+/, '');
+  if (/\bor\b|,/.test(last.replace(/,\s*(please|then|now)\b/gi, ''))) return [];  // "A or B?" isn't yes or no
+  return YES_NO.test(last) ? ['Yes', 'No'] : [];
+}
+
+// Send an answer to question `id`. Returns the new message's id.
+async function sendAnswer(id, text) {
+  const res = await keyed(`/questions/${id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+  return res.id;
+}
+
 function answerBox(m, el) {
   const box = document.createElement('div'); box.className = 'answerbox';
   const send = async text => {
@@ -1837,8 +2080,8 @@ function answerBox(m, el) {
     if (!text) return;
     box.querySelectorAll('button, textarea').forEach(b => b.disabled = true);
     try {
-      const res = await keyed(`/questions/${m.id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
-      const answer = { id: res.id, from: state.user, text, time: new Date().toISOString() };
+      const id = await sendAnswer(m.id, text);
+      const answer = { id, from: state.user, text, time: new Date().toISOString() };
       el.replaceWith(buildMessage({ ...m, question: { ...m.question, answered: true, answer } }));
       await fetchMessages();
       await refreshQuestions();
@@ -1848,9 +2091,10 @@ function answerBox(m, el) {
       window.alert('Could not send your answer: ' + err.message);
     }
   };
-  if (m.question.options.length) {
+  const quick = quickAnswers(m.question.options, m.text);
+  if (quick.length) {
     const opts = document.createElement('div'); opts.className = 'opts';
-    for (const o of m.question.options) {
+    for (const o of quick) {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = o;
       b.title = 'Answer "' + o + '"';
       b.addEventListener('click', () => send(o));
@@ -1860,7 +2104,7 @@ function answerBox(m, el) {
   }
   const row = document.createElement('div'); row.className = 'row';
   const area = document.createElement('textarea'); area.rows = 1;
-  area.placeholder = m.question.options.length ? 'Or type a different answer…' : 'Type your answer…';
+  area.placeholder = quick.length ? 'Or type a different answer…' : 'Type your answer…';
   area.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(area.value); }
   });
@@ -1885,13 +2129,33 @@ async function refreshQuestions() {
     const t = document.createElement('div'); t.className = 'title';
     t.textContent = open.length === 1 ? '❓ 1 question waiting for your answer' : `❓ ${open.length} questions waiting for your answer`;
     strip.appendChild(t);
+    const live = !state.room.archived;
     for (const q of open) {
-      const b = document.createElement('button'); b.type = 'button';
+      // The question (click to go to it), then its one-tap answers.
+      const row = document.createElement('div'); row.className = 'ask'; row.dataset.id = q.id;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'q';
       const who = document.createElement('b'); who.textContent = q.from + ': ';
       b.append(who, document.createTextNode(q.text.replace(/\s+/g, ' ')));
       b.title = q.text;
       b.addEventListener('click', () => showQuestion(q.id, true));
-      strip.appendChild(b);
+      row.appendChild(b);
+      for (const o of live ? quickAnswers(q.options, q.text) : []) {
+        const a = document.createElement('button'); a.type = 'button'; a.className = 'qa'; a.textContent = o;
+        a.title = `Answer ${q.from}: "${o}"`;
+        a.addEventListener('click', async () => {
+          row.querySelectorAll('button').forEach(x => x.disabled = true);
+          try {
+            await sendAnswer(q.id, o);  // bound to this question's id, whatever the strip looks like by now
+            row.classList.add('sent');
+            await fetchMessages(); await refreshQuestions(); loadRooms().catch(() => {});
+          } catch (err) {
+            row.querySelectorAll('button').forEach(x => x.disabled = false);
+            window.alert('Could not send your answer: ' + err.message);
+          }
+        });
+        row.appendChild(a);
+      }
+      strip.appendChild(row);
     }
   }
   // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.

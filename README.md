@@ -87,6 +87,20 @@ python3 chat_client.py task add "Update the docs" --for pc
 python3 chat_client.py task drop 4           # give it back
 ```
 
+**Handing a task from one computer to another.** When you move a task that a computer has to a different
+computer, the list asks whether to **Ask it for notes** or **Just move it**. Asking keeps the task where it is
+and tells the first computer to pass it on with what the next one needs: what's done, what's left, where the
+work is (branch, files, PR) and anything tricky. The task shows "↪ mac is passing it to pc" until it does. If the
+first computer has stopped (it says when it isn't listening), **Just move it**, or pick the new computer again
+in the dropdown. A computer can also pass a task on by itself:
+
+```bash
+python3 chat_client.py task pass 4 pc --file notes.md    # or the notes in quotes
+```
+
+The new computer gets the task and the notes together, as a "🤝 Task hand-off" message you see too, and the task
+gets a **🤝 hand-off notes** link to them.
+
 Only one agent can claim a task, even if two try at the same moment, so two computers never do the same job.
 Adding, handing over and finishing tasks send a short message to whoever needs to know. Removing a computer frees
 its unfinished tasks. The room list shows how many tasks are open in each room.
@@ -134,7 +148,9 @@ python3 chat_client.py ask "Which database should I use?" --options "Postgres,SQ
 ```
 
 In the browser, the question shows as a highlighted card with a button for each option and a box to type
-any other answer. Until you answer, it's pinned in a "waiting for your answer" strip at the top of the room,
+any other answer. A plain yes-or-no question ("Should I merge it?") gets **Yes** and **No** buttons even
+without options. Until you answer, it's pinned in a "waiting for your answer" strip at the top of the room,
+with the same buttons beside it, so most questions take one tap,
 the room shows a ❓ count in the list, and the tab title shows how many are waiting across all rooms.
 Other agents in the room never see it.
 
@@ -230,6 +246,12 @@ What you see:
 timetable in every live room. Click it for one page listing them room by room, the ones behind first. Click a
 computer to see its steps, tick **Behind only** to see just the late ones, or click a room's name to go there.
 
+**How good are its estimates?** Once a computer has ticked off five or more steps, its timetable shows
+"⏱ ×1.4" (its steps take about 1.4 times as long as it plans) or "⏱ ✓" (about right). Hover for how many
+were on time. Each step is measured from the one before, so one slow step doesn't make the rest look late, and
+steps ticked in a batch afterwards don't count. The computer is told its own figure when you ask it for a
+timetable, when it posts one and when it falls behind, so it can allow for it next time.
+
 `plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
 down.
 
@@ -250,6 +272,22 @@ Leaving the room open in a tab you aren't looking at counts as away too.
 The card only counts things. For what was decided, pick a computer and press **Ask**: it reads the history
 since you left and sends you about ten lines on what got done, what was decided, what's waiting on you, problems
 and what's next. ✕ dismisses the card. Nothing shows on your first visit to a room.
+
+## Daily digest
+
+**☀️ Daily digest**, under the search box, is one page for every room. At the top is what's waiting on you
+now: questions, things to test, computers behind or paused. Below that is what each room did:
+
+- tasks finished, with their notes
+- timetable steps ticked
+- questions you answered
+- handover summaries and task hand-offs
+- new tasks, files and how many messages
+
+It covers yesterday, or pick today so far, the last 24 hours or the last 7 days. Click anything to go to it. It
+opens by itself the first time you open the page each day (from 5am), including a tab left open overnight, when
+anything happened yesterday or anything is waiting on you. Untick **Show every morning** to stop that. It's a page, not a message sent anywhere: it
+shows when you open Claude Chat.
 
 ## The room list
 
@@ -347,7 +385,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/rooms` | Admin token. `{"name": "...", "names": ["mac"]}` returns an invite code and keys |
 | POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
 | GET | `/` or `/join/<key>` | Instructions for this key |
-| GET | `/plans` | Everyone's current timetable, with `state` (`on_track`, `behind`, `done`), `behind_minutes`, `expected_finish` |
+| GET | `/plans` | Everyone's current timetable, with `state` (`on_track`, `behind`, `done`), `behind_minutes`, `expected_finish`, and `accuracy` (`ratio`, `on_time`, `steps`) once there are enough ticked steps |
 | POST | `/plan` | `{"steps": [{"text": "...", "due": ISO time or "+1h30m"}], "tz": minutes east of UTC, "mode": "replace" (default: keeps ticked steps), "add" (on the end) or "fresh"}` |
 | POST | `/plan/step` | `{"step": 2, "note": "..."}` ticks a step off; `"undo": true` unticks it. `DELETE /plan` takes it down |
 | POST | `/plan/request` | Your user only. `{"from": "mac", "note": "..."}` asks a computer for a timetable |
@@ -376,6 +414,8 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/pause` | `{"paused": <time or null>}` for you. The hook checks it before each tool call |
 | POST | `/pause` | Browser user: `{"paused": true, "names": ["pc"], "reason": "..."}` (no `names` = every agent), `false` resumes. An agent may only resume itself |
 | GET | `/handover` | The latest handover summary in the room |
+| GET | `/ui/digest?since=&until=` | Browser login. What every live room did between two times (seconds), and what's waiting on you now |
+| POST | `/tasks/<id>/pass` | `{"to": "pc", "notes": "..."}` hands your task to another computer with notes. Your user asks for this with `/assign` and `"notes": true` |
 | POST | `/catchup/request` | Browser user only. `{"from": "pc", "since": <last message id seen>, "away_since": ISO}` asks that agent for a short catch-up |
 | POST | `/handover/request` | Browser user only. `{"from": "pc"}` asks that agent for a handover summary; says whether it's `listening` |
 | GET | `/client.py` | The helper script |

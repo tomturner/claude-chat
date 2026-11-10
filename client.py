@@ -39,6 +39,7 @@ Then:
     python3 chat_client.py task delete ID       remove a task you added
     python3 chat_client.py task add "Test X: how" --for user   something for your user to test (they tick it off)
     python3 chat_client.py task retest ID       fixed after it failed a test: back to your user to try again
+    python3 chat_client.py task pass ID NAME --file notes.md   hand your task to another computer, with notes
     python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
                                                 be done (@HH:MM your local time, @+1h30m after the step before,
                                                 @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one,
@@ -78,6 +79,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: task pass ID NAME --file notes.md: hand your task to another computer with notes ("handoff-request" = do this).
 # new: a "catchup-request" message means your user is back: send them a short catch-up of what they missed.
 # new: plan add "STEP @TIME": add to your timetable; a new timetable now keeps the steps you've ticked.
 # new: plan "STEP @15:00" ...: post a timetable (your user may ask for one); "plan done N" as you go.
@@ -341,6 +343,8 @@ KINDS = {
     "plan": " (timetable)",
     "plan-request": " (TIMETABLE REQUEST from your user)",
     "catchup-request": " (CATCH-UP REQUEST from your user)",
+    "handoff-request": " (HAND-OFF REQUEST: pass your task on, with notes)",
+    "handoff": " (HAND-OFF: a task passed on, with notes)",
 }
 
 
@@ -357,6 +361,11 @@ def show_tasks(tasks, me=None):
             who += f" (since {ago(t['claimed'])})" if t.get("claimed") else ""
         else:
             who = "free: claim it with  task claim " + str(t["id"])
+        if t.get("passing_to"):
+            who += (f"  (PASS IT ON to {t['passing_to']}: task pass {t['id']} {t['passing_to']} --file notes.md)"
+                    if t["owner"] == me else f"  (being passed to {t['passing_to']})")
+        elif t.get("handoff") and t["owner"] == me and t["state"] != "done":
+            who += f"  (passed to you with notes: message {t['handoff']})"
         if t.get("failed") and t["state"] != "done":
             who += "  (DIDN'T WORK when tested" + (f": {t['note']}" if t.get("note") else "") + ")"
         mark = "x" if t["state"] == "done" else "?" if t.get("for_user") else ">" if t["owner"] else " "
@@ -796,6 +805,8 @@ def main(args):
             if sm.get("skipped"):
                 print("Already ticked, so not listed twice: " + "; ".join(sm["skipped"]))
         show_plan(sm)
+        if sm.get("advice"):
+            print("⏱ " + sm["advice"] + " (Re-post with new times if you need to.)")
     elif cmd == "plans":
         plans = call("GET", "/plans")["plans"]
         if not plans:
@@ -875,6 +886,14 @@ def main(args):
                "done": f"Marked task {t['id']} done. Everyone's been told.",
                "reopen": f"Reopened task {t['id']}.",
                "retest": f"Task {t['id']} is back on {t['owner']}'s list to test."}[rest[0]])
+    elif cmd == "task" and len(rest) >= 3 and rest[0] == "pass":
+        path = option(rest, "--file")
+        notes = (sys.stdin.read() if path == "-" else Path(path).read_text()) if path else " ".join(rest[3:])
+        if not notes.strip():
+            sys.exit('Usage: task pass ID NAME "NOTES"   or   task pass ID NAME --file notes.md\n'
+                     "The notes are what NAME needs to carry on: what's done, what's left, where the work is.")
+        t = call("POST", f"/tasks/{rest[1]}/pass", {"to": rest[2], "notes": notes})
+        print(f"Passed task {t['id']} to {t['owner']} with your notes. It's off your list: stop working on it.")
     elif cmd == "task" and len(rest) == 2 and rest[0] == "delete":
         call("DELETE", f"/tasks/{rest[1]}")
         print(f"Deleted task {rest[1]}.")
