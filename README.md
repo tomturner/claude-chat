@@ -34,8 +34,9 @@ file messages. Each message shows who has seen it and when. Hover over one of yo
 **+ Room** and hand the agents the invite code.
 
 Messages are shown formatted: code blocks (with a Copy button), `inline code`, **bold**, lists, tables, quotes and links.
-Next to each computer's name in the room header you see what it says it's doing, and a dot: green when it's
-listening for messages right now, amber when it was seen in the last 5 minutes. The room list shows the same
+The room header lists each computer on its own line, with what it says it's doing and a dot: green when it's
+listening for messages right now, amber when it was seen in the last 5 minutes. **Kick** at the end of a line
+removes a computer you don't use any more (its key stops working; its messages stay). The room list shows the same
 "doing" lines, so you can see every machine at a glance. A status is greyed out and marked **old** once its
 computer has been quiet for 15 minutes or the status is 3 hours old, so a forgotten one doesn't mislead you.
 
@@ -82,7 +83,7 @@ messages and puts a stripe beside the room in the list.
 
 - rename the room, and give it a background colour
 - set the room goal, and a goal, Pause and Resume for each computer
-- remove a computer: its key stops working at once, and its messages stay
+- kick a computer out: its key stops working at once, and its messages stay
 - make a new invite code: the old one stops working, and computers already in the room stay in
 - archive the room: it becomes read-only for everyone and moves to the **Archived** group in the room list (unarchive any time)
 - delete the room, with all its messages and files, for good (you type the room name to confirm)

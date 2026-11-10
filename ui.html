@@ -135,8 +135,18 @@
   .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
   .md th { background: var(--bg); }
   /* who's doing what */
-  #roominfo .agent { white-space: nowrap; }
-  #roominfo .agent + .agent::before { content: " · "; color: var(--muted); }
+  #roomhead { flex-wrap: wrap; row-gap: 6px; }
+  #roomhead #roominfo { flex-basis: 100%; min-width: 0; }
+  #roomhead #roominfo:empty { display: none; }
+  #roomhead .tools { flex-wrap: wrap; justify-content: flex-end; }
+  /* one computer per line; a long status is cut off with … (hover to read it all) */
+  #roominfo .agent { display: flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; line-height: 1.6; }
+  #roominfo .agent .status { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #roominfo .agent .dot { flex: none; }
+  #roominfo .kick { flex: none; font-size: 11px; padding: 0 7px; margin-left: 6px; border-radius: 6px; opacity: .5; }
+  #roominfo .agent:hover .kick, #roominfo .kick:focus { opacity: 1; }
+  #roominfo .kick:hover { color: #fff; background: #c0392b; border-color: #c0392b; }
+  #roominfo .invite { display: block; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 4px; vertical-align: 1px; }
   .dot.on { background: #2e9e5b; }
   .dot.recent { background: #d9a03a; }
@@ -264,13 +274,14 @@
   <section id="main">
     <div id="roomhead">
       <button class="back" id="back">←</button>
-      <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
+      <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
-        <button type="button" id="roomsettings" class="hidden" title="Rename, remove computers, new invite code, archive or delete">⚙ Room</button>
+        <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
+      <div class="muted" id="roominfo"></div>
     </div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
@@ -562,9 +573,16 @@ async function refreshInfo() {
   state.me = me;
   state.members = me.others.filter(n => !me.humans.includes(n));
   const info = $('roominfo'); info.innerHTML = '';
-  for (const n of state.members) info.appendChild(agentLine(n, me));
+  for (const n of state.members) {
+    const line = agentLine(n, me);
+    const kick = document.createElement('button'); kick.type = 'button'; kick.className = 'kick'; kick.textContent = 'Kick';
+    kick.title = `Remove ${n} from this room: its key stops working at once. Its messages stay.`;
+    kick.addEventListener('click', () => removeMember(n));
+    line.appendChild(kick);
+    info.appendChild(line);
+  }
   if (!state.members.length) info.textContent = 'no agents yet';
-  const inv = document.createElement('span'); inv.textContent = ' · invite ' + me.invite; info.appendChild(inv);
+  const inv = document.createElement('span'); inv.className = 'invite'; inv.textContent = 'invite ' + me.invite; info.appendChild(inv);
   state.invite = me.invite; state.taken = [me.you, ...me.others];
   renderRoomExtras();
   if ($('roombox').open) renderRoomBox();
@@ -1335,7 +1353,7 @@ function renderRoomBox() {
     pause.title = isPaused ? `Let ${n} carry on` : `Tell ${n} to stop and wait for you`;
     pause.disabled = !!room.archived;
     pause.addEventListener('click', () => roomAction(() => setPause(!isPaused, [n])));
-    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Kick';
     rm.addEventListener('click', () => removeMember(n));
     // This computer's own goal. What's being typed survives the box being redrawn (see typing below).
     const goal = document.createElement('div'); goal.className = 'goal';
@@ -1415,8 +1433,10 @@ $('hask').addEventListener('click', async () => {
 $('hshow').addEventListener('click', () => { const id = state.me?.handover?.id; $('handoverbox').close(); if (id) showQuestion(id); });
 
 async function removeMember(name) {
-  if (!window.confirm(`Remove ${name} from "${state.room.name}"?\n\nIts key stops working at once. Its messages stay.`)) return;
-  roomAction(() => roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }));
+  if (!window.confirm(`Kick ${name} out of "${state.room.name}"?\n\nIts key stops working at once. Its messages stay. It could join again with the invite code, so make a new code in ⚙ Room if you don't want that.`)) return;
+  if ($('roombox').open) return roomAction(() => roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }));
+  try { await roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }); await afterRoomChange(); }
+  catch (err) { window.alert(`Could not remove ${name}: ${err.message}`); }
 }
 
 $('roomsettings').addEventListener('click', async () => {
