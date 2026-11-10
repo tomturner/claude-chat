@@ -261,6 +261,12 @@ def init_db():
             conn.execute("ALTER TABLE rooms ADD COLUMN goal TEXT")  # the user's brief for the whole room
         if "color" not in columns_r:
             conn.execute("ALTER TABLE rooms ADD COLUMN color TEXT")  # '#rrggbb' the browser tints the room with
+        if "position" not in columns_r:
+            # Where the user put it in the room list. Start from the order they've been seeing (latest first).
+            conn.execute("ALTER TABLE rooms ADD COLUMN position INTEGER")
+            order = conn.execute("SELECT r.id FROM rooms r ORDER BY COALESCE((SELECT MAX(created) FROM messages "
+                                 "WHERE room_id = r.id), r.created) DESC").fetchall()
+            conn.executemany("UPDATE rooms SET position = ? WHERE id = ?", [(i, r["id"]) for i, r in enumerate(order)])
         columns = [r["name"] for r in conn.execute("PRAGMA table_info(members)")]
         if "goal" not in columns:
             conn.execute("ALTER TABLE members ADD COLUMN goal TEXT")  # the user's brief for this one computer
@@ -712,7 +718,8 @@ class Handler(BaseHTTPRequestHandler):
             f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL AND t.owner = ?) AS for_you "
-            "FROM rooms r ORDER BY r.archived IS NOT NULL, COALESCE(last_time, r.created) DESC",
+            # In the order the user put them; new rooms (no position yet) at the top, newest first.
+            "FROM rooms r ORDER BY r.archived IS NOT NULL, r.position IS NOT NULL, r.position, r.created DESC",
             (ADMIN_USER, ADMIN_USER),
         ).fetchall()
         rooms = []
@@ -737,6 +744,22 @@ class Handler(BaseHTTPRequestHandler):
                 "open_questions": r["open_questions"], "open_tasks": r["open_tasks"], "for_you": r["for_you"],
             })
         self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms})
+
+    def ui_order_rooms(self, conn):
+        """{"ids": [...]}: the room list in the order the user dragged it into."""
+        self.require_session(conn)
+        ids = self.read_json().get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise HTTPError(400, 'Send {"ids": ["room id", ...]} in the order you want them.')
+        known = {r["id"] for r in conn.execute("SELECT id FROM rooms")}
+        ids = [i for i in dict.fromkeys(ids) if i in known]
+        conn.executemany("UPDATE rooms SET position = ? WHERE id = ?", [(n, i) for n, i in enumerate(ids)])
+        # Rooms left out (e.g. archived ones) keep their order, after these.
+        rest = conn.execute(f"SELECT id FROM rooms WHERE id NOT IN ({','.join('?' * len(ids)) or 'NULL'}) "
+                            "ORDER BY position IS NOT NULL, position, created DESC", ids).fetchall()
+        conn.executemany("UPDATE rooms SET position = ? WHERE id = ?", [(len(ids) + n, r["id"]) for n, r in enumerate(rest)])
+        self.changed = True
+        self.send_json({"order": ids})
 
     def ui_create_room(self, conn):
         self.require_session(conn)
@@ -950,6 +973,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_search(conn)
             case ("POST", ["ui", "rooms"]):
                 self.ui_create_room(conn)
+            case ("POST", ["ui", "order"]):
+                self.ui_order_rooms(conn)
             case ("POST", ["ui", "rooms", room_id, "key"]):
                 self.ui_room_key(conn, room_id)
             case ("POST", ["ui", "rooms", room_id]):

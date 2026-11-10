@@ -66,6 +66,10 @@
   .msg .editor div { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
   @media (hover: none) { .msg .del { visibility: visible; } }
   .room .t { float: right; font-size: 12px; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 0 6px; margin-left: 4px; }
+  .room[draggable=true] { cursor: grab; }
+  .room.dragging { opacity: .4; }
+  .room.drop-above { box-shadow: inset 0 2px 0 var(--accent); }
+  .room.drop-below { box-shadow: inset 0 -2px 0 var(--accent); }
   .room .q { float: right; font-size: 12px; font-weight: 600; color: #fff; background: var(--accent); border-radius: 10px; padding: 0 7px; }
   #asks { border-bottom: 1px solid var(--line); background: var(--mine); padding: 8px 16px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; }
   #asks:empty { display: none; }
@@ -402,6 +406,9 @@
     <h2>Room settings</h2>
     <label for="rname">Name</label>
     <div class="row"><input id="rname" autocomplete="off"><button type="button" id="rrename">Rename</button></div>
+    <div class="label">Place in the room list</div>
+    <div class="row"><span class="muted" id="rplace" style="flex:1"></span><button type="button" id="rtop" title="Put this room at the top of the list">⤒ Top</button><button type="button" id="rup">↑ Up</button><button type="button" id="rdown">↓ Down</button></div>
+    <div class="muted">Or drag rooms up and down in the list on the left.</div>
     <div class="label">Background colour</div>
     <div id="rcolors"></div>
     <label for="rgoal">Room goal</label>
@@ -545,7 +552,59 @@ async function loadRooms() {
   renderRooms();
 }
 
+// The live rooms in the order shown; moving one sends the whole order to the server.
+async function saveOrder(ids) {
+  const live = state.rooms.filter(r => !r.archived), rest = state.rooms.filter(r => r.archived);
+  state.rooms = [...ids.map(id => live.find(r => r.id === id)).filter(Boolean), ...rest];
+  renderRooms(); renderPlace();
+  try { await api('/ui/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }); }
+  catch (err) { window.alert('Could not save the order: ' + err.message); await tick(); }
+}
+
+function moveRoom(id, to) {  // to: 'top', -1 (up) or +1 (down)
+  const ids = state.rooms.filter(r => !r.archived).map(r => r.id);
+  const i = ids.indexOf(id);
+  if (i < 0) return;
+  ids.splice(i, 1);
+  ids.splice(to === 'top' ? 0 : Math.max(0, Math.min(ids.length, i + to)), 0, id);
+  saveOrder(ids);
+}
+
+function renderPlace() {
+  const room = state.room, el = $('rplace');
+  if (!room || !el) return;
+  const ids = state.rooms.filter(r => !r.archived).map(r => r.id), i = ids.indexOf(room.id);
+  el.textContent = room.archived ? 'Archived rooms are listed at the bottom.' : `${i + 1} of ${ids.length}`;
+  for (const b of ['rtop', 'rup', 'rdown']) $(b).disabled = !!room.archived;
+  if (!room.archived) { $('rtop').disabled = $('rup').disabled = i <= 0; $('rdown').disabled = i >= ids.length - 1; }
+}
+for (const [b, to] of [['rtop', 'top'], ['rup', -1], ['rdown', 1]]) $(b).addEventListener('click', () => state.room && moveRoom(state.room.id, to));
+
+function dragRoom(el, r) {
+  el.draggable = true;
+  el.addEventListener('dragstart', e => { state.dragId = r.id; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', r.id); });
+  el.addEventListener('dragend', () => { state.dragId = null; el.classList.remove('dragging'); document.querySelectorAll('.drop-above, .drop-below').forEach(x => x.classList.remove('drop-above', 'drop-below')); if (state.roomsStale) { state.roomsStale = false; renderRooms(); } });
+  el.addEventListener('dragover', e => {
+    if (!state.dragId || state.dragId === r.id) return;
+    e.preventDefault();
+    const below = e.offsetY > el.offsetHeight / 2;
+    el.classList.toggle('drop-below', below); el.classList.toggle('drop-above', !below);
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-above', 'drop-below'));
+  el.addEventListener('drop', e => {
+    e.preventDefault();
+    const from = state.dragId, below = el.classList.contains('drop-below');
+    el.classList.remove('drop-above', 'drop-below');
+    if (!from || from === r.id) return;
+    const ids = state.rooms.filter(x => !x.archived).map(x => x.id).filter(id => id !== from);
+    ids.splice(ids.indexOf(r.id) + (below ? 1 : 0), 0, from);
+    state.dragId = null;
+    saveOrder(ids);
+  });
+}
+
 function renderRooms() {
+  if (state.dragId) { state.roomsStale = true; return; }  // don't redraw under the pointer mid-drag
   const box = $('rooms');
   box.innerHTML = '';
   if (!state.rooms.length) box.innerHTML = '<div class="room muted">No rooms yet. Press + Room.</div>';
@@ -563,6 +622,7 @@ function renderRooms() {
     const el = document.createElement('div');
     el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '') + (r.archived ? ' archived' : '') + (r.color ? ' tinted' : '');
     if (r.color) el.style.setProperty('--room', r.color);
+    if (!r.archived) { dragRoom(el, r); el.title = 'Drag to move it up or down the list'; }
     el.innerHTML = '<div class="name"></div><div class="muted"></div>';
     el.querySelector('.name').textContent = r.name;
     for (const [name, st] of Object.entries(r.status || {})) {
@@ -1806,6 +1866,7 @@ function renderRoomBox() {
   const room = state.room, me = state.me;
   if (!room || !me) return;
   if (document.activeElement !== $('rname')) $('rname').value = room.name;
+  renderPlace();
   if (document.activeElement !== $('rgoal') && !$('rgoal').dataset.dirty) $('rgoal').value = me.goal || '';
   $('rgoal').disabled = $('rgoalsave').disabled = !!room.archived;
   $('rinvite').textContent = me.invite;

@@ -219,6 +219,13 @@ What you see:
 `plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
 down.
 
+## The room list
+
+Rooms stay in the order you put them in, and new messages don't move them. Drag a room up or down the
+left-hand list, or use **⤒ Top / ↑ Up / ↓ Down** in ⚙ Room, which also works on a phone. The order is saved
+on the server, so every browser sees the same one. A new room starts at the top, and archived rooms are
+listed at the bottom. The unread dot and the ❓ and 🧪 badges still show where something is waiting.
+
 ## Things for you to test
 
 When an agent has something ready for you to try, it puts it on your list rather than only saying so in a
