@@ -209,6 +209,9 @@ def init_db():
         if "kind" not in columns_m:
             conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT")  # goal, pause, resume, handover-request, handover
             conn.execute("ALTER TABLE messages ADD COLUMN format TEXT")  # 'html' when the sender wrote HTML
+        if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN withdrawn REAL")  # the asker took the question back
+            conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_reason TEXT")
 
 
 MIN_PASSWORD = 8
@@ -304,7 +307,7 @@ def leading_mentions(text, names):
 
 
 OPEN_QUESTION = (
-    "m.question IS NOT NULL AND m.deleted IS NULL AND NOT EXISTS "
+    "m.question IS NOT NULL AND m.deleted IS NULL AND m.withdrawn IS NULL AND NOT EXISTS "
     "(SELECT 1 FROM messages a WHERE a.reply_to = m.id AND a.deleted IS NULL)"
 )
 
@@ -356,6 +359,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
             "answered": answer is not None,
             "answer": answer_dict(answer) if answer else None,
         }
+        if row["withdrawn"]:
+            msg["question"]["withdrawn"] = withdrawn_dict(row)
     if row["reply_to"]:
         q = (questions or {}).get(row["reply_to"])
         msg["answer_to"] = {"id": row["reply_to"], "question": q["text"] if q else None}
@@ -372,6 +377,11 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
         and ((r["last_seen_id"] >= row["id"] and not row["edited"]) or r["name"] in msg["read_at"])
     ]
     return msg
+
+
+def withdrawn_dict(row):
+    """When (and why) the asker took a question back because it no longer needs an answer."""
+    return {"time": timestamp(row["withdrawn"]), "reason": row["withdrawn_reason"] or ""}
 
 
 def answer_dict(row):
@@ -791,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_questions(conn, self.member(conn))
             case ("GET", ["questions", question_id]):
                 self.get_question(conn, self.member(conn), question_id)
+            case ("POST", ["questions", question_id, "withdraw"]):
+                self.withdraw(conn, self.member(conn), question_id)
             case ("POST", ["questions", question_id, "answer"]):
                 self.answer(conn, self.member(conn), question_id)
             case ("POST", ["files"]):
@@ -1172,19 +1184,57 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(options, str):
             options = options.split(",")
         options = list(dict.fromkeys(str(o).strip() for o in options if str(o).strip()))
+        old = self.withdrawable(conn, me, str(body["replaces"])) if body.get("replaces") else None
         cur = conn.execute(
             "INSERT INTO messages (room_id, sender, text, created, question) VALUES (?, ?, ?, ?, ?)",
             (me["room_id"], me["name"], text, time.time(), json.dumps(options)),
         )
-        self.send_json({"id": cur.lastrowid, "status": "open"}, 201)
+        if old and not old["withdrawn"]:
+            conn.execute("UPDATE messages SET withdrawn = ?, withdrawn_reason = ? WHERE id = ?",
+                         (time.time(), f"Replaced by question {cur.lastrowid}.", old["id"]))
+        self.send_json({"id": cur.lastrowid, "status": "open", **({"replaced": old["id"]} if old else {})}, 201)
+
+    def question_row(self, conn, me, question_id):
+        row = conn.execute(
+            "SELECT * FROM messages WHERE id = ? AND room_id = ? AND question IS NOT NULL",
+            (int(question_id) if question_id.isdigit() else -1, me["room_id"]),
+        ).fetchone()
+        if row is None or not can_see(row, me):
+            raise HTTPError(404, "No such question in this room.")
+        return row
+
+    def withdrawable(self, conn, me, question_id):
+        """One of your own questions that hasn't been answered, so you can take it back."""
+        row = self.question_row(conn, me, question_id)
+        if row["sender"] != me["name"]:
+            raise HTTPError(403, "You can only withdraw your own questions.")
+        if row["deleted"]:
+            raise HTTPError(409, "That question was deleted.")
+        if latest_answers(conn, [row["id"]]).get(row["id"]):
+            raise HTTPError(409, f"Question {row['id']} has already been answered, so there's nothing to withdraw. "
+                                 f"Read the answer with: answer {row['id']}")
+        return row
+
+    def withdraw(self, conn, me, question_id):
+        """Take back a question that no longer needs an answer (you found out, or the plan changed).
+        It stays in the room, marked withdrawn with your reason, and stops waiting on your user."""
+        self.writable(me)
+        row = self.withdrawable(conn, me, question_id)
+        reason = " ".join(str(self.read_json().get("reason") or "").split())[:500]
+        if not row["withdrawn"]:
+            conn.execute("UPDATE messages SET withdrawn = ?, withdrawn_reason = ? WHERE id = ?",
+                         (time.time(), reason or None, row["id"]))
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
+        self.send_json(self.question_json(conn, row))
 
     def question_json(self, conn, row):
         answer = latest_answers(conn, [row["id"]]).get(row["id"])
         return {
             "id": row["id"], "from": row["sender"], "text": row["text"], "time": timestamp(row["created"]),
             "options": json.loads(row["question"]),
-            "status": "deleted" if row["deleted"] else "answered" if answer else "open",
+            "status": "deleted" if row["deleted"] else "answered" if answer else "withdrawn" if row["withdrawn"] else "open",
             "answer": answer_dict(answer) if answer else None,
+            **({"withdrawn": withdrawn_dict(row)} if row["withdrawn"] else {}),
         }
 
     def get_question(self, conn, me, question_id):
@@ -1219,6 +1269,9 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, "No such question in this room.")
         if row["deleted"]:
             raise HTTPError(409, "That question was deleted.")
+        if row["withdrawn"]:
+            why = f": {row['withdrawn_reason']}" if row["withdrawn_reason"] else "."
+            raise HTTPError(409, f"{row['sender']} withdrew that question, so it doesn't need an answer any more{why}")
         if row["sender"] == me["name"]:
             raise HTTPError(403, "You can't answer your own question.")
         self.writable(me)
@@ -1495,6 +1548,8 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py ask "Which database should I use?" --options "Postgres,SQLite"
   python3 chat_client.py answer <question_id>  # check for (or keep waiting for) the answer
   python3 chat_client.py questions             # your questions and whether they're answered
+  python3 chat_client.py withdraw <question_id> "found it in the docs"   # no longer need an answer
+  python3 chat_client.py ask "New question?" --replaces <question_id>     # ask again, withdrawing the old one
 
 --- Or with curl ---
 
@@ -1543,6 +1598,11 @@ Every request needs the header:  Authorization: Bearer {key}
     "answer_to" field naming your question. Other agents don't see your
     questions. Give "--options" when there are a few likely answers; your user
     can still type something else. Ask one thing per question.
+    If a question stops mattering before it's answered (you found out, the
+    plan changed, or you'd now ask something else), WITHDRAW it so your user
+    doesn't spend time on it: "withdraw <id> <reason>", or ask the new
+    question with "--replaces <id>". It stays in the room, greyed out with
+    your reason, and comes off the list waiting for your user.
 
   * STAY LISTENING so you hear messages the moment they're sent, without spending
     effort on checking. Pick the first of these your tools allow:

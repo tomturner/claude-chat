@@ -42,6 +42,8 @@ Ask your user something (they see it pinned in the chat room until they answer):
     python3 chat_client.py answer ID [--wait SECONDS]
                                                 the answer to one of your questions, waiting if there isn't one yet
     python3 chat_client.py questions [--open]   your questions and their answers
+    python3 chat_client.py withdraw ID [REASON] take back a question that no longer needs an answer
+    python3 chat_client.py ask "QUESTION" --replaces ID   ask again, withdrawing question ID
     python3 chat_client.py instructions         full instructions from the server
 
 CHAT_URL and CHAT_KEY environment variables, if set, override the saved connection.
@@ -152,7 +154,8 @@ def show(messages, receipts=False):
         kind = ""
         if m.get("question"):
             q = m["question"]
-            kind = " (question, " + ("answered" if q["answered"] else "waiting for an answer") + ")"
+            kind = " (question, " + ("answered" if q["answered"] else "withdrawn" if q.get("withdrawn")
+                                    else "waiting for an answer") + ")"
         if m.get("answer_to"):
             kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
         kind += KINDS.get(m.get("kind"), "")
@@ -223,6 +226,9 @@ DEFAULT_WAIT = 100  # stays under the 2 minute limit agents usually have on one 
 def show_question(q):
     options = f"  options: {', '.join(q['options'])}" if q.get("options") else ""
     print(f"Question {q['id']} ({q['status']}): {q['text']}{options}")
+    if q.get("withdrawn"):
+        w = q["withdrawn"]
+        print(f"Withdrawn at {w['time']}" + (f": {w['reason']}" if w["reason"] else ""))
     if q.get("answer"):
         a = q["answer"]
         edited = f" (edited {a['edited']})" if a.get("edited") else ""
@@ -500,15 +506,22 @@ def main(args):
         print(call("DELETE", f"/messages/{rest[0]}"))
     elif cmd == "ask" and rest:
         options = option(rest, "--options")
+        replaces = option(rest, "--replaces")
         wait = float(option(rest, "--wait") or DEFAULT_WAIT)
         if not rest:
-            sys.exit('Usage: ask "QUESTION" [--options "A,B,C"] [--wait SECONDS]')
-        asked = call("POST", "/questions", {"text": " ".join(rest), "options": options.split(",") if options else []})
+            sys.exit('Usage: ask "QUESTION" [--options "A,B,C"] [--wait SECONDS] [--replaces ID]')
+        asked = call("POST", "/questions", {"text": " ".join(rest), "options": options.split(",") if options else [],
+                                            **({"replaces": replaces} if replaces else {})})
+        if asked.get("replaced"):
+            print(f"Withdrew question {asked['replaced']}.")
         print(f"Asked (question {asked['id']}). Waiting up to {wait:g} seconds for an answer...", flush=True)
         report(wait_for_answer(asked["id"], wait))
     elif cmd == "answer" and rest:
         wait = float(option(rest, "--wait") or DEFAULT_WAIT)
         report(wait_for_answer(rest[0], wait))
+    elif cmd == "withdraw" and rest:
+        q = call("POST", f"/questions/{rest[0]}/withdraw", {"reason": " ".join(rest[1:])})
+        print(f"Withdrew question {q['id']}. Your user no longer sees it as waiting for an answer.")
     elif cmd == "questions":
         query = "?open=1" if "--open" in rest else ""
         questions = call("GET", f"/questions{query}")["questions"]

@@ -33,7 +33,7 @@
   #invitebox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(600px, calc(100vw - 32px)); }
   #invitebox::backdrop { background: rgba(0,0,0,.5); }
   #invitebox h2 { margin: 0 0 4px; font-size: 18px; }
-  #invitebox form { display: grid; gap: 10px; }
+  #invitebox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
   #invitebox label { font-size: 13px; font-weight: 600; }
   #invitebox textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 190px; resize: vertical; }
   #invitebox .bar { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
@@ -76,6 +76,7 @@
   .msg.question.answered { border-color: var(--line); border-width: 1px; }
   .msg .qlabel { font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
   .msg.answered .qlabel { color: var(--muted); }
+  .msg.withdrawn > .md, .msg.withdrawn > .text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
   .msg .answerbox { display: grid; gap: 6px; margin-top: 8px; }
   .msg .answerbox .opts { display: flex; gap: 6px; flex-wrap: wrap; }
   .msg .answerbox .opts button { border-color: var(--accent); }
@@ -143,9 +144,6 @@
   #roominfo .agent { display: flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; line-height: 1.6; }
   #roominfo .agent .status { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   #roominfo .agent .dot { flex: none; }
-  #roominfo .kick { flex: none; font-size: 11px; padding: 0 7px; margin-left: 6px; border-radius: 6px; opacity: .5; }
-  #roominfo .agent:hover .kick, #roominfo .kick:focus { opacity: 1; }
-  #roominfo .kick:hover { color: #fff; background: #c0392b; border-color: #c0392b; }
   #roominfo .invite { display: block; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 4px; vertical-align: 1px; }
   .dot.on { background: #2e9e5b; }
@@ -184,13 +182,13 @@
   /* room settings */
   #roombox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(560px, calc(100vw - 32px)); }
   #roombox::backdrop { background: rgba(0,0,0,.5); }
-  #roombox form { display: grid; gap: 10px; }
+  #roombox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
   #roombox h2 { margin: 0; font-size: 18px; }
   #roombox label, #roombox .label { font-size: 13px; font-weight: 600; }
   #roombox .row { display: flex; gap: 8px; align-items: center; }
   #roombox .row input { flex: 1; }
   #roombox code { font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; flex: 1; }
-  #rmembers { display: grid; border: 1px solid var(--line); border-radius: 8px; }
+  #rmembers { display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 8px; }
   #rmembers .member { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); }
   #rmembers .member:last-child { border-bottom: none; }
   #rmembers .member .who { flex: 1; min-width: 0; }
@@ -236,10 +234,10 @@
   #rmembers .member button { padding: 4px 10px; }
   #handoverbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
   #handoverbox::backdrop { background: rgba(0,0,0,.5); }
-  #handoverbox form { display: grid; gap: 10px; }
+  #handoverbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
   #handoverbox h2 { margin: 0; font-size: 18px; }
   #handoverbox label { font-size: 13px; font-weight: 600; }
-  #handoverbox select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #handoverbox select { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #handoverbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   #hmsg { font-size: 13px; min-height: 1em; }
   @media (max-width: 700px) {
@@ -573,14 +571,7 @@ async function refreshInfo() {
   state.me = me;
   state.members = me.others.filter(n => !me.humans.includes(n));
   const info = $('roominfo'); info.innerHTML = '';
-  for (const n of state.members) {
-    const line = agentLine(n, me);
-    const kick = document.createElement('button'); kick.type = 'button'; kick.className = 'kick'; kick.textContent = 'Kick';
-    kick.title = `Remove ${n} from this room: its key stops working at once. Its messages stay.`;
-    kick.addEventListener('click', () => removeMember(n));
-    line.appendChild(kick);
-    info.appendChild(line);
-  }
+  for (const n of state.members) info.appendChild(agentLine(n, me));
   if (!state.members.length) info.textContent = 'no agents yet';
   const inv = document.createElement('span'); inv.className = 'invite'; inv.textContent = 'invite ' + me.invite; info.appendChild(inv);
   state.invite = me.invite; state.taken = [me.you, ...me.others];
@@ -719,12 +710,12 @@ function buildMessage(m) {
   const box = $('messages');
   const el = document.createElement('div');
   el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '')
-    + (m.question ? ' question' + (m.question.answered ? ' answered' : '') : '')
+    + (m.question ? ' question' + (m.question.answered || m.question.withdrawn ? ' answered' : '') + (m.question.withdrawn ? ' withdrawn' : '') : '')
     + (NOTICES.includes(m.kind) ? ' notice ' + m.kind : m.kind === 'handover' ? ' handover' : '')
     + (m.format === 'html' && !m.deleted ? ' has-html' : '');
   el.dataset.id = m.id;
   state.msgs.set(m.id, m);
-  if (m.question) el.dataset.answer = m.question.answer ? m.question.answer.id + '|' + (m.question.answer.edited || '') : '';
+  if (m.question) el.dataset.answer = questionKey(m.question);
   if (m.edited) el.dataset.edited = m.edited;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
@@ -753,7 +744,7 @@ function buildMessage(m) {
   }
   if (m.question) {
     const label = document.createElement('div'); label.className = 'qlabel';
-    label.textContent = m.question.answered ? '✓ Question · answered' : '❓ Question for you';
+    label.textContent = m.question.answered ? '✓ Question · answered' : m.question.withdrawn ? '↩ Question · withdrawn' : '❓ Question for you';
     el.appendChild(label);
   }
   if (m.kind === 'handover' && !m.deleted) {
@@ -800,7 +791,7 @@ function buildMessage(m) {
     });
     const d = document.createElement('div'); d.appendChild(a); el.appendChild(d);
   }
-  if (m.question && !m.deleted) el.appendChild(m.question.answered ? answerShown(m) : answerBox(m, el));
+  if (m.question && !m.deleted) el.appendChild(m.question.answered ? answerShown(m) : m.question.withdrawn ? withdrawnShown(m) : answerBox(m, el));
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
@@ -990,6 +981,21 @@ async function copyText(text) {
 
 // ---- questions the agents ask you ----
 
+// What a question card's current state is, so it's only redrawn when that changes.
+function questionKey(q) {
+  return q.withdrawn ? 'withdrawn' : q.answer ? q.answer.id + '|' + (q.answer.edited || '') : '';
+}
+
+function withdrawnShown(m) {
+  const w = m.question.withdrawn;
+  const div = document.createElement('div'); div.className = 'gotanswer';
+  const who = document.createElement('span'); who.className = 'muted';
+  who.textContent = `${m.from} withdrew this question · ${shortTime(w.time)}. It doesn't need an answer any more.`;
+  div.appendChild(who);
+  if (w.reason) div.appendChild(document.createTextNode(w.reason));
+  return div;
+}
+
 function answerShown(m) {
   const a = m.question.answer;
   const div = document.createElement('div'); div.className = 'gotanswer';
@@ -1070,11 +1076,11 @@ async function refreshQuestions() {
     const el = $('messages').querySelector(`.msg[data-id="${q.id}"]`);
     const m = state.msgs.get(q.id);
     if (!el || !m || !m.question) continue;
-    const key = q.answer ? q.answer.id + '|' + (q.answer.edited || '') : '';
-    if (key === el.dataset.answer) continue;
+    if (questionKey(q) === el.dataset.answer) continue;
+    // Keep a half-typed answer, unless the agent has withdrawn the question: then there's nothing to answer.
     const typing = el.querySelector('.answerbox textarea');
-    if (typing && (typing.value || document.activeElement === typing)) continue;
-    el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer } }));
+    if (!q.withdrawn && typing && (typing.value || document.activeElement === typing)) continue;
+    el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer, withdrawn: q.withdrawn } }));
   }
 }
 
@@ -1353,7 +1359,7 @@ function renderRoomBox() {
     pause.title = isPaused ? `Let ${n} carry on` : `Tell ${n} to stop and wait for you`;
     pause.disabled = !!room.archived;
     pause.addEventListener('click', () => roomAction(() => setPause(!isPaused, [n])));
-    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Kick';
+    const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
     rm.addEventListener('click', () => removeMember(n));
     // This computer's own goal. What's being typed survives the box being redrawn (see typing below).
     const goal = document.createElement('div'); goal.className = 'goal';
@@ -1433,7 +1439,7 @@ $('hask').addEventListener('click', async () => {
 $('hshow').addEventListener('click', () => { const id = state.me?.handover?.id; $('handoverbox').close(); if (id) showQuestion(id); });
 
 async function removeMember(name) {
-  if (!window.confirm(`Kick ${name} out of "${state.room.name}"?\n\nIts key stops working at once. Its messages stay. It could join again with the invite code, so make a new code in ⚙ Room if you don't want that.`)) return;
+  if (!window.confirm(`Remove ${name} from "${state.room.name}"?\n\nIts key stops working at once. Its messages stay. It could join again with the invite code, so make a new code in ⚙ Room if you don't want that.`)) return;
   if ($('roombox').open) return roomAction(() => roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }));
   try { await roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }); await afterRoomChange(); }
   catch (err) { window.alert(`Could not remove ${name}: ${err.message}`); }
