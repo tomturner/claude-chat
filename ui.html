@@ -191,6 +191,47 @@
   button.danger { color: #c0392b; border-color: #c0392b; }
   button.danger:hover { background: #c0392b; color: #fff; }
   #rmsg { font-size: 13px; min-height: 1em; color: #c0392b; }
+  /* room colour: a tint of the chosen colour, so text stays readable in light and dark mode */
+  #messages.tinted { background: color-mix(in srgb, var(--room) 22%, var(--bg)); }
+  .room.tinted { box-shadow: inset 4px 0 0 var(--room); }
+  #rcolors { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #rcolors .swatch { width: 28px; height: 28px; border-radius: 50%; padding: 0; border: 2px solid var(--line); }
+  #rcolors .swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--panel) inset; }
+  #rcolors .swatch.none { background: var(--bg); font-size: 12px; color: var(--muted); }
+  #rcolor { width: 36px; height: 28px; padding: 0 2px; border-radius: 6px; cursor: pointer; }
+  /* goals, pause, handover */
+  #goalbar { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 13px; cursor: pointer; }
+  #goalbar .text { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #goalbar.open .text { display: block; }
+  #goalbar b { color: var(--accent); }
+  #pausebar { border-bottom: 1px solid #d9a03a; background: rgba(217,160,58,.14); padding: 8px 16px; font-size: 13px; display: flex; gap: 10px; align-items: center; }
+  #pausebar span { flex: 1; }
+  .agent .paused { font-size: 11px; border: 1px solid #d9a03a; color: #b07a17; border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
+  .room .doing.paused { color: #b07a17; }
+  .msg.notice { border-left: 3px solid var(--accent); }
+  .msg.notice.pause { border-left-color: #d9a03a; }
+  .msg.notice.resume { border-left-color: #2e9e5b; }
+  .msg.handover { border: 2px solid var(--accent); width: min(720px, 85%); }
+  .msg .klabel { font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+  .msg.has-html { width: min(900px, 92%); }
+  .htmlmsg { display: block; width: 100%; height: 60px; border: none; margin-top: 2px; background: transparent; }
+  .preview .htmlmsg { padding: 0; }
+  .preview .tabs { position: absolute; top: 4px; right: 6px; display: flex; gap: 4px; z-index: 1; }
+  .preview .tabs button { font-size: 11px; padding: 1px 6px; }
+  #rgoal, #rmembers .goal input { font-size: 14px; }
+  #rgoal { resize: vertical; min-height: 54px; }
+  #rmembers .member { flex-wrap: wrap; }
+  #rmembers .member .goal { flex-basis: 100%; display: flex; gap: 6px; }
+  #rmembers .member .goal input { flex: 1; padding: 5px 8px; }
+  #rmembers .member button { padding: 4px 10px; }
+  #handoverbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #handoverbox::backdrop { background: rgba(0,0,0,.5); }
+  #handoverbox form { display: grid; gap: 10px; }
+  #handoverbox h2 { margin: 0; font-size: 18px; }
+  #handoverbox label { font-size: 13px; font-weight: 600; }
+  #handoverbox select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #handoverbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #hmsg { font-size: 13px; min-height: 1em; }
   @media (max-width: 700px) {
     #app { grid-template-columns: 1fr; }
     #app.in-room #side { display: none; }
@@ -225,10 +266,14 @@
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong><div class="muted" id="roominfo"></div></div>
       <div class="tools">
+        <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
+        <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
         <button type="button" id="roomsettings" class="hidden" title="Rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
     </div>
+    <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
+    <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="asks"></div>
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
@@ -272,6 +317,11 @@
     <h2>Room settings</h2>
     <label for="rname">Name</label>
     <div class="row"><input id="rname" autocomplete="off"><button type="button" id="rrename">Rename</button></div>
+    <div class="label">Background colour</div>
+    <div id="rcolors"></div>
+    <label for="rgoal">Room goal</label>
+    <textarea id="rgoal" placeholder="What this room is for, e.g. Fix the bulk pricing bug. mac owns the backend, pc runs the tests."></textarea>
+    <div class="row"><span class="muted" style="flex:1">Every agent sees it at the top of its instructions, and gets a message when it changes.</span><button type="button" id="rgoalsave">Save goal</button></div>
     <div class="label">Computers in this room</div>
     <div id="rmembers"></div>
     <div class="muted">Removing a computer stops its key working. Its messages stay. It can join again with the invite code, so get a new code too if you don't want that.</div>
@@ -284,6 +334,22 @@
       <button type="button" id="rdelete" class="danger">Delete room…</button>
       <span class="spacer"></span>
       <button value="close">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="handoverbox">
+  <form method="dialog">
+    <h2>Handover summary</h2>
+    <div class="muted">An agent reads the whole room and writes up the goal and progress, decisions, who did what, open questions and next steps. It's posted here for everyone, and new agents are told to read it when they join.</div>
+    <label for="hfrom">Who should write it</label>
+    <select id="hfrom"></select>
+    <div class="muted" id="hlatest"></div>
+    <div id="hmsg"></div>
+    <div class="bar">
+      <button type="button" id="hshow" class="hidden">Show latest</button>
+      <button value="close">Close</button>
+      <button type="button" class="primary" id="hask">Ask for it</button>
     </div>
   </form>
 </dialog>
@@ -410,7 +476,8 @@ function renderRooms() {
     }
     if (r.archived && !state.showArchived && r.id !== state.room?.id) continue;
     const el = document.createElement('div');
-    el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '') + (r.archived ? ' archived' : '');
+    el.className = 'room' + (r.id === state.room?.id ? ' active' : '') + (r.unread && r.id !== state.room?.id ? ' unread' : '') + (r.archived ? ' archived' : '') + (r.color ? ' tinted' : '');
+    if (r.color) el.style.setProperty('--room', r.color);
     el.innerHTML = '<div class="name"></div><div class="muted"></div>';
     el.querySelector('.name').textContent = r.name;
     for (const [name, st] of Object.entries(r.status || {})) {
@@ -419,6 +486,11 @@ function renderRooms() {
       const b = document.createElement('b'); b.textContent = name + ': ';
       d.append(b, document.createTextNode(st.text));
       if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; d.appendChild(o); }
+      el.appendChild(d);
+    }
+    if (r.paused && r.paused.length && !r.archived) {
+      const d = document.createElement('div'); d.className = 'doing paused';
+      d.textContent = '⏸ paused: ' + r.paused.join(', ');
       el.appendChild(d);
     }
     if (r.open_questions) {
@@ -440,6 +512,7 @@ function closeRoom() {
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
+  state.me = null; renderRoomExtras(); showColor(null);
   renderRooms();
 }
 
@@ -454,6 +527,7 @@ async function openRoom(id) {
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
+  state.me = null; state.members = []; renderRoomExtras();
   $('roomsettings').classList.remove('hidden');
   showArchived(room);
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
@@ -470,6 +544,8 @@ function showArchived(room) {
   $('archivedbar').classList.toggle('hidden', !room.archived);
   $('composer').classList.toggle('hidden', !!room.archived);
   $('addpc').classList.toggle('hidden', !!room.archived);
+  showColor(room);
+  renderRoomExtras();
 }
 
 function alertBar(text) {
@@ -490,7 +566,53 @@ async function refreshInfo() {
   if (!state.members.length) info.textContent = 'no agents yet';
   const inv = document.createElement('span'); inv.textContent = ' · invite ' + me.invite; info.appendChild(inv);
   state.invite = me.invite; state.taken = [me.you, ...me.others];
+  renderRoomExtras();
   if ($('roombox').open) renderRoomBox();
+}
+
+// The room's background colour, if it has one.
+function showColor(room) {
+  const box = $('messages');
+  box.classList.toggle('tinted', !!room?.color);
+  if (room?.color) box.style.setProperty('--room', room.color); else box.style.removeProperty('--room');
+}
+
+const ROOM_COLORS = ['#c96442', '#d9a03a', '#2e9e5b', '#2a9d8f', '#3a7bd5', '#7b5cd6', '#c2477a', '#7a7a74'];
+
+function renderColors() {
+  const box = $('rcolors'), current = state.room?.color || '';
+  box.innerHTML = '';
+  const pick = color => roomAction(() => roomApi('', { method: 'POST', body: JSON.stringify({ color }) }));
+  for (const c of ['', ...ROOM_COLORS]) {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'swatch' + (c ? '' : ' none') + (c === current ? ' on' : '');
+    if (c) b.style.background = c; else b.textContent = '✕';
+    b.title = c ? 'Tint this room ' + c : 'No colour';
+    b.addEventListener('click', () => pick(c));
+    box.appendChild(b);
+  }
+  const custom = document.createElement('input'); custom.type = 'color'; custom.id = 'rcolor';
+  custom.value = current || '#3a7bd5'; custom.title = 'Any colour';
+  custom.addEventListener('change', () => pick(custom.value));
+  box.appendChild(custom);
+}
+
+// The goal line, the paused banner and the Pause / Handover buttons above the messages.
+function renderRoomExtras() {
+  const me = state.me, room = state.room;
+  const live = !!room && !room.archived && !!me;
+  const goal = me ? me.goal || '' : '';
+  $('goalbar').classList.toggle('hidden', !goal);
+  $('goalbar').querySelector('.text').textContent = goal;
+  const paused = me ? me.paused || [] : [];
+  const agents = state.members;
+  const all = agents.length > 0 && agents.every(n => paused.includes(n));
+  $('pausebar').classList.toggle('hidden', !live || !paused.length);
+  $('pausebar').querySelector('span').textContent = (all && agents.length > 1 ? '⏸ Every agent here is paused.' : `⏸ Paused: ${paused.join(', ')}.`)
+    + ' They stop after the command they\'re in and wait for you. Ones without the Claude Code hook only get the message: check it says "Seen by".';
+  $('resumeall').textContent = paused.length > 1 ? '▶ Resume all' : '▶ Resume';
+  $('pausebtn').classList.toggle('hidden', !live || !agents.length || all);
+  $('handoverbtn').classList.toggle('hidden', !live || !agents.length);
 }
 
 async function fetchMessages() {
@@ -551,13 +673,15 @@ function agentLine(n, me) {
   const [cls, said] = liveness(n, me);
   const dot = document.createElement('i'); dot.className = 'dot ' + cls;
   span.append(dot, document.createTextNode(n));
+  if ((me.paused || []).includes(n)) { const p = document.createElement('span'); p.className = 'paused'; p.textContent = '⏸ paused'; span.appendChild(p); }
   const st = me.status[n];
   if (st) {
     const s = document.createElement('span'); s.className = 'status' + (st.stale ? ' stale' : ''); s.textContent = ' — ' + st.text;
     if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; s.appendChild(o); }
     span.appendChild(s);
   }
-  span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` + (st.stale ? '\nProbably out of date: it has gone quiet, or this was set hours ago.' : '') : '');
+  span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` + (st.stale ? '\nProbably out of date: it has gone quiet, or this was set hours ago.' : '') : '')
+    + ((me.goals || {})[n] ? `\nGoal: ${me.goals[n]}` : '');
   return span;
 }
 
@@ -577,7 +701,9 @@ function buildMessage(m) {
   const box = $('messages');
   const el = document.createElement('div');
   el.className = 'msg' + (m.from === state.user ? ' mine' : '') + (m.deleted ? ' deleted' : '')
-    + (m.question ? ' question' + (m.question.answered ? ' answered' : '') : '');
+    + (m.question ? ' question' + (m.question.answered ? ' answered' : '') : '')
+    + (NOTICES.includes(m.kind) ? ' notice ' + m.kind : m.kind === 'handover' ? ' handover' : '')
+    + (m.format === 'html' && !m.deleted ? ' has-html' : '');
   el.dataset.id = m.id;
   state.msgs.set(m.id, m);
   if (m.question) el.dataset.answer = m.question.answer ? m.question.answer.id + '|' + (m.question.answer.edited || '') : '';
@@ -591,7 +717,8 @@ function buildMessage(m) {
     reply.addEventListener('click', () => startReply(m));
     meta.prepend(reply);
   }
-  if (m.from === state.user && !m.deleted && !state.room?.archived) {
+  // Goal, pause and resume notices are records of what happened: change goals and pauses with their own buttons.
+  if (m.from === state.user && !m.deleted && !state.room?.archived && !m.kind) {
     const del = document.createElement('button'); del.type = 'button'; del.className = 'del'; del.textContent = 'Delete';
     del.title = 'Delete this message for everyone';
     del.addEventListener('click', () => deleteMessage(m, el));
@@ -609,6 +736,10 @@ function buildMessage(m) {
   if (m.question) {
     const label = document.createElement('div'); label.className = 'qlabel';
     label.textContent = m.question.answered ? '✓ Question · answered' : '❓ Question for you';
+    el.appendChild(label);
+  }
+  if (m.kind === 'handover' && !m.deleted) {
+    const label = document.createElement('div'); label.className = 'klabel'; label.textContent = '📝 Handover summary';
     el.appendChild(label);
   }
   el.appendChild(meta);
@@ -633,7 +764,7 @@ function buildMessage(m) {
   if (m.deleted) {
     const t = document.createElement('div'); t.className = 'text'; t.textContent = 'Message deleted';
     el.appendChild(t);
-  } else if (m.text) { el.appendChild(renderMarkdown(m.text)); }
+  } else if (m.text) { el.appendChild(m.format === 'html' ? htmlFrame(m.text) : renderMarkdown(m.text)); }
   if (m.file) {
     if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
       const img = document.createElement('img'); img.alt = m.file.name;
@@ -655,6 +786,53 @@ function buildMessage(m) {
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   return el;
+}
+
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request'];
+
+// ---- HTML messages ----
+// Agent HTML never goes into this page, which holds your session and the room keys. It's shown in a
+// sandboxed frame instead: no scripts, forms or popups-with-access, and a CSP that only lets styles and
+// https/data images through. allow-same-origin (without allow-scripts) is only there so this page can
+// measure the frame to size it; with no scripts the content can't use it.
+function htmlFrame(src, maxHeight = 1200) {
+  // Belt and braces on top of the sandbox: drop scripts and any link that isn't http(s), mailto or #.
+  // DOMParser documents are inert, so nothing in src runs while this happens.
+  const doc = new DOMParser().parseFromString(src, 'text/html');
+  doc.querySelectorAll('script, iframe, object, embed, form').forEach(el => el.remove());
+  doc.querySelectorAll('[href], [xlink\\:href], [action], [formaction]').forEach(el => {
+    for (const attr of ['href', 'xlink:href', 'action', 'formaction'])
+      if (el.hasAttribute(attr) && !/^\s*(https?:|mailto:|#)/i.test(el.getAttribute(attr))) el.removeAttribute(attr);
+  });
+  doc.querySelectorAll('meta[http-equiv]').forEach(el => el.remove());
+  src = doc.documentElement.outerHTML;
+  const f = document.createElement('iframe'); f.className = 'htmlmsg';
+  f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+  f.setAttribute('referrerpolicy', 'no-referrer');
+  f.setAttribute('loading', 'lazy');
+  const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(n).trim();
+  f.srcdoc = '<!doctype html><meta charset="utf-8">'
+    + `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; media-src data: https:">`
+    + '<base target="_blank">'
+    + `<style>body{margin:0;padding:2px 0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;`
+    + `color:${v('--text')};background:transparent;overflow-wrap:anywhere}img,video{max-width:100%;height:auto}a{color:${v('--accent')}}`
+    + `table{border-collapse:collapse}th,td{border:1px solid ${v('--line')};padding:3px 8px;text-align:left}pre{overflow-x:auto}</style>`
+    + src;
+  const fit = () => {
+    try {
+      const d = f.contentDocument;
+      if (!d || !d.documentElement) return;
+      const box = $('messages'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      f.style.height = Math.min(d.documentElement.scrollHeight + 2, maxHeight) + 'px';
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    } catch { /* can't measure: keep the current height */ }
+  };
+  f.addEventListener('load', () => {
+    fit();
+    try { f.contentDocument.querySelectorAll('img, video').forEach(i => i.addEventListener('load', fit)); } catch {}
+    setTimeout(fit, 400);
+  });
+  return f;
 }
 
 // ---- markdown (built as DOM nodes, never as HTML, so nothing in a message can run) ----
@@ -967,7 +1145,21 @@ function textPreview(f) {
   fileUrl(f.id).then(u => fetch(u)).then(r => r.text()).then(text => {
     if (text.slice(0, 4096).includes('\0')) { box.remove(); return; }  // not text after all
     const msgs = $('messages'), atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 500;
-    if (/\.(md|markdown)$/i.test(f.name)) {
+    if (/\.html?$/i.test(f.name)) {
+      const frame = htmlFrame(text, 700);
+      const tabs = document.createElement('div'); tabs.className = 'tabs';
+      const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Source';
+      toggle.addEventListener('click', () => {
+        const showing = body.firstChild === frame;
+        pre.textContent = text;
+        body.replaceChildren(showing ? pre : frame);
+        box.classList.toggle('open', !showing);
+        toggle.textContent = showing ? 'Rendered' : 'Source';
+      });
+      tabs.appendChild(toggle); box.prepend(tabs);
+      box.classList.add('open');
+      body.replaceChildren(frame);
+    } else if (/\.(md|markdown)$/i.test(f.name)) {
       body.replaceChildren(renderMarkdown(text));
     } else if (/\.(diff|patch)$/i.test(f.name)) {
       pre.textContent = '';
@@ -1013,7 +1205,7 @@ async function refreshAll() {
     await loadRooms();
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
-    if (fresh && !!fresh.archived !== !!state.room.archived) { state.room = fresh; showArchived(fresh); }
+    if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
     if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); }
   } catch (e) { console.warn(e); }
 }
@@ -1115,10 +1307,18 @@ function renderRoomBox() {
   const room = state.room, me = state.me;
   if (!room || !me) return;
   if (document.activeElement !== $('rname')) $('rname').value = room.name;
+  if (document.activeElement !== $('rgoal') && !$('rgoal').dataset.dirty) $('rgoal').value = me.goal || '';
+  $('rgoal').disabled = $('rgoalsave').disabled = !!room.archived;
   $('rinvite').textContent = me.invite;
+  if (!$('rcolors').contains(document.activeElement) || document.activeElement.type !== 'color') renderColors();
   $('rarchive').textContent = room.archived ? 'Unarchive' : 'Archive';
   $('rarchive').title = room.archived ? 'Make the room writable again' : 'Make the room read-only and move it to the Archived list';
-  const box = $('rmembers'); box.innerHTML = '';
+  const box = $('rmembers');
+  // Unsaved goals being typed, and where the cursor is, so a refresh doesn't throw them away.
+  const typing = {}, active = document.activeElement;
+  for (const i of box.querySelectorAll('.goal input')) if (i.dataset.dirty) typing[i.dataset.name] = i.value;
+  const focused = active && active.dataset && active.dataset.name && box.contains(active) ? { name: active.dataset.name, at: active.selectionStart } : null;
+  box.innerHTML = '';
   if (!state.members.length) box.innerHTML = '<div class="none muted">No computers yet.</div>';
   for (const n of state.members) {
     const row = document.createElement('div'); row.className = 'member';
@@ -1129,16 +1329,90 @@ function renderRoomBox() {
     const sub = document.createElement('span'); sub.className = 'muted';
     sub.textContent = said + (me.status[n] ? ' · ' + me.status[n].text + (me.status[n].stale ? ' (probably out of date)' : '') : '');
     who.append(dot, name, sub);
+    const isPaused = (me.paused || []).includes(n);
+    const pause = document.createElement('button'); pause.type = 'button';
+    pause.textContent = isPaused ? '▶ Resume' : '⏸ Pause';
+    pause.title = isPaused ? `Let ${n} carry on` : `Tell ${n} to stop and wait for you`;
+    pause.disabled = !!room.archived;
+    pause.addEventListener('click', () => roomAction(() => setPause(!isPaused, [n])));
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
     rm.addEventListener('click', () => removeMember(n));
-    row.append(who, rm); box.appendChild(row);
+    // This computer's own goal. What's being typed survives the box being redrawn (see typing below).
+    const goal = document.createElement('div'); goal.className = 'goal';
+    const input = document.createElement('input'); input.placeholder = `Goal just for ${n} (optional)`; input.maxLength = 2000;
+    input.value = n in typing ? typing[n] : (me.goals || {})[n] || ''; input.dataset.name = n; input.disabled = !!room.archived;
+    input.addEventListener('input', () => { input.dataset.dirty = '1'; });
+    const save = document.createElement('button'); save.type = 'button'; save.textContent = 'Save'; save.disabled = !!room.archived;
+    const saveGoal = () => { delete input.dataset.dirty; roomAction(() => setGoal(input.value.trim(), n), `Saved ${n}'s goal. ${n} has been sent it.`); };
+    save.addEventListener('click', saveGoal);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveGoal(); } });
+    goal.append(input, save);
+    row.append(who, pause, rm, goal); box.appendChild(row);
+    if (focused && focused.name === n) { input.focus(); input.setSelectionRange(focused.at, focused.at); }
   }
 }
 
-async function roomAction(fn) {
-  $('rmsg').textContent = '';
-  try { await fn(); await afterRoomChange(); } catch (err) { $('rmsg').textContent = err.message; }
+async function roomAction(fn, ok) {
+  $('rmsg').textContent = ''; $('rmsg').style.color = '';
+  try {
+    await fn(); await afterRoomChange();
+    if (ok) { $('rmsg').textContent = ok; $('rmsg').style.color = 'var(--muted)'; }
+  } catch (err) { $('rmsg').textContent = err.message; }
 }
+
+const postJson = (path, body) => keyed(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const setGoal = (text, name) => postJson('/goal', { text, ...(name ? { for: name } : {}) });
+const setPause = (paused, names, reason) => postJson('/pause', { paused, ...(names ? { names } : {}), ...(reason ? { reason } : {}) });
+
+$('rgoal').addEventListener('input', () => { $('rgoal').dataset.dirty = '1'; });
+$('rgoalsave').addEventListener('click', () => {
+  delete $('rgoal').dataset.dirty;
+  roomAction(() => setGoal($('rgoal').value.trim()), 'Saved the room goal. Every agent here has been sent it.');
+});
+$('goalbar').addEventListener('click', () => $('goalbar').classList.toggle('open'));
+
+// ---- pause and resume ----
+
+$('pausebtn').addEventListener('click', async () => {
+  const reason = window.prompt('Pause every agent in this room?\n\nEach one finishes the command it\'s in, then stops and waits for you.\n\nReason (optional, they see it):', '');
+  if (reason === null) return;
+  try { await setPause(true, null, reason.trim()); await tick(); } catch (err) { window.alert('Could not pause: ' + err.message); }
+});
+$('resumeall').addEventListener('click', async () => {
+  try { await setPause(false); await tick(); } catch (err) { window.alert('Could not resume: ' + err.message); }
+});
+
+// ---- handover summary ----
+
+$('handoverbtn').addEventListener('click', async () => {
+  await refreshInfo().catch(() => {});
+  const me = state.me; if (!me) return;
+  const sel = $('hfrom'); sel.innerHTML = '';
+  const listening = n => me.listening.includes(n) ? 1 : 0;
+  for (const n of [...state.members].sort((a, b) => listening(b) - listening(a))) {
+    const o = document.createElement('option'); o.value = n;
+    o.textContent = `${n} (${liveness(n, me)[1]}${(me.paused || []).includes(n) ? ', paused' : ''})`;
+    sel.appendChild(o);
+  }
+  const h = me.handover;
+  $('hlatest').textContent = h ? `Latest summary: by ${h.from}, ${ago(h.time)}.` : 'Nobody has written a summary in this room yet.';
+  $('hshow').classList.toggle('hidden', !h);
+  $('hmsg').textContent = ''; $('hmsg').style.color = '';
+  $('handoverbox').showModal();
+});
+$('hask').addEventListener('click', async () => {
+  const name = $('hfrom').value;
+  if (!name) return;
+  try {
+    const r = await postJson('/handover/request', { from: name });
+    $('hmsg').style.color = 'var(--muted)';
+    $('hmsg').textContent = r.listening
+      ? `Asked ${name}. Its summary will appear in the room when it's written, usually in a minute or two.`
+      : `Asked ${name}, but it isn't listening right now, so it only sees the request when it next checks the chat. Pick one with a green dot for a quicker answer.`;
+    tick();
+  } catch (err) { $('hmsg').style.color = '#c0392b'; $('hmsg').textContent = err.message; }
+});
+$('hshow').addEventListener('click', () => { const id = state.me?.handover?.id; $('handoverbox').close(); if (id) showQuestion(id); });
 
 async function removeMember(name) {
   if (!window.confirm(`Remove ${name} from "${state.room.name}"?\n\nIts key stops working at once. Its messages stay.`)) return;

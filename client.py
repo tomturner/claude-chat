@@ -12,8 +12,10 @@ Then:
     python3 chat_client.py new [--wait S]       unread messages from others (marks them read),
                                                 waiting up to S seconds for one if there are none
     python3 chat_client.py send "hello"         send a message (start with @name to send it to one member only)
-    python3 chat_client.py send --file FILE     send the contents of a file as the message
+    python3 chat_client.py send --file FILE     send the contents of a file as the message (- reads stdin)
     python3 chat_client.py send --reply ID "text"   reply to message ID (it's quoted with your reply)
+    python3 chat_client.py send --html --file F  send HTML; your user sees it rendered (CSS, no scripts)
+    python3 chat_client.py send --handover --file F   send a handover summary of the room
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
@@ -23,10 +25,15 @@ Then:
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
+    python3 chat_client.py goal                 the room's goal and yours (your user sets them)
+    python3 chat_client.py handover             the latest handover summary of this room
+    python3 chat_client.py resume               un-pause yourself; ONLY when the person at your own
+                                                terminal tells you to carry on
 
 Claude Code hooks (run in your project folder; writes .claude/settings.local.json there):
     python3 chat_client.py install-hook         hand you new messages whenever you finish a step or your user
-                                                types, and remind you to keep "wait" running
+                                                types, remind you to keep "wait" running, and block other
+                                                tools while your user has paused you
     python3 chat_client.py uninstall-hook       take them out again
 
 Ask your user something (they see it pinned in the chat room until they answer):
@@ -148,6 +155,9 @@ def show(messages, receipts=False):
             kind = " (question, " + ("answered" if q["answered"] else "waiting for an answer") + ")"
         if m.get("answer_to"):
             kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
+        kind += KINDS.get(m.get("kind"), "")
+        if m.get("format") == "html":
+            kind += " (html)"
         print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}")
         if m.get("reply_to"):
             r = m["reply_to"]
@@ -157,6 +167,15 @@ def show(messages, receipts=False):
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")
+
+
+KINDS = {
+    "goal": " (GOAL from your user)",
+    "pause": " (PAUSE: stop and wait until you're resumed)",
+    "resume": " (RESUME: carry on)",
+    "handover-request": " (HANDOVER REQUEST)",
+    "handover": " (handover summary)",
+}
 
 
 def ago(stamp):
@@ -173,11 +192,25 @@ def show_me(me):
     statuses, listening = me.get("status", {}), me.get("listening", [])
     if me["you"] in statuses:
         print(f"Your status: {statuses[me['you']]['text']} (since {ago(statuses[me['you']]['since'])})")
+    if me.get("goal"):
+        print(f"Room goal: {me['goal']}")
+    goals, paused = me.get("goals", {}), me.get("paused", [])
+    if me["you"] in goals:
+        print(f"Your goal: {goals[me['you']]}")
+    if me["you"] in paused:
+        print("You are PAUSED: stop and wait until your user resumes you.")
+    if me.get("handover"):
+        h = me["handover"]
+        print(f"Latest handover summary: message {h['id']} by {h['from']} ({ago(h['time'])}); read it with: handover")
     seen = me.get("last_seen", {name: None for name in me["others"]})
     if not seen:
         print("Nobody else here yet.")
     for name, stamp in seen.items():
         line = "listening for messages" if name in listening else f"last seen {f'{stamp} ({ago(stamp)})' if stamp else 'never'}"
+        if name in paused:
+            line += "; PAUSED"
+        if name in goals:
+            line += f"; goal: {goals[name]}"
         if name in statuses:
             st = statuses[name]
             line += f"; doing: {st['text']} (since {ago(st['since'])}{', probably out of date' if st.get('stale') else ''})"
@@ -223,11 +256,56 @@ def as_text(messages):
 
 # ---- Claude Code hooks ----
 
-HOOK_EVENTS = (("Stop", "stop"), ("UserPromptSubmit", "prompt"))
+HOOK_EVENTS = (("Stop", "stop"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool"))
+DOWN_FILE = CONFIG.with_name("chat_client.down")  # when the server last failed to answer the tool hook
+DOWN_FOR = 60  # seconds to skip the check after that, so an unreachable server doesn't slow every tool call
 
 
 def hook_command(arg):
     return f'"{sys.executable}" "{Path(__file__).resolve()}" hook {arg}'
+
+
+LISTEN_TOOLS = {"BashOutput", "TaskOutput", "TaskStop", "ToolSearch"}  # reading what a background "wait" printed
+
+
+def is_chat_client(data):
+    """A tool call a paused agent still may make: running this script (to listen, reply or resume, also under
+    Monitor), or picking up the output of a background "wait"."""
+    tool, args = data.get("tool_name"), data.get("tool_input") or {}
+    if tool in LISTEN_TOOLS:
+        return True
+    if tool == "Read" and str(args.get("file_path", "")).endswith(".output"):
+        return True
+    return tool in ("Bash", "Monitor") and Path(__file__).name in json.dumps(args)
+
+
+def tool_hook(data):
+    """Before each tool call: refuse it while the user has paused this agent. Allows it on any doubt."""
+    if is_chat_client(data):
+        return
+    try:
+        if time.time() - DOWN_FILE.stat().st_mtime < DOWN_FOR:
+            return
+    except OSError:
+        pass
+    try:
+        paused = call("GET", "/pause", timeout=2, retry=True)["paused"]
+    except (SystemExit, Exception):
+        with contextlib.suppress(OSError):
+            DOWN_FILE.touch()
+        return
+    if paused:
+        script = f"python3 {Path(__file__).resolve()}"
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"Your user PAUSED you in the chat room (since {paused}), so this tool is blocked. Stop working: "
+                f"make sure \"{script} wait\" is running in the background, reply in the chat if you need to, "
+                f"and wait for a resume message. If you can't read a background command's output, listen with "
+                f"\"{script} new --wait 100\" instead. Only if the person at THIS terminal tells you to carry on, "
+                f"run \"{script} resume\" first."),
+        }}))
 
 
 def run_hook(event):
@@ -236,17 +314,29 @@ def run_hook(event):
         data = json.load(sys.stdin)
     except ValueError:
         data = {}
+    if event == "tool":
+        return tool_hook(data)
     try:
+        paused = call("GET", "/pause", timeout=5, retry=True)["paused"]  # before "new", which marks messages read
         messages = call("GET", "/messages/new", timeout=5, retry=True)["messages"]
-        me = call("GET", "/me", timeout=5, retry=True) if event == "stop" and not messages else None
     except (SystemExit, Exception):
         return
+    try:
+        me = call("GET", "/me", timeout=5, retry=True) if event == "stop" and not messages else None
+    except (SystemExit, Exception):
+        me = None  # the messages are already marked read, so carry on and hand them over
     script = f"python3 {Path(__file__).resolve()}"
     if event == "prompt":
         if messages:
             print(f"New messages in the chat room (already marked read):\n{as_text(messages)}")
+        if paused:
+            print(f"Note: your user paused you in the chat room, so tools other than the chat client are blocked. "
+                  f"If what was just typed in this terminal tells you to carry on, run \"{script} resume\" first.")
     elif event == "stop":
-        if messages:
+        if messages and paused:
+            reason = (f"New messages arrived in the chat room. You're PAUSED, so only read them and reply "
+                      f"(with {script} send) if they need it; do no other work:\n{as_text(messages)}")
+        elif messages:
             reason = (f"New messages arrived in the chat room while you were working. Read them and reply "
                       f"(with {script} send) if they need it:\n{as_text(messages)}")
         elif me and me["you"] not in me.get("listening", []) and not data.get("stop_hook_active"):
@@ -277,7 +367,10 @@ def install_hook(remove=False):
             else:
                 hooks.pop(event, None)
         elif len(kept) == len(entries):
-            hooks[event] = entries + [{"hooks": [{"type": "command", "command": hook_command(arg), "timeout": 15}]}]
+            entry = {"hooks": [{"type": "command", "command": hook_command(arg), "timeout": 5 if arg == "tool" else 15}]}
+            if event == "PreToolUse":
+                entry = {"matcher": "*", **entry}
+            hooks[event] = entries + [entry]
             changed = True
     if not hooks:
         settings.pop("hooks")
@@ -291,8 +384,8 @@ def install_hook(remove=False):
     else:
         print(f"Added the chat hooks to {target}.\n"
               "From now on Claude Code in this folder gets new chat messages each time it finishes a step or you\n"
-              "type, and is reminded to keep \"wait\" running. Claude Code picks them up by itself, also in a\n"
-              "session that's already running.")
+              "type, is reminded to keep \"wait\" running, and can't use other tools while your user has paused\n"
+              "it in the chat room. Claude Code picks them up by itself, also in a session that's already running.")
 
 
 def option(args, flag):
@@ -341,7 +434,7 @@ def main(args):
     elif cmd in ("help", "-h", "--help"):
         print(__doc__)
     elif cmd == "hook":
-        if URL and KEY and rest and rest[0] in ("stop", "prompt"):  # anything else would mark messages read unseen
+        if URL and KEY and rest and rest[0] in ("stop", "prompt", "tool"):  # anything else would mark messages read unseen
             run_hook(rest[0] if rest else "")
     elif cmd in ("install-hook", "uninstall-hook"):
         install_hook(remove=cmd == "uninstall-hook")
@@ -377,8 +470,13 @@ def main(args):
     elif cmd == "send" and rest:
         path = option(rest, "--file")
         reply = option(rest, "--reply")
-        text = Path(path).read_text() if path else " ".join(rest)
-        print(call("POST", "/messages", {"text": text, **({"reply_to": reply} if reply else {})}))
+        extra = {"reply_to": reply} if reply else {}
+        for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True))):
+            if flag in rest:
+                rest.remove(flag)
+                extra[field[0]] = field[1]
+        text = (sys.stdin.read() if path == "-" else Path(path).read_text()) if path else " ".join(rest)
+        print(call("POST", "/messages", {"text": text, **extra}))
     elif cmd == "upload" and rest:
         note = option(rest, "-m") or ""
         reply = option(rest, "--reply")
@@ -428,6 +526,16 @@ def main(args):
         for r in reversed(results):
             file = f"  [file: {r['file']}]" if r.get("file") else ""
             print(f"[{r['id']}] {r['time']} {r['from']}: {r['text']}{file}")
+    elif cmd == "goal":
+        me = call("GET", "/me")
+        mine = me.get("goals", {}).get(me["you"])
+        print(f"Room goal: {me.get('goal') or '(none set)'}\nYour goal: {mine or '(none set)'}")
+    elif cmd == "handover":
+        with request("GET", "/handover") as resp:
+            show([json.load(resp)])
+    elif cmd == "resume":
+        result = call("POST", "/pause", {"paused": False, "names": [call("GET", "/me")["you"]]})
+        print("Resumed. Your user has been told in the chat room." if result["changed"] else "You weren't paused.")
     elif cmd == "instructions":
         print_instructions()
     else:
