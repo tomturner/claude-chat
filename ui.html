@@ -71,6 +71,18 @@
   .room.drop-above { box-shadow: inset 0 2px 0 var(--accent); }
   .room.drop-below { box-shadow: inset 0 -2px 0 var(--accent); }
   .room .q { float: right; font-size: 12px; font-weight: 600; color: #fff; background: var(--accent); border-radius: 10px; padding: 0 7px; }
+  #catchup { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 30vh; overflow-y: auto; display: grid; gap: 3px; }
+  #catchup .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  #catchup .top b { flex: 1; min-width: 0; }
+  #catchup .top button, #catchup .link { border: none; background: none; color: var(--accent); padding: 0 2px; font-size: 13px; cursor: pointer; }
+  #catchup .top button.x { color: var(--muted); }
+  #catchup .row { overflow-wrap: anywhere; }
+  #catchup .row .muted { font-size: 13px; }
+  #catchup .behind { color: #c0392b; }
+  #catchup .ask { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: 13px; }
+  #catchup .ask select { width: auto; padding: 2px 6px; }
+  #catchup .ask button { padding: 2px 10px; }
+  .newdiv { text-align: center; font-size: 12px; color: var(--accent); border-top: 1px solid var(--accent); margin: 10px 0 4px; padding-top: 2px; }
   #asks { border-bottom: 1px solid var(--line); background: var(--mine); padding: 8px 16px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; }
   #asks:empty { display: none; }
   #asks .title { font-size: 13px; font-weight: 600; color: var(--accent); }
@@ -393,6 +405,7 @@
     <div id="planpanel" class="hidden"></div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
+    <div id="catchup" class="hidden"></div>
     <div id="asks"></div>
     <div id="messages"><div id="empty">Pick a room on the left.</div></div>
     <form id="composer" class="hidden">
@@ -731,8 +744,14 @@ function closeRoom() {
 async function openRoom(id) {
   const room = state.rooms.find(r => r.id === id);
   if (!room) return;
-  const { key } = await api('/ui/rooms/' + encodeURIComponent(id) + '/key', { method: 'POST' }).catch(err => { alertBar(err.message); return {}; });
+  const { key, seen_id, looked } = await api('/ui/rooms/' + encodeURIComponent(id) + '/key', { method: 'POST' }).catch(err => { alertBar(err.message); return {}; });
   if (!key) return;
+  // Where you'd got to last time you were here (nothing on a first visit), for "while you were away".
+  // Two opens overlapping (a double click) mustn't lose that: the first one has already moved it on.
+  const prev = state.awayMark && state.awayMark.room === id && Date.now() - state.awayMark.at < 5000 ? state.awayMark : null;
+  state.away = prev ? prev.away : seen_id != null && looked ? { id: seen_id, time: new Date(looked).getTime() } : null;
+  state.awayMark = { room: id, away: state.away, at: prev ? prev.at : Date.now() };
+  state.hiddenMark = null; $('catchup').classList.add('hidden');
   state.room = room; state.key = key; state.lastId = 0; state.pending = [];
   state.replyTo = null; $('replying').classList.add('hidden');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
@@ -751,6 +770,7 @@ async function openRoom(id) {
   await refreshTasks().catch(() => {});
   await fetchMessages();
   await refreshQuestions();
+  renderCatchup();
   $('text').focus();
 }
 
@@ -895,6 +915,135 @@ function planStepRows(box, sm, cls) {
     row.append(what, when); box.appendChild(row);
   }
 }
+
+// ---- while you were away ----
+// When you come back to a room (opened again, or this tab shown again after a while), a short card of what
+// happened since: built from the messages, tasks, questions and timetables the page already has.
+
+const AWAY_MS = 15 * 60000;
+
+function awayText(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `${m} min`;
+  if (m < 48 * 60) return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+  return `${Math.round(m / 1440)} days`;
+}
+
+function quoteList(items, max = 3) {
+  const shown = items.slice(0, max).join(' · ');
+  return items.length > max ? `${shown} · +${items.length - max} more` : shown;
+}
+
+function renderCatchup() {
+  const card = $('catchup'), away = state.away, room = state.room;
+  card.innerHTML = '';
+  document.querySelectorAll('#messages .newdiv').forEach(d => d.remove());
+  const t = s => new Date(s).getTime();
+  const fresh = away ? [...state.msgs.values()].filter(m => m.id > away.id && m.from !== state.user && !m.deleted && m.kind !== 'reaction') : [];
+  if (!room || !away || Date.now() - away.time < AWAY_MS || !fresh.length) { card.classList.add('hidden'); return; }
+  const since = away.time;
+  const box = $('messages'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+
+  // a line in the conversation where the new part starts (at the first thing the card counts)
+  const firstId = Math.min(...fresh.map(m => m.id));
+  const firstEl = [...box.querySelectorAll('.msg')].find(el => Number(el.dataset.id) >= firstId);
+  if (firstEl) { const d = document.createElement('div'); d.className = 'newdiv'; d.textContent = `New since you were last here (${clockText(since)})`; firstEl.before(d); }
+
+  const top = document.createElement('div'); top.className = 'top';
+  const title = document.createElement('b');
+  title.textContent = `🕘 While you were away: since ${clockText(since)} (${awayText(Date.now() - since)})`;
+  const jump = document.createElement('button'); jump.type = 'button'; jump.textContent = 'Jump to the first new message';
+  jump.addEventListener('click', () => (box.querySelector('.newdiv') || firstEl)?.scrollIntoView({ block: 'start' }));
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Dismiss';
+  x.addEventListener('click', () => { state.away = null; state.awayMark = null; card.classList.add('hidden'); });
+  top.append(title, jump, x); card.appendChild(top);
+
+  const row = (icon, ...parts) => { const d = document.createElement('div'); d.className = 'row'; d.append(icon + ' ', ...parts); card.appendChild(d); return d; };
+  const chat = fresh.filter(m => !m.kind || m.kind === 'handover');
+  if (chat.length) {
+    const by = {}; for (const m of chat) by[m.from] = (by[m.from] || 0) + 1;
+    const who = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} ${c}`).join(' · ');
+    row('💬', `${chat.length} message${chat.length === 1 ? '' : 's'}: ${who}`);
+  }
+  const tasks = state.tasks || [];
+  const done = tasks.filter(k => k.done && t(k.done) > since);
+  if (done.length) row('✅', `Done: ${quoteList(done.map(k => `“${k.text}” (${k.done_by || k.owner || '?'})`))}`);
+  const added = tasks.filter(k => !k.done && t(k.time) > since && !k.for_user);
+  if (added.length) row('📋', `${added.length} new task${added.length === 1 ? '' : 's'}: ${quoteList(added.map(k => `“${k.text}”`), 2)}`);
+  const test = tasks.filter(k => k.for_user && !k.done);
+  if (test.length) {
+    const newer = test.filter(k => t(k.time) > since).length;
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'link'; open.textContent = 'Open the list';
+    open.addEventListener('click', () => { if ($('taskpanel').classList.contains('hidden')) $('tasksbtn').click(); });
+    row('🧪', `${test.length} thing${test.length === 1 ? '' : 's'} for you to test${newer ? ` (${newer} new)` : ''} `, open);
+  }
+  if (state.openQuestions) row('❓', `${state.openQuestions} question${state.openQuestions === 1 ? '' : 's'} waiting for your answer (at the top)`);
+  const plans = (state.me && state.me.plans) || {};
+  const pl = [];
+  for (const [name, sm] of Object.entries(plans)) {
+    const p = planState(sm), ticked = (sm.steps || []).filter(st => st.done && t(st.done) > since).length;
+    const what = p.state === 'behind' ? `⚠ ${mins(p.late)} behind` : p.state === 'done' ? 'finished' : 'on track';
+    const span = document.createElement('span'); if (p.state === 'behind') span.className = 'behind';
+    span.textContent = `${name} ${ticked ? `ticked ${ticked} step${ticked === 1 ? '' : 's'}, ` : ''}${what}`;
+    pl.push(span);
+  }
+  if (pl.length) { const d = row('📅', 'Timetables: '); pl.forEach((sp, i) => d.append(...(i ? [' · ', sp] : [sp]))); }
+  const files = fresh.filter(m => m.file);
+  if (files.length) row('📎', `Files: ${quoteList(files.map(m => `${m.file.name} (${m.from})`))}`);
+  const handover = fresh.filter(m => m.kind === 'handover').pop();
+  if (handover) {
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'link'; go.textContent = 'Show it';
+    go.addEventListener('click', () => box.querySelector(`.msg[data-id="${handover.id}"]`)?.scrollIntoView({ block: 'start' }));
+    row('📝', `${handover.from} wrote a handover summary `, go);
+  }
+
+  // what was decided needs reading the conversation: one computer can write it up
+  if (!room.archived && state.members.length) {
+    const ask = document.createElement('div'); ask.className = 'ask';
+    const sel = document.createElement('select');
+    const by = {}; for (const m of chat) by[m.from] = (by[m.from] || 0) + 1;
+    const names = [...state.members].sort((a, b) => (by[b] || 0) - (by[a] || 0));
+    for (const n of names) { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); }
+    const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = 'Ask';
+    const note = document.createElement('span'); note.className = 'muted';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await keyed('/catchup/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: sel.value, since: away.id, away_since: new Date(away.time).toISOString() }) });
+        note.textContent = `Asked ${sel.value}. Its catch-up arrives here as a message to you` + (r.listening ? '.' : " (it isn't listening right now, so it may take a while).");
+        sel.disabled = true;
+      } catch (err) { note.textContent = err.message; btn.disabled = false; }
+    });
+    ask.append('What was decided? Ask ', sel, ' to sum it up in a few lines ', btn, note);
+    card.appendChild(ask);
+  }
+  card.classList.remove('hidden');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+// Away with the room still open counts too: the tab hidden for a while, or the computer asleep.
+async function cameBack(mark) {
+  if (!state.room || mark.room !== state.room.id || Date.now() - mark.time < AWAY_MS) return;
+  // a card still up from before covers the longer gap: keep where it started, refresh what it says
+  const showing = state.away && !$('catchup').classList.contains('hidden');
+  if (!showing || mark.time < state.away.time) state.away = { id: mark.id, time: mark.time };
+  try { await fetchMessages(); await refreshTasks(); await refreshQuestions(); await refreshInfo(); } catch {}
+  if (state.room && state.room.id === mark.room) renderCatchup();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!state.room) return;
+  if (document.hidden) { state.hiddenMark = { room: state.room.id, id: state.lastId, time: Date.now() }; return; }
+  const mark = state.hiddenMark; state.hiddenMark = null;
+  if (mark) cameBack(mark);
+});
+
+// Timers stop while the computer sleeps, so a long gap between two of these means it was asleep.
+setInterval(() => {
+  const now = Date.now(), last = state.awakeMark;
+  state.awakeMark = state.room ? { room: state.room.id, id: state.lastId, time: now } : null;
+  if (last && !document.hidden && now - last.time >= AWAY_MS) cameBack(last);
+}, 15000);
 
 // ---- every room's timetables on one page ----
 
@@ -1469,7 +1618,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -1729,6 +1878,7 @@ async function refreshQuestions() {
   const { questions } = await keyed('/questions');
   if (room !== state.room) return;
   const open = questions.filter(q => q.status === 'open');
+  state.openQuestions = open.length;
   const strip = $('asks');
   strip.innerHTML = '';
   if (open.length) {

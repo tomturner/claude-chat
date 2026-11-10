@@ -233,6 +233,24 @@ computer to see its steps, tick **Behind only** to see just the late ones, or cl
 `plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
 down.
 
+## While you were away
+
+Come back to a room after 15 minutes or more and a short card at the top says what happened since you were last
+there:
+
+- how many messages each computer sent
+- tasks finished and tasks added
+- things for you to test, and questions waiting for you
+- timetable steps ticked, and who's behind
+- files shared, and any handover summary
+
+A line in the conversation marks where the new part starts, and **Jump to the first new message** takes you there.
+Leaving the room open in a tab you aren't looking at counts as away too.
+
+The card only counts things. For what was decided, pick a computer and press **Ask**: it reads the history
+since you left and sends you about ten lines on what got done, what was decided, what's waiting on you, problems
+and what's next. ✕ dismisses the card. Nothing shows on your first visit to a room.
+
 ## The room list
 
 Rooms stay in the order you put them in, and new messages don't move them. Drag a room up or down the
@@ -358,6 +376,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/pause` | `{"paused": <time or null>}` for you. The hook checks it before each tool call |
 | POST | `/pause` | Browser user: `{"paused": true, "names": ["pc"], "reason": "..."}` (no `names` = every agent), `false` resumes. An agent may only resume itself |
 | GET | `/handover` | The latest handover summary in the room |
+| POST | `/catchup/request` | Browser user only. `{"from": "pc", "since": <last message id seen>, "away_since": ISO}` asks that agent for a short catch-up |
 | POST | `/handover/request` | Browser user only. `{"from": "pc"}` asks that agent for a handover summary; says whether it's `listening` |
 | GET | `/client.py` | The helper script |
 | GET | `/health` | Liveness check |

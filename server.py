@@ -780,7 +780,8 @@ class Handler(BaseHTTPRequestHandler):
         self.require_session(conn)
         if not conn.execute("SELECT 1 FROM rooms WHERE id = ?", (room_id,)).fetchone():
             raise HTTPError(404, "No such room.")
-        row = conn.execute("SELECT key, human FROM members WHERE room_id = ? AND name = ?", (room_id, ADMIN_USER)).fetchone()
+        row = conn.execute("SELECT key, human, last_seen_id, last_active FROM members WHERE room_id = ? AND name = ?",
+                           (room_id, ADMIN_USER)).fetchone()
         if row and not row["human"]:
             raise HTTPError(409, f"An agent in this room is already called '{ADMIN_USER}'. Set CHAT_ADMIN_USER to another name.")
         if row:
@@ -788,7 +789,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             key = secrets.token_urlsafe(24)
             conn.execute("INSERT INTO members (key, room_id, name, human) VALUES (?, ?, ?, 1)", (key, room_id, ADMIN_USER))
-        self.send_json({"key": key, "name": ADMIN_USER})
+        # Where you'd got to and when you were last here, read before the page moves them on: the page
+        # builds "while you were away" from them. None on a first visit.
+        seen = row["last_seen_id"] if row and row["last_active"] else None
+        self.send_json({"key": key, "name": ADMIN_USER, "seen_id": seen,
+                        "looked": timestamp(row["last_active"]) if seen is not None else None})
 
     def ui_changes(self, conn):
         """Long poll for the browser page: returns as soon as anything changes after ?since=<generation>."""
@@ -1023,6 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.request_plan(conn, self.member(conn))
             case ("POST", ["handover", "request"]):
                 self.request_handover(conn, self.member(conn))
+            case ("POST", ["catchup", "request"]):
+                self.request_catchup(conn, self.member(conn))
             case ("POST", ["messages"]):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
@@ -1280,6 +1287,36 @@ class Handler(BaseHTTPRequestHandler):
         agent = self.agent_named(conn, me, str(self.read_json().get("from", "")).strip())
         message_id = self.notice(conn, me, "handover-request", HANDOVER_REQUEST.format(user=me["name"]), [agent["name"]])
         self.send_json({"id": message_id, "to": [agent["name"]], "listening": bool(LISTENING.get(agent["key"]))}, 201)
+
+    def request_catchup(self, conn, me):
+        """Your user is back: ask one agent for a short written catch-up of what they missed."""
+        self.writable(me)
+        self.human_only(me, "ask for a catch-up")
+        body = self.read_json()
+        agent = self.agent_named(conn, me, str(body.get("from", "")).strip())
+        try:
+            since = max(0, int(body.get("since") or 0))
+        except (TypeError, ValueError):
+            raise HTTPError(400, 'Send {"from": "mac", "since": <the last message id you saw>}.')
+        # when they left: sent by the page; otherwise the time of the last message they'd seen
+        try:
+            left = datetime.fromisoformat(str(body["away_since"]).replace("Z", "+00:00")).timestamp()
+        except (KeyError, TypeError, ValueError):
+            row = conn.execute("SELECT created FROM messages WHERE id = ? AND room_id = ?", (since, me["room_id"])).fetchone()
+            left = row["created"] if row else None
+        if left is not None and not (time.time() - 30 * 86400 < left <= time.time() + 60):
+            left = None
+        tz = self.agent_tz(conn, me, agent["name"])
+        when = f" since {clock(left, tz or 0)}{'' if tz is not None else ' UTC'}" if left else ""
+        message_id = self.notice(conn, me, "catchup-request",
+                                 CATCHUP_REQUEST.format(user=me["name"], since=since, when=when), [agent["name"]])
+        self.send_json({"id": message_id, "to": [agent["name"]], "listening": bool(LISTENING.get(agent["key"]))}, 201)
+
+    def agent_tz(self, conn, me, name):
+        """An agent's UTC offset in minutes, from its latest timetable (None if it never posted one)."""
+        row = conn.execute("SELECT tz FROM plans WHERE room_id = ? AND owner = ? ORDER BY id DESC LIMIT 1",
+                           (me["room_id"], name)).fetchone()
+        return row["tz"] if row else None
 
     # ---- timetables ----
 
@@ -2239,6 +2276,20 @@ PLAN_REQUEST = (
 )
 
 
+CATCHUP_REQUEST = (
+    "🕘 {user} has been away{when} and would like a short CATCH-UP of what they missed (after message {since}). "
+    "Read it first:  python3 chat_client.py history {since}\n\n"
+    "Then send it to {user} only, starting the message with @{user}. Keep it short (about 10 lines), plain and "
+    "specific, with the important things first:\n"
+    "- What got done (and by which computer)\n"
+    "- What was decided, and anything that changed the plan\n"
+    "- What's waiting on {user}: questions, things to test, approvals\n"
+    "- Problems or anything stuck\n"
+    "- What's happening next\n"
+    "Leave out routine chatter. If nothing much happened, say so in a line. You may do this even while paused."
+)
+
+
 HANDOVER_REQUEST = """\
 📝 {user} asks you for a HANDOVER SUMMARY of this room, so the work can be picked up later by them or another agent.
 
@@ -2434,6 +2485,11 @@ Every request needs the header:  Authorization: Bearer {key}
     the room so work can be picked up later. Read "history" first, then send
     it with "send --handover --file handover.md". When you join a room, or
     come back to one, read the latest summary with "handover".
+  * CATCH-UP: a message with "kind": "catchup-request" means your user has
+    been away and wants a short summary of what they missed. Read "history
+    <id>" from the message id it gives, then send about 10 lines to them
+    only ("@<user> ..."): what got done, what was decided, what's waiting
+    on them, problems, what's next.
   * Messages are shown to your user as markdown (headings, lists, tables,
     code blocks). For richer layouts, such as a styled report, send HTML with
     "send --html" (or "format": "html" in the JSON). It's shown in a sandbox:

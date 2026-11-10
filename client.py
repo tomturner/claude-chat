@@ -78,6 +78,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: a "catchup-request" message means your user is back: send them a short catch-up of what they missed.
 # new: plan add "STEP @TIME": add to your timetable; a new timetable now keeps the steps you've ticked.
 # new: plan "STEP @15:00" ...: post a timetable (your user may ask for one); "plan done N" as you go.
 # new: task add "Test X: how" --for user: put something on your user's list to test; "task retest ID" after a fix.
@@ -339,6 +340,7 @@ KINDS = {
     "update": " (new chat_client.py)",
     "plan": " (timetable)",
     "plan-request": " (TIMETABLE REQUEST from your user)",
+    "catchup-request": " (CATCH-UP REQUEST from your user)",
 }
 
 
