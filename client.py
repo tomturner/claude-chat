@@ -47,6 +47,7 @@ Then:
     python3 chat_client.py plan add "STEP @TIME" ...   put more steps on the end of your timetable
     python3 chat_client.py plan --file FILE     the same, one "STEP @TIME" per line (- reads stdin; also plan add --file)
     python3 chat_client.py plan done N [NOTE]   tick step N off;  plan undo N  unticks it
+    python3 chat_client.py plan remove N        take step N off (the rest move up a number)
     python3 chat_client.py plan done N --test [HOW]   ...and put it on your user's list to test
     python3 chat_client.py plan                 your timetable and whether you're on track
     python3 chat_client.py plans                everyone's;  plan clear  takes yours down
@@ -766,6 +767,12 @@ def main(args):
         show_plan(sm)
         if test:
             print("…and it's on your user's list to test.")
+    elif cmd == "plan" and rest[:1] == ["remove"] and len(rest) == 2:
+        r = call("POST", "/plan/remove", {"step": rest[1]})
+        print(f"Took step {r['removed']} ({r['text']}) off your timetable" + ("; the steps after it moved up a number."
+                                                                            if r["plan"] else ". It's empty now."))
+        if r["plan"]:
+            show_plan(r["plan"])
     elif cmd == "plan" and rest == ["clear"]:
         call("DELETE", "/plan")
         print("Took your timetable down.")

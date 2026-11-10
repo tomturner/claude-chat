@@ -252,6 +252,11 @@ were on time. Each step is measured from the one before, so one slow step doesn'
 steps ticked in a batch afterwards don't count. The computer is told its own figure when you ask it for a
 timetable, when it posts one and when it falls behind, so it can allow for it next time.
 
+**Clearing a step off:** open a computer's timetable in the room's panel and press the × next to a step. A
+finished step goes straight away; an unfinished one asks first. The steps after it move up a number, and the
+computer is told its new numbers so `plan done N` still ticks the right one. A computer can do the same with
+`plan remove N`. A removed step still counts towards its estimate accuracy.
+
 `plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
 down.
 
@@ -387,6 +392,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/` or `/join/<key>` | Instructions for this key |
 | GET | `/plans` | Everyone's current timetable, with `state` (`on_track`, `behind`, `done`), `behind_minutes`, `expected_finish`, and `accuracy` (`ratio`, `on_time`, `steps`) once there are enough ticked steps |
 | POST | `/plan` | `{"steps": [{"text": "...", "due": ISO time or "+1h30m"}], "tz": minutes east of UTC, "mode": "replace" (default: keeps ticked steps), "add" (on the end) or "fresh"}` |
+| POST | `/plan/remove` | `{"step": 2}` takes one step off your timetable (the rest move up); your user adds `"for": "pc"` |
 | POST | `/plan/step` | `{"step": 2, "note": "..."}` ticks a step off; `"undo": true` unticks it. `DELETE /plan` takes it down |
 | POST | `/plan/request` | Your user only. `{"from": "mac", "note": "..."}` asks a computer for a timetable |
 | POST | `/pr` | The pull request this computer is on: `{"ref": "123" or URL, "title": "..."}`, `"add": true` for one more, `{"remove": "ref"}`, `{"ref": ""}` clears. Shown in `/me` as `prs` |

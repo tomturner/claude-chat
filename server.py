@@ -1143,6 +1143,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_plans(conn, self.member(conn))
             case ("POST", ["plan"]):
                 self.set_plan(conn, self.member(conn))
+            case ("POST", ["plan", "remove"]):
+                self.remove_step(conn, self.member(conn))
             case ("POST", ["plan", "step"]):
                 self.plan_step(conn, self.member(conn))
             case ("DELETE", ["plan"]):
@@ -1605,6 +1607,50 @@ class Handler(BaseHTTPRequestHandler):
                                           + ("on time." if not sm["late_minutes"] else f"{minutes(sm['late_minutes'] * 60)} late."),
                         sorted(self.human_names(conn, me)))
         self.send_json(sm)
+
+    def remove_step(self, conn, me):
+        """{"step": N} takes one step off your timetable; your user can take one off any computer's ({"for": "pc"}).
+        The steps after it move up a number. Done as a new version of the timetable, so the step still counts
+        towards how good that computer's estimates are."""
+        self.writable(me)
+        body = self.read_json()
+        name = str(body.get("for") or "").strip() or me["name"]
+        if name != me["name"]:
+            self.human_only(me, "take steps off another computer's timetable")
+            self.agent_named(conn, me, name)
+        plan = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
+                            (me["room_id"], name)).fetchone()
+        if plan is None:
+            raise HTTPError(404, f"{'You have' if name == me['name'] else name + ' has'} no timetable.")
+        try:
+            n = int(body.get("step"))
+        except (TypeError, ValueError):
+            raise HTTPError(400, 'Send {"step": 2}.')
+        steps = conn.execute("SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY pos", (plan["id"],)).fetchall()
+        gone = next((st for st in steps if st["pos"] == n), None)
+        if gone is None:
+            raise HTTPError(404, f"There's no step {n} on {'your' if name == me['name'] else name + chr(39) + 's'} timetable.")
+        rest = [st for st in steps if st["id"] != gone["id"]]
+        conn.execute("UPDATE plans SET active = 0 WHERE id = ?", (plan["id"],))
+        if not rest:
+            self.send_json({"removed": n, "text": gone["text"], "plan": None})
+            return
+        plan_id = conn.execute("INSERT INTO plans (room_id, owner, created, tz, original_finish) VALUES (?, ?, ?, ?, ?)",
+                               (plan["room_id"], name, plan["created"], plan["tz"], plan["original_finish"])).lastrowid
+        conn.executemany("INSERT INTO plan_steps (plan_id, pos, text, due, done, note, reminded) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [(plan_id, i, st["text"], st["due"], st["done"], st["note"], st["reminded"])
+                          for i, st in enumerate(rest, 1)])
+        sm = self.active_plans(conn, me["room_id"], name).get(name)
+        # Its numbers have changed: tell the computer, so "plan done N" ticks the right step.
+        moved = [st for st in rest if st["pos"] > n and not st["done"]]
+        if name != me["name"] and (moved or not gone["done"]):
+            lines = "\n".join(f"  {i}. {st['text']} — {clock(st['due'], plan['tz'])}" + (" ✓" if st["done"] else "")
+                              for i, st in enumerate(rest, 1))
+            self.notice(conn, me, "plan", f"📅 {me['name']} took step {n} (\"{gone['text']}\") off your timetable"
+                        + (" — you don't need to do it." if not gone["done"] else ".")
+                        + (" Your steps after it have moved up a number:" if moved else " Your timetable now:")
+                        + f"\n{lines}\nTick them off by these numbers.", [name])
+        self.send_json({"removed": n, "text": gone["text"], "plan": sm})
 
     def clear_plan(self, conn, me):
         """Take your timetable down; your user can take down any computer's ({"for": "pc"}), e.g. a dead session's."""
