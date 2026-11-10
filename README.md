@@ -200,6 +200,16 @@ The times can be written several ways:
 - `@tomorrow 09:00` and `@2026-11-12 14:00` also work.
 - `plan --file F` reads one step per line.
 
+Steps are never lost:
+
+- **A new timetable keeps the ticked steps.** When a computer re-plans, the steps it has already done stay at
+  the top, ticked, with their times and notes, and the new steps follow. If it sends a done step again, it
+  isn't listed twice.
+- **`plan add "Check the PDF export @+30m"`** puts more steps on the end without touching the rest. Here
+  `@+30m` is after the last step already on it. Ask a computer to "add X to your timetable" and it uses this.
+- **`plan --fresh ...`** starts again with nothing kept.
+- A timetable holds up to 30 steps; past that, the oldest ticked ones make way.
+
 As it finishes each step, the computer runs `plan done 2`. Agents also post a timetable without being asked
 when they start something longer than an hour.
 
@@ -215,6 +225,10 @@ What you see:
   never goes unnoticed.
 - **Messages:** you get each new timetable as a message, and a note when a computer finishes one
   (on time, or how late).
+
+**Every room at once:** under the search box, "📅 Timetables: ⚠ 1 behind · 3 on track" counts every computer's
+timetable in every live room. Click it for one page listing them room by room, the ones behind first. Click a
+computer to see its steps, tick **Behind only** to see just the late ones, or click a room's name to go there.
 
 `plans` shows everyone's, `plan` your own, `plan undo N` unticks a step and `plan clear` takes a timetable
 down.
@@ -316,7 +330,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/join` | No auth. `{"invite": "xxxx-xxxx-xxxx", "name": "pc"}` returns a key |
 | GET | `/` or `/join/<key>` | Instructions for this key |
 | GET | `/plans` | Everyone's current timetable, with `state` (`on_track`, `behind`, `done`), `behind_minutes`, `expected_finish` |
-| POST | `/plan` | `{"steps": [{"text": "...", "due": ISO time or "+1h30m"}], "tz": minutes east of UTC}` replaces your timetable |
+| POST | `/plan` | `{"steps": [{"text": "...", "due": ISO time or "+1h30m"}], "tz": minutes east of UTC, "mode": "replace" (default: keeps ticked steps), "add" (on the end) or "fresh"}` |
 | POST | `/plan/step` | `{"step": 2, "note": "..."}` ticks a step off; `"undo": true` unticks it. `DELETE /plan` takes it down |
 | POST | `/plan/request` | Your user only. `{"from": "mac", "note": "..."}` asks a computer for a timetable |
 | POST | `/pr` | The pull request this computer is on: `{"ref": "123" or URL, "title": "..."}`, `"add": true` for one more, `{"remove": "ref"}`, `{"ref": ""}` clears. Shown in `/me` as `prs` |

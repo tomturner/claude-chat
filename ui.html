@@ -160,6 +160,34 @@
   .stale .old { font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
   /* search */
   #searchbar { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  #allplansbtn { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 6px 12px; font-size: 13px; color: var(--muted); }
+  #allplansbtn:hover { background: var(--panel); color: var(--text); }
+  #allplansbtn .behind { color: #c0392b; font-weight: 600; }
+  #allplans { box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+  #allplans::backdrop { background: rgba(0,0,0,.5); }
+  #allplans h2 { margin: 0; font-size: 18px; }
+  #allplans .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0 10px; font-size: 13px; }
+  #allplans .bar .spacer { flex: 1; }
+  #allplans .bar label { display: flex; gap: 4px; align-items: center; color: var(--muted); white-space: nowrap; }
+  #allplans .bar input[type=checkbox] { width: auto; margin: 0; }
+  #allplans .proom { margin-bottom: 14px; }
+  #allplans .proom > .name { font-weight: 600; cursor: pointer; border-bottom: 1px solid var(--line); padding-bottom: 2px; margin-bottom: 4px; }
+  #allplans .proom > .name:hover { text-decoration: underline; }
+  #allplans .proom > .name .muted { font-weight: normal; font-size: 12px; }
+  #allplans .plan { margin-bottom: 4px; font-size: 14px; }
+  #allplans .plan.open { margin-bottom: 10px; }
+  #allplans .plan .head { display: flex; gap: 8px; align-items: baseline; min-width: 0; cursor: pointer; }
+  #allplans .plan .head .caret { color: var(--muted); width: 10px; flex: none; }
+  #allplans .plan .head .sub { color: var(--muted); font-size: 13px; min-width: 0; }
+  #allplans .plan:not(.open) .head .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #allplans .plan.open .head { flex-wrap: wrap; }
+  #allplans .none { color: var(--muted); }
+  .planstep { display: flex; gap: 8px; padding: 1px 0 1px 22px; min-width: 0; }
+  .planstep .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .planstep.done .what { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+  .planstep .when { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .planstep.late .when { color: #c0392b; }
+  .planstep.next .what { font-weight: 600; }
   #searchbar input { padding: 6px 10px; }
   #results { overflow-y: auto; flex: 1; }
   .hit { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
@@ -342,6 +370,7 @@
       <span><button id="newroom" title="New room">+ Room</button> <button id="pwbtn" title="Change your password">Password</button> <button id="logout">Log out</button></span>
     </header>
     <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"></div>
+    <button type="button" id="allplansbtn" class="hidden" title="Every computer's timetable, in every room, on one page"></button>
     <div id="rooms"></div>
     <div id="results" class="hidden"></div>
   </aside>
@@ -427,6 +456,20 @@
       <span class="spacer"></span>
       <button value="close">Close</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="allplans">
+  <form method="dialog">
+    <h2>Timetables in every room</h2>
+    <div class="bar">
+      <span id="allplanssum" class="muted"></span>
+      <span class="spacer"></span>
+      <label><input type="checkbox" id="allplansbehind"> Behind only</label>
+      <button type="button" id="allplansexpand"></button>
+      <button value="close">Close</button>
+    </div>
+    <div id="allplanslist"></div>
   </form>
 </dialog>
 
@@ -550,6 +593,7 @@ async function loadRooms() {
   const waiting = data.rooms.reduce((n, r) => n + (r.open_questions || 0), 0);
   document.title = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
   renderRooms();
+  renderAllPlansButton();
 }
 
 // The live rooms in the order shown; moving one sends the whole order to the server.
@@ -805,7 +849,8 @@ function planState(sm) {
     return { state: 'done', late: Math.max(0, Math.round((finished - last) / 60000)), finish: finished, next: null };
   }
   const late = Math.round((now - t(next.due)) / 60000);
-  return { state: late > 10 ? 'behind' : 'on_track', late: Math.max(0, late), finish: last + Math.max(0, late) * 60000, next };
+  const todo = Math.max(...steps.filter(s => !s.done).map(s => t(s.due)));  // a step ticked early can be due later
+  return { state: late > 10 ? 'behind' : 'on_track', late: Math.max(0, late), finish: todo + Math.max(0, late) * 60000, next };
 }
 
 function clockText(ms) {
@@ -834,6 +879,109 @@ function plansOpen() { try { return JSON.parse(localStorage.getItem('plans-open'
 function setPlansOpen(list) { state.plansOpenList = list; try { localStorage.setItem('plans-open', JSON.stringify(list)); } catch {} }
 
 $('planbtn').addEventListener('click', () => { state.plansShow = $('planpanel').classList.contains('hidden'); renderPlans(); });
+
+// Every step of a timetable, one row each: ticked, due, late, and which is next.
+function planStepRows(box, sm, cls) {
+  const p = planState(sm);
+  for (const st of sm.steps || []) {
+    const due = new Date(st.due).getTime();
+    const isNext = p.next && p.next.n === st.n;
+    const late = st.done ? new Date(st.done).getTime() - due > 10 * 60000 : (isNext && p.state === 'behind');
+    const row = document.createElement('div'); row.className = cls + (st.done ? ' done' : '') + (late ? ' late' : '') + (isNext ? ' next' : '');
+    const what = document.createElement('div'); what.className = 'what'; what.textContent = `${st.done ? '✓' : '○'} ${st.n}. ${st.text}`;
+    if (st.note) what.title = st.note;
+    const when = document.createElement('span'); when.className = 'when';
+    when.textContent = st.done ? `done ${clockText(new Date(st.done).getTime())} (due ${clockText(due)})` : 'due ' + clockText(due);
+    row.append(what, when); box.appendChild(row);
+  }
+}
+
+// ---- every room's timetables on one page ----
+
+function allPlans() {
+  const out = [];
+  for (const r of state.rooms || []) {
+    if (r.archived) continue;
+    const plans = Object.entries(r.plans || {}).filter(([, sm]) => sm.steps && sm.steps.length);
+    if (plans.length) out.push({ room: r, plans });
+  }
+  return out;
+}
+
+function allPlansCounts() {
+  const c = { on_track: 0, behind: 0, done: 0 };
+  for (const { plans } of allPlans()) for (const [, sm] of plans) c[planState(sm).state]++;
+  return c;
+}
+
+function countsText(c) {
+  return [c.behind ? `${c.behind} behind` : '', c.on_track ? `${c.on_track} on track` : '', c.done ? `${c.done} done` : ''].filter(Boolean).join(' · ');
+}
+
+function renderAllPlansButton() {
+  const btn = $('allplansbtn'), c = allPlansCounts(), total = c.on_track + c.behind + c.done;
+  btn.classList.toggle('hidden', !total);
+  btn.innerHTML = '';
+  btn.append('📅 Timetables: ');
+  if (c.behind) { const b = document.createElement('span'); b.className = 'behind'; b.textContent = `⚠ ${c.behind} behind`; btn.append(b, c.on_track || c.done ? ' · ' : ''); }
+  btn.append([c.on_track ? `${c.on_track} on track` : '', c.done ? `${c.done} done` : ''].filter(Boolean).join(' · '));
+  if ($('allplans').open) renderAllPlans();
+}
+
+function allPlansOpen() { try { return JSON.parse(localStorage.getItem('allplans-open') || '[]'); } catch { return state.allPlansOpenList || []; } }
+function setAllPlansOpen(list) { state.allPlansOpenList = list; try { localStorage.setItem('allplans-open', JSON.stringify(list)); } catch {} }
+
+function renderAllPlans() {
+  const list = $('allplanslist'), rooms = allPlans(), opened = allPlansOpen();
+  const behindOnly = $('allplansbehind').checked;
+  const key = JSON.stringify([rooms.map(x => [x.room.id, x.room.name, x.plans]), opened, behindOnly, Math.floor(Date.now() / 60000)]);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  const c = allPlansCounts();
+  $('allplanssum').textContent = (countsText(c) || 'No timetables') + ` · ${rooms.length} room${rooms.length === 1 ? '' : 's'}`;
+  const keys = rooms.flatMap(x => x.plans.map(([n]) => x.room.id + '/' + n));
+  const anyOpen = keys.some(k => opened.includes(k));
+  $('allplansexpand').textContent = anyOpen ? '▸ Collapse all' : '▾ Expand all';
+  $('allplansexpand').onclick = () => { setAllPlansOpen(anyOpen ? [] : keys); renderAllPlans(); };
+  const scroll = list.parentElement.parentElement.scrollTop;
+  list.innerHTML = '';
+  const order = { behind: 0, on_track: 1, done: 2 };
+  let shown = 0;
+  for (const { room, plans } of rooms) {
+    const rows = plans.filter(([, sm]) => !behindOnly || planState(sm).state === 'behind')
+      .sort((a, b) => order[planState(a[1]).state] - order[planState(b[1]).state] || a[0].localeCompare(b[0]));
+    if (!rows.length) continue;
+    const box = document.createElement('div'); box.className = 'proom';
+    const name = document.createElement('div'); name.className = 'name'; name.title = 'Open this room';
+    const rc = { on_track: 0, behind: 0, done: 0 }; for (const [, sm] of plans) rc[planState(sm).state]++;
+    const sub = document.createElement('span'); sub.className = 'muted'; sub.textContent = '  ' + countsText(rc);
+    name.append(room.name, sub);
+    name.addEventListener('click', () => { $('allplans').close(); state.openPlans = true; openRoom(room.id); });
+    box.appendChild(name);
+    for (const [who, sm] of rows) {
+      const k = room.id + '/' + who, open = opened.includes(k), p = planState(sm);
+      const row = document.createElement('div'); row.className = 'plan' + (open ? ' open' : '');
+      const head = document.createElement('div'); head.className = 'head';
+      head.title = open ? 'Click to collapse' : 'Click to see every step';
+      head.addEventListener('click', () => { setAllPlansOpen(open ? opened.filter(x => x !== k) : [...opened, k]); renderAllPlans(); });
+      const caret = document.createElement('span'); caret.className = 'caret'; caret.textContent = open ? '▾' : '▸';
+      const b = document.createElement('b'); b.textContent = who;
+      const s2 = document.createElement('span'); s2.className = 'sub';
+      const nextText = p.next ? `next: ${p.next.n}. ${p.next.text} (due ${clockText(new Date(p.next.due).getTime())}) · ` : '';
+      s2.textContent = (open ? '' : nextText) + planText(sm) + (sm.was_finish ? ` · first said ${clockText(new Date(sm.was_finish).getTime())}` : '') + (open ? ` · posted ${ago(sm.created)}` : '');
+      head.append(caret, b, planBadge(sm), s2);
+      row.appendChild(head);
+      if (open) planStepRows(row, sm, 'planstep');
+      box.appendChild(row); shown++;
+    }
+    list.appendChild(box);
+  }
+  if (!shown) { const n = document.createElement('div'); n.className = 'none'; n.textContent = behindOnly ? 'Nobody is behind. 🎉' : 'No computer has a timetable up. Ask for one from a room: 📅 Timetable.'; list.appendChild(n); }
+  list.parentElement.parentElement.scrollTop = scroll;
+}
+
+$('allplansbtn').addEventListener('click', () => { $('allplanslist').dataset.key = ''; renderAllPlans(); $('allplans').showModal(); });
+$('allplansbehind').addEventListener('change', renderAllPlans);
 
 function renderPlans() {
   const panel = $('planpanel'), me = state.me, room = state.room;
@@ -894,17 +1042,7 @@ function renderPlans() {
       head.appendChild(x);
     }
     box.appendChild(head);
-    if (open) for (const st of sm.steps) {
-      const due = new Date(st.due).getTime();
-      const isNext = p.next && p.next.n === st.n;
-      const late = st.done ? new Date(st.done).getTime() - due > 10 * 60000 : (isNext && p.state === 'behind');
-      const row = document.createElement('div'); row.className = 'step' + (st.done ? ' done' : '') + (late ? ' late' : '') + (isNext ? ' next' : '');
-      const what = document.createElement('div'); what.className = 'what'; what.textContent = `${st.done ? '✓' : '○'} ${st.n}. ${st.text}`;
-      if (st.note) what.title = st.note;
-      const when = document.createElement('span'); when.className = 'when';
-      when.textContent = st.done ? `done ${clockText(new Date(st.done).getTime())} (due ${clockText(due)})` : 'due ' + clockText(due);
-      row.append(what, when); box.appendChild(row);
-    }
+    if (open) planStepRows(box, sm, 'step');
     panel.appendChild(box);
   }
   if (room.archived || !state.members.length) return;
@@ -928,7 +1066,7 @@ function renderPlans() {
   ask.append(sel, input, go); panel.appendChild(ask);
   if (focused) { input.focus(); input.setSelectionRange(draft.length, draft.length); }
 }
-setInterval(() => { if (state.me) renderRoomExtras(); renderRooms(); }, 60000);  // "behind" moves with the clock
+setInterval(() => { if (state.me) renderRoomExtras(); renderRooms(); renderAllPlansButton(); }, 60000);  // "behind" moves with the clock
 
 // ---- the room's task list ----
 

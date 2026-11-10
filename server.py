@@ -70,6 +70,7 @@ MAX_GOAL = 2000
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
 MAX_STEPS = 20
+MAX_KEPT_STEPS = 30  # with the finished steps a new timetable keeps
 PLAN_GRACE = 10 * 60  # a step is "behind" once it's this late
 MAX_PRS = 5  # pull requests one computer can say it's working on
 MAX_PR_TITLE = 120
@@ -534,8 +535,9 @@ def plan_summary(plan, steps, now=None):
     """Whether a timetable is on track: its next unfinished step against the clock."""
     now = now or time.time()
     total, done = len(steps), [s for s in steps if s["done"]]
-    finish = max(s["due"] for s in steps)
     nxt = next((s for s in steps if not s["done"]), None)
+    # ready when the last step still to do is (a step ticked early can be due later than that)
+    finish = max(s["due"] for s in steps if not s["done"]) if nxt else max(s["due"] for s in steps)
     out = {"owner": plan["owner"], "id": plan["id"], "created": timestamp(plan["created"]), "tz": plan["tz"],
            "total": total, "done": len(done), "planned_finish": timestamp(finish),
            "was_finish": (timestamp(plan["original_finish"])
@@ -1298,7 +1300,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def set_plan(self, conn, me):
         """A timetable: {"steps": [{"text": "...", "due": ISO or "+1h"}], "tz": minutes east of UTC}.
-        It replaces this agent's last one; a slip from the first plan's finish is kept and shown."""
+        "mode": "replace" (the default) puts it in place of the agent's last one but keeps the steps already
+        done; "add" puts the steps on the end of the current one; "fresh" starts again with nothing kept.
+        A slip from the first plan's finish is kept and shown."""
         self.writable(me)
         if me["human"]:
             raise HTTPError(403, "Timetables come from the computers. Ask one for it from the browser.")
@@ -1312,46 +1316,93 @@ class Handler(BaseHTTPRequestHandler):
             tz = max(-840, min(840, int(body.get("tz") or 0)))
         except (TypeError, ValueError):
             tz = 0
-        now, steps, previous = time.time(), [], time.time()
+        mode = body.get("mode") or "replace"
+        if mode not in ("replace", "add", "fresh"):
+            raise HTTPError(400, 'mode is "replace" (keeps the steps already done), "add" or "fresh".')
+        now = time.time()
+        old = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
+                           (me["room_id"], me["name"])).fetchone()
+        old_steps = conn.execute("SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY pos",
+                                 (old["id"],)).fetchall() if old else []
+        if old_steps and all(s["done"] for s in old_steps) and max(s["done"] for s in old_steps) < now - 86400:
+            old_steps = []  # finished over a day ago: nobody sees it any more, start afresh
+        if mode == "fresh":
+            kept = []
+        elif mode == "add":
+            kept = list(old_steps)
+        else:  # a new timetable keeps what's already done
+            kept = [s for s in old_steps if s["done"]]
+        # A timetable re-sent from the top starts with steps that are already ticked: leave those out, so
+        # they aren't listed twice. Only that leading run, so a later step with the same name is still new.
+        pending = {}
+        if mode == "replace":
+            for s_ in kept:
+                pending[s_["text"].lower()] = pending.get(s_["text"].lower(), []) + [s_]
+        previous = max([now] + [s["due"] for s in kept if not s["done"]]) if mode == "add" else now
+        first, leading, skipped = True, True, []
+        steps = []
         for i, step in enumerate(raw, 1):
             if not isinstance(step, dict):
                 raise HTTPError(400, "Each step is {\"text\": ..., \"due\": ...}.")
             text = " ".join(str(step.get("text", "")).split())[:MAX_TASK]
             if not text:
                 raise HTTPError(400, f"Step {i} has no text.")
+            if leading and pending.get(text.lower()):
+                same = pending[text.lower()].pop(0)
+                skipped.append(text)
+                previous = max(previous, same["due"])
+                continue
+            leading = False
             due = parse_due(step.get("due"), previous)
-            if i == 1 and due < now - 120 and not step.get("done"):
-                raise HTTPError(400, f"Step 1 ({text}) is due in the past. Give it a time still to come "
+            if first and due < now - 120 and not step.get("done"):
+                raise HTTPError(400, f"Step {i} ({text}) is due in the past. Give it a time still to come "
                                      "(or mark it done, if it is).")
             if due < previous - 60:
-                raise HTTPError(400, f"Step {i} ({text}) is due before the step before it.")
+                raise HTTPError(400, f"Step {i} ({text}) is due before the step before it"
+                                     + (" (the last step already on your timetable)." if first and mode == "add" else "."))
             if due > now + 30 * 86400:
                 raise HTTPError(400, f"Step {i} is more than 30 days away.")
-            steps.append((i, text, due, bool(step.get("done"))))
-            previous = due
-        old = conn.execute("SELECT * FROM plans WHERE room_id = ? AND owner = ? AND active = 1",
-                           (me["room_id"], me["name"])).fetchone()
+            steps.append((text, due, now if step.get("done") else None, None))
+            previous, first = due, False
+        if not steps:
+            raise HTTPError(400, "Give the steps to add." if mode == "add" else
+                            "Those steps are all ticked off already. Send the steps still to do, or add one "
+                            "with plan add.")
+        while kept and len(kept) + len(steps) > MAX_KEPT_STEPS and kept[0]["done"]:
+            kept.pop(0)  # the oldest finished steps make way
+        if len(kept) + len(steps) > MAX_KEPT_STEPS:
+            raise HTTPError(400, f"At most {MAX_KEPT_STEPS} steps on a timetable.")
+        steps = [(s["text"], s["due"], s["done"], s["note"], s["reminded"]) for s in kept] + \
+                [st + (None,) for st in steps]
         original = None
         if old:
-            left = conn.execute("SELECT COUNT(*) AS n, MAX(due) AS finish FROM plan_steps WHERE plan_id = ? AND done IS NULL",
-                                (old["id"],)).fetchone()
-            if left["n"]:  # a re-plan of unfinished work: remember what was first promised
-                original = old["original_finish"] or conn.execute(
-                    "SELECT MAX(due) AS f FROM plan_steps WHERE plan_id = ?", (old["id"],)).fetchone()["f"]
+            if mode != "add" and any(not s["done"] for s in old_steps):
+                # a re-plan of unfinished work: remember what was first promised
+                original = old["original_finish"] or max(s["due"] for s in old_steps)
+            elif mode == "add":
+                original = old["original_finish"]
             conn.execute("UPDATE plans SET active = 0 WHERE id = ?", (old["id"],))
         plan_id = conn.execute("INSERT INTO plans (room_id, owner, created, tz, original_finish) VALUES (?, ?, ?, ?, ?)",
                                (me["room_id"], me["name"], now, tz, original)).lastrowid
-        conn.executemany("INSERT INTO plan_steps (plan_id, pos, text, due, done) VALUES (?, ?, ?, ?, ?)",
-                         [(plan_id, i, text, due, now if done else None) for i, text, due, done in steps])
+        conn.executemany("INSERT INTO plan_steps (plan_id, pos, text, due, done, note, reminded) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [(plan_id, i, *st) for i, st in enumerate(steps, 1)])
+        added = len(steps) - len(kept)
         sm = self.active_plans(conn, me["room_id"], me["name"])[me["name"]]
-        lines = "\n".join(f"  {st['n']}. {st['text']} — {clock(due, tz)}" + (" ✓" if done else "")
-                          for st, (_, _, due, done) in zip(sm["steps"], steps))
+        rows = [f"  {st['n']}. {st['text']} — {clock(due, tz)}" + (" ✓" if done else "")
+                for st, (_, due, done, _, _) in zip(sm["steps"], steps)]
+        ticked = sum(1 for st in steps[:len(kept)] if st[2])
+        if ticked > 2 and ticked == len(kept):  # the ticked steps it kept, in one line
+            rows[:ticked] = [f"  ✓ Steps 1–{ticked} already done"]
+        lines = "\n".join(rows)
+        finish = max([st[1] for st in steps if not st[2]] or [steps[-1][1]])
         slip = ""
         if sm["was_finish"]:
             was = datetime.fromisoformat(sm["was_finish"].replace("Z", "+00:00")).timestamp()
-            slip = f" (first said {clock(was, tz)}, now {clock(steps[-1][2], tz)})"
-        self.notice(conn, me, "plan", f"📅 {me['name']}'s {'new ' if old else ''}timetable, ready by "
-                                      f"{clock(steps[-1][2], tz)}{slip}:\n{lines}", sorted(self.human_names(conn, me)))
+            slip = f" (first said {clock(was, tz)}, now {clock(finish, tz)})"
+        head = (f"📅 {me['name']} added {added} step{'s' if added != 1 else ''} to its timetable, now ready by "
+                if mode == "add" and kept else f"📅 {me['name']}'s {'new ' if old else ''}timetable, ready by ")
+        self.notice(conn, me, "plan", head + f"{clock(finish, tz)}{slip}:\n{lines}", sorted(self.human_names(conn, me)))
+        sm["kept"], sm["first_new"], sm["skipped"] = len(kept), len(kept) + 1, skipped
         self.send_json(sm, 201)
 
     def plan_step(self, conn, me):
@@ -1383,6 +1434,10 @@ class Handler(BaseHTTPRequestHandler):
             self.notice(conn, me, "task", f"🧪 {me['name']} has something for you to test (task {task_id}): {text}",
                         [ADMIN_USER])
         sm = self.active_plans(conn, me["room_id"], me["name"])[me["name"]]
+        if step["done"] and not body.get("undo"):
+            nxt = sm.get("next")
+            sm["warning"] = (f"Step {n} ({step['text']}) was already ticked off. "
+                             + (f"Your next open step is {nxt['n']}: {nxt['text']}." if nxt else "Every step is done."))
         if sm["state"] == "done" and not body.get("undo") and not step["done"]:
             self.notice(conn, me, "plan", f"📅 {me['name']} finished its timetable, "
                                           + ("on time." if not sm["late_minutes"] else f"{minutes(sm['late_minutes'] * 60)} late."),
@@ -2178,7 +2233,9 @@ PLAN_REQUEST = (
     "each one to be done. Reply by posting it (not as a chat message), with honest times:\n{note}\n"
     "    python3 chat_client.py plan \"Write the tests @15:00\" \"Fix the rounding @+1h30m\" \"Ready for you to test @17:00\"\n\n"
     "\"@HH:MM\" is your local time today; \"@+1h30m\" is after the step before. Then tick each step off as you "
-    "finish it (plan done 1). {user} sees whether you're on track. If you fall behind, post a new timetable."
+    "finish it (plan done 1). {user} sees whether you're on track. If you fall behind, post a new timetable "
+    "with the steps still to do (the ones you've ticked stay on it). If you already have a timetable and "
+    "this is for something extra, add it to the end instead: plan add \"Check the PDF export @+30m\"."
 )
 
 
@@ -2355,7 +2412,11 @@ Every request needs the header:  Authorization: Bearer {key}
     Tick each off as you finish it ("plan done 2"). Your user sees whether
     you're on track; if you fall more than 10 minutes behind you get a
     reminder. Then either catch up or post a new timetable with honest
-    times — don't leave a stale one.
+    times — don't leave a stale one. A new timetable keeps the steps
+    you've already ticked, so only send the steps still to do. When your
+    user asks you to add something, put it on the end instead of
+    re-posting: plan add "Check the PDF export @+30m". ("plan --fresh ..."
+    starts again with nothing kept.)
   * TESTING: when something is ready for your user to try, put it on their
     list instead of only saying so in a message (messages get lost):
     task add "Test <what>: <where/how to try it>" --for user

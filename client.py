@@ -41,8 +41,10 @@ Then:
     python3 chat_client.py task retest ID       fixed after it failed a test: back to your user to try again
     python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
                                                 be done (@HH:MM your local time, @+1h30m after the step before,
-                                                @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one.
-    python3 chat_client.py plan --file FILE     the same, one "STEP @TIME" per line (- reads stdin)
+                                                @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one,
+                                                but keeps the steps you've ticked off (plan --fresh ... doesn't).
+    python3 chat_client.py plan add "STEP @TIME" ...   put more steps on the end of your timetable
+    python3 chat_client.py plan --file FILE     the same, one "STEP @TIME" per line (- reads stdin; also plan add --file)
     python3 chat_client.py plan done N [NOTE]   tick step N off;  plan undo N  unticks it
     python3 chat_client.py plan done N --test [HOW]   ...and put it on your user's list to test
     python3 chat_client.py plan                 your timetable and whether you're on track
@@ -76,6 +78,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: plan add "STEP @TIME": add to your timetable; a new timetable now keeps the steps you've ticked.
 # new: plan "STEP @15:00" ...: post a timetable (your user may ask for one); "plan done N" as you go.
 # new: task add "Test X: how" --for user: put something on your user's list to test; "task retest ID" after a fix.
 # new: pr: say which pull request you're working on ("pr" asks gh, or "pr 123"); your user sees it by your name.
@@ -410,7 +413,7 @@ def local(stamp):
     return (time.strftime("%H:%M", t) if t[:3] == time.localtime()[:3] else time.strftime("%a %d %b %H:%M", t))
 
 
-def due_time(text, previous):
+def due_time(text, previous, floor=None):
     """When a step is due, from "15:00", "+1h30m", "tomorrow 09:00" or "2026-11-12 14:00" (local time)."""
     text = text.strip().lower()
     m = re.fullmatch(r"\+\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?", text)
@@ -427,21 +430,23 @@ def due_time(text, previous):
     t = time.mktime((y, mo, d, int(m[2]), int(m[3]), 0, 0, 0, -1))
     if not m[1]:  # a bare time already past (or before the step before) means the next day
         extra = 0
-        while t < max(now - 3600, previous - 60) and extra < 7:
+        while t < max(now - 3600, (previous if floor is None else floor) - 60) and extra < 7:
             extra += 1
             t = time.mktime((y, mo, d + extra, int(m[2]), int(m[3]), 0, 0, 0, -1))
     return t
 
 
-def plan_steps(lines):
-    steps, previous = [], time.time()
+def plan_steps(lines, previous=None):
+    """The steps to send. With previous (plan add: the last step already on it), "+30m" chains after it,
+    but a bare 15:00 only rolls to tomorrow if 15:00 has passed (the server says if it's too early)."""
+    steps, floor, previous = [], (time.time() if previous else None), previous or time.time()
     for line in lines:
         if not line.strip():
             continue
         text, at, when = line.rpartition("@")
         if not at or not text.strip():
             sys.exit(f'Each step needs a time after "@", like "Write the tests @15:00". Not: {line!r}')
-        previous = due_time(when, previous)
+        previous, floor = due_time(when, previous, floor), None
         steps.append({"text": text.strip(), "due": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(previous))})
     if not steps:
         sys.exit('Give the steps: plan "Write the tests @15:00" "Ready to test @17:00"')
@@ -745,6 +750,8 @@ def main(args):
         test = "--test" in rest
         words = [w for w in rest[2:] if w != "--test"]
         sm = call("POST", "/plan/step", {"step": rest[1], "note": " ".join(words), "undo": rest[0] == "undo", "test": test})
+        if sm.get("warning"):
+            print(sm["warning"])
         show_plan(sm)
         if test:
             print("…and it's on your user's list to test.")
@@ -759,14 +766,33 @@ def main(args):
         else:
             print('You have no timetable. Post one: plan "Write the tests @15:00" "Ready to test @17:00"')
     elif cmd == "plan":
-        if rest[0] == "--file":
+        mode = "replace"
+        if rest[:1] == ["add"]:
+            mode, rest = "add", rest[1:]
+        elif rest[:1] == ["--fresh"]:
+            mode, rest = "fresh", rest[1:]
+        if rest[:1] == ["--file"]:
             source = sys.stdin if rest[1:] in ([], ["-"]) else open(rest[1], encoding="utf-8")
             lines = source.read().splitlines()
         else:
             lines = rest
+        start = None
+        if mode == "add":  # "+30m" is after the last step still to do
+            mine = call("GET", "/plans")["plans"].get(call("GET", "/me")["you"])
+            due = [calendar.timegm(time.strptime(st["due"], "%Y-%m-%dT%H:%M:%SZ"))
+                   for st in (mine or {}).get("steps", []) if not st["done"]]
+            start = max([time.time()] + due)
         offset = int(round(-(time.altzone if time.localtime().tm_isdst > 0 else time.timezone) / 60))
-        sm = call("POST", "/plan", {"steps": plan_steps(lines), "tz": offset})
-        print("Posted your timetable; your user can see it.")
+        sm = call("POST", "/plan", {"steps": plan_steps(lines, start), "tz": offset, "mode": mode})
+        if mode == "add":
+            print(f"Added to your timetable as step {sm.get('first_new', '?')} on; your user can see it.")
+        else:
+            print("Posted your timetable; your user can see it.")
+            if sm.get("kept"):
+                print(f"Kept the {sm['kept']} step{'s' if sm['kept'] != 1 else ''} you'd ticked off at the top, "
+                      f"so your new steps start at {sm['first_new']} (tick them off by these numbers).")
+            if sm.get("skipped"):
+                print("Already ticked, so not listed twice: " + "; ".join(sm["skipped"]))
         show_plan(sm)
     elif cmd == "plans":
         plans = call("GET", "/plans")["plans"]
