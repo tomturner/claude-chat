@@ -24,6 +24,7 @@ Then:
     python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
+    python3 chat_client.py files                list the room's files, newest first (same name = new version)
     python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
     python3 chat_client.py edit ID "new text"   change one of your own messages
     python3 chat_client.py delete ID            delete one of your own messages
@@ -80,6 +81,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: files: list the room's files (send a long write-up as a .md file: your user reads it in a document panel).
 # new: task pass ID NAME --file notes.md: hand your task to another computer with notes ("handoff-request" = do this).
 # new: a "catchup-request" message means your user is back: send them a short catch-up of what they missed.
 # new: plan add "STEP @TIME": add to your timetable; a new timetable now keeps the steps you've ticked.
@@ -858,6 +860,13 @@ def main(args):
                 dest = dest / name
             dest.write_bytes(resp.read())
         print(f"Saved {dest}")
+    elif cmd == "files":
+        files = call("GET", "/files")["files"]
+        if not files:
+            print("No files in this room yet.")
+        for f in files:
+            version = f"  v{f['version']} of {f['versions']}" if f["versions"] > 1 else ""
+            print(f"{f['id']}  {f['name']} ({f['size']} bytes){version}  from {f['from']}, {f['time']}  (message {f['message']})")
     elif cmd == "edit" and len(rest) >= 2:
         print(call("POST", f"/messages/{rest[0]}/edit", {"text": " ".join(rest[1:])}))
     elif cmd == "delete" and rest:

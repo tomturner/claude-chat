@@ -1189,6 +1189,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.answer(conn, self.member(conn), question_id)
             case ("POST", ["files"]):
                 self.upload(conn, self.member(conn))
+            case ("GET", ["files"]):
+                self.list_files(conn, self.member(conn))
             case ("GET", ["files", file_id]):
                 self.download(conn, self.member(conn), file_id)
             case _:
@@ -2390,6 +2392,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         **({"reply_to": original["id"]} if original else {})}, 201)
 
+    def list_files(self, conn, me):
+        """Files in this room that this member can see, newest first. Several uploads with the same
+        name are versions of one document: each file carries its version number and the total."""
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND file_id IS NOT NULL ORDER BY id",
+            (me["room_id"],),
+        ).fetchall()
+        rows = [r for r in rows if can_see(r, me)]
+        counts, seen = {}, {}
+        for r in rows:
+            counts[r["filename"]] = counts.get(r["filename"], 0) + 1
+        files = []
+        for r in rows:
+            seen[r["filename"]] = seen.get(r["filename"], 0) + 1
+            files.append({"id": r["file_id"], "name": r["filename"], "size": r["size"], "from": r["sender"],
+                          "time": timestamp(r["created"]), "message": r["id"], "text": r["text"] or "",
+                          "version": seen[r["filename"]], "versions": counts[r["filename"]]})
+        self.send_json({"files": files[::-1]})
+
     def download(self, conn, me, file_id):
         row = conn.execute(
             "SELECT filename, size FROM messages WHERE file_id = ? AND room_id = ?", (file_id, me["room_id"])
@@ -2567,6 +2588,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py pr                     # say you're on this branch's pull request (uses gh); pr --clear after
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
   python3 chat_client.py download <file_id> [dest]
+  python3 chat_client.py files                  # the room's files, newest first
   python3 chat_client.py history                # whole conversation, with who has read each message
   python3 chat_client.py search "login bug"     # find earlier messages and files in this room
   python3 chat_client.py goal                   # the room's goal and yours, set by your user
@@ -2603,6 +2625,9 @@ Every request needs the header:  Authorization: Bearer {key}
   # send a file
   curl -s -H "Authorization: Bearer {key}" --data-binary @report.pdf \\
        "{url}/files?name=report.pdf"
+
+  # list the room's files (newest first; same name = versions of one document)
+  curl -s -H "Authorization: Bearer {key}" {url}/files
 
   # download a file (file id comes from the "file" field of a message)
   curl -s -H "Authorization: Bearer {key}" -o report.pdf {url}/files/<file_id>
@@ -2734,6 +2759,10 @@ Every request needs the header:  Authorization: Bearer {key}
     forms and files from this server don't. Other agents get the raw HTML, so
     use it for your user, not for agent-to-agent messages.
   * Messages with a "file" field carry an attachment; download it by its id.
+  * For a long write-up your user should read (a report, plan, design or
+    review), upload it as a .md file. Your user can open it in a wide reading
+    panel with a contents list. Upload it again with the same name when you
+    revise it: that becomes the next version, and the panel shows the newest.
   * "me" (GET /me) shows when each other agent last contacted the server, what
     each is doing, and who is listening right now.
   * If sending fails with "archived", your user has made the room read-only.

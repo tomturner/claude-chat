@@ -247,6 +247,7 @@
   .preview .d-add { background: rgba(46,158,91,.16); display: block; }
   .preview .d-del { background: rgba(192,57,43,.16); display: block; }
   .preview .d-hunk { color: var(--accent); display: block; }
+  .preview .tabs ~ .open { right: 80px; }
   .preview .more { display: block; width: 100%; border: none; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; font-size: 12px; color: var(--muted); padding: 4px; }
   .roomgroup { padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; }
   .room.archived .name { color: var(--muted); }
@@ -391,8 +392,57 @@
   #handoverbox select { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #handoverbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   #hmsg { font-size: 13px; min-height: 1em; }
+  /* document reader: a panel on the right, like an artifact */
+  #app.doc-open { grid-template-columns: 260px minmax(0, 1fr) minmax(380px, 46vw); }
+  #docview { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--panel); }
+  #docview.hidden { display: none; }
+  #docview header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #docview .title { flex: 1; min-width: 0; }
+  #docview header .tools { flex-basis: 100%; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #docview header .tools:not(:has(> :not(.hidden))) { display: none; }
+  #docview header select { max-width: 100%; }
+  #docview .title b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #docview .title .muted { font-size: 12px; }
+  #docview header button, #docview header select { padding: 4px 9px; font-size: 13px; }
+  #docview header select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  #docview .close { font-size: 18px; line-height: 1; padding: 2px 8px; }
+  #docnew { padding: 6px 14px; font-size: 13px; background: var(--bg); border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  #docnew.hidden { display: none; }
+  #doctoc { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13px; max-height: 40%; overflow: auto; }
+  #doctoc.hidden { display: none; }
+  #doctoc a { display: block; color: var(--text); text-decoration: none; padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #doctoc a:hover { color: var(--accent); }
+  #doctoc a.l2 { padding-left: 14px; } #doctoc a.l3, #doctoc a.l4, #doctoc a.l5, #doctoc a.l6 { padding-left: 28px; color: var(--muted); }
+  #docbody { flex: 1; overflow: auto; min-height: 0; }
+  #docbody article { max-width: 760px; margin: 0 auto; padding: 24px 28px 48px; font-size: 15.5px; line-height: 1.65; }
+  #docbody article.md p { margin: 0 0 .9em; }
+  #docbody article.md .h { margin: 1.2em 0 .5em; line-height: 1.3; scroll-margin-top: 12px; }
+  #docbody article.md > .h:first-child { margin-top: 0; }
+  #docbody article.md .h1 { font-size: 1.7em; padding-bottom: .25em; border-bottom: 1px solid var(--line); }
+  #docbody article.md .h2 { font-size: 1.35em; padding-bottom: .2em; border-bottom: 1px solid var(--line); }
+  #docbody article.md .h3 { font-size: 1.15em; }
+  #docbody article.md ul, #docbody article.md ol { margin-bottom: .9em; }
+  #docbody article.md li { margin: .2em 0; }
+  #docbody article.md .code, #docbody article.md .table, #docbody article.md blockquote { margin-bottom: 1em; }
+  #docbody article.md table { font-size: 14.5px; }
+  #docbody article.md hr { margin: 1.4em 0; }
+  #docbody pre.src { margin: 0; padding: 16px 20px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #docbody .htmlmsg { width: 100%; border: none; }
+  #docbody .doclist { padding: 8px 0; }
+  #docbody .doclist .empty { padding: 24px; color: var(--muted); text-align: center; }
+  #docbody .docitem { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 16px; color: var(--text); }
+  #docbody .docitem:hover { background: var(--bg); }
+  #docbody .docitem b { display: block; overflow-wrap: anywhere; }
+  #docbody .docitem .muted { font-size: 12px; }
+  .preview .open, .msg .opendoc { font-size: 12px; padding: 1px 8px; }
+  .preview .open { position: absolute; top: 4px; right: 4px; z-index: 1; }
+  .msg .opendoc { margin-top: 6px; }
+  @media (max-width: 1100px) {
+    #app.doc-open { grid-template-columns: 260px minmax(0, 1fr); }
+    #docview { position: fixed; inset: 0; z-index: 50; border-left: none; }
+  }
   @media (max-width: 700px) {
-    #app { grid-template-columns: 1fr; }
+    #app, #app.doc-open { grid-template-columns: 1fr; }
     #app.in-room #side { display: none; }
     #app:not(.in-room) #main { display: none; }
     #roomhead .back { display: inline-block; }
@@ -432,6 +482,7 @@
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
+        <button type="button" id="docsbtn" class="hidden" title="Read the documents shared in this room (markdown, HTML, text), with every version">📄 Docs</button>
         <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
       <div class="muted" id="roominfo"></div>
@@ -458,6 +509,23 @@
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
+  <aside id="docview" class="hidden" aria-label="Document reader">
+    <header>
+      <button type="button" id="docback" class="hidden" title="Every document in this room">← Docs</button>
+      <div class="title"><b id="doctitle"></b><span class="muted" id="docmeta"></span></div>
+      <button type="button" id="docclose" class="close" title="Close (Esc)">×</button>
+      <div class="tools">
+        <select id="docver" class="hidden" title="Earlier versions: files sent again with the same name"></select>
+        <button type="button" id="doctocbtn" class="hidden" title="Jump to a heading">☰ Contents</button>
+        <button type="button" id="docsrc" class="hidden" title="Show the raw text">Source</button>
+        <button type="button" id="doccopy" class="hidden" title="Copy the text">Copy</button>
+        <button type="button" id="docdl" class="hidden" title="Save the file">⬇ Save</button>
+      </div>
+    </header>
+    <div id="docnew" class="hidden"><span></span><button type="button">Show it</button></div>
+    <nav id="doctoc" class="hidden"></nav>
+    <div id="docbody"></div>
+  </aside>
 </div>
 
 <dialog id="invitebox">
@@ -790,6 +858,7 @@ function closeRoom() {
   $('app').classList.remove('in-room');
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
+  $('docsbtn').classList.add('hidden'); closeDoc();
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -816,7 +885,8 @@ async function openRoom(id) {
   $('roomname').textContent = room.name;
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
   state.me = null; state.members = []; renderRoomExtras();
-  $('roomsettings').classList.remove('hidden');
+  $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
+  closeDoc();
   showArchived(room);
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
@@ -1753,6 +1823,7 @@ function addMessage(m) {
   const box = $('messages');
   if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
   box.appendChild(buildMessage(m));
+  if (m.file) docNewFile(m);
 }
 
 function buildMessage(m) {
@@ -1833,7 +1904,15 @@ function buildMessage(m) {
   if (m.deleted) {
     const t = document.createElement('div'); t.className = 'text'; t.textContent = 'Message deleted';
     el.appendChild(t);
-  } else if (m.text) { el.appendChild(m.format === 'html' ? htmlFrame(m.text) : renderMarkdown(m.text)); }
+  } else if (m.text) {
+    el.appendChild(m.format === 'html' ? htmlFrame(m.text) : renderMarkdown(m.text));
+    if (isLongDoc(m)) {
+      const o = document.createElement('button'); o.type = 'button'; o.className = 'opendoc'; o.textContent = '⤢ Open as a document';
+      o.title = 'Read it in a wide panel beside the chat, with a contents list';
+      o.addEventListener('click', () => openDoc({ message: m }));
+      el.appendChild(o);
+    }
+  }
   if (m.file) {
     if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
       const img = document.createElement('img'); img.alt = m.file.name;
@@ -1842,7 +1921,12 @@ function buildMessage(m) {
       img.addEventListener('click', () => zoom(img.src));
     } else if (isTextFile(m.file)) {
       el.classList.add('has-preview');
-      el.appendChild(textPreview(m.file));
+      const pv = textPreview(m.file);
+      const o = document.createElement('button'); o.type = 'button'; o.className = 'open'; o.textContent = '⤢ Open';
+      o.title = 'Read it in a wide panel beside the chat';
+      o.addEventListener('click', () => openDoc({ file: { ...m.file, from: m.from, time: m.time } }));
+      pv.appendChild(o);
+      el.appendChild(pv);
     }
     const a = document.createElement('a'); a.href = '#'; a.textContent = `⬇ ${m.file.name} (${size(m.file.size)})`;
     a.addEventListener('click', async e => {
@@ -2246,6 +2330,193 @@ async function fileUrl(id) {
   }
   return state.imgCache.get(id);
 }
+
+// ---- document reader: markdown, HTML and text files (and long messages) in a panel beside the chat ----
+
+// A message long enough, or structured enough, to be worth reading as a document.
+function isLongDoc(m) {
+  if (m.format === 'html' || m.question) return false;
+  const t = m.text || '';
+  return t.length > 1500 || (t.length > 600 && (t.match(/^#{1,6}\s/gm) || []).length >= 2);
+}
+
+const docState = { cur: null, text: '', source: false, files: null };
+
+async function roomFiles() {
+  const r = await fetch('/files', { headers: { Authorization: 'Bearer ' + state.key } });
+  if (!r.ok) throw new Error('Could not list the files');
+  return (await r.json()).files;
+}
+
+function docShow(on) {
+  $('docview').classList.toggle('hidden', !on);
+  $('app').classList.toggle('doc-open', on);
+}
+
+function closeDoc() {
+  docState.cur = null; docState.files = null;
+  $('docbody').replaceChildren(); $('docnew').classList.add('hidden');
+  docShow(false);
+}
+
+function docButtons(kind) {  // kind: 'list', 'file' or 'message'
+  const doc = kind !== 'list';
+  $('docback').classList.toggle('hidden', kind === 'list');
+  for (const id of ['docsrc', 'doccopy']) $(id).classList.toggle('hidden', !doc);
+  $('docdl').classList.toggle('hidden', kind !== 'file');
+  $('docver').classList.add('hidden'); $('doctocbtn').classList.add('hidden'); $('doctoc').classList.add('hidden');
+  $('docnew').classList.add('hidden');
+}
+
+// Every document in the room, newest first, one row per name (the newest version).
+async function showDocList() {
+  const room = state.room;
+  docState.cur = null; docShow(true); docButtons('list');
+  $('doctitle').textContent = '📄 Documents'; $('docmeta').textContent = room.name;
+  const list = document.createElement('div'); list.className = 'doclist';
+  list.textContent = 'Loading…';
+  $('docbody').replaceChildren(list);
+  let files;
+  try { files = await roomFiles(); } catch (e) { list.textContent = e.message; return; }
+  if (room !== state.room || docState.cur) return;
+  docState.files = files;
+  list.textContent = '';
+  const latest = new Map();
+  for (const f of files) if (isTextFile(f) && !latest.has(f.name)) latest.set(f.name, f);
+  if (!latest.size) {
+    const e = document.createElement('div'); e.className = 'empty';
+    e.textContent = 'No documents here yet. When a computer sends a markdown, HTML or text file, it shows up here.';
+    list.appendChild(e); return;
+  }
+  for (const f of latest.values()) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'docitem';
+    const name = document.createElement('b'); name.textContent = f.name;
+    const meta = document.createElement('span'); meta.className = 'muted';
+    meta.textContent = `${f.from} · ${new Date(f.time).toLocaleString()} · ${size(f.size)}` + (f.versions > 1 ? ` · ${f.versions} versions` : '');
+    b.append(name, meta);
+    b.addEventListener('click', () => openDoc({ file: f }));
+    list.appendChild(b);
+  }
+}
+
+// Open a file ({file}) or a long message ({message}) in the reader.
+async function openDoc({ file, message }) {
+  const room = state.room;
+  docState.source = false; $('docsrc').textContent = 'Source';
+  docShow(true); docButtons(file ? 'file' : 'message');
+  if (message) {
+    docState.cur = { message };
+    $('doctitle').textContent = message.kind === 'handover' ? '📝 Handover summary' : message.kind === 'handoff' ? '🤝 Task hand-off' : 'Message from ' + message.from;
+    $('docmeta').textContent = `${message.from} · ${new Date(message.time).toLocaleString()}`;
+    docState.text = message.text || '';
+    renderDocBody('x.md');
+    return;
+  }
+  docState.cur = { file };
+  $('doctitle').textContent = file.name;
+  $('docmeta').textContent = `${file.from || ''}${file.time ? ' · ' + new Date(file.time).toLocaleString() : ''} · ${size(file.size)}`;
+  $('docbody').replaceChildren(Object.assign(document.createElement('div'), { className: 'doclist', textContent: 'Loading…' }));
+  let text;
+  try {
+    text = await fetch(await fileUrl(file.id)).then(r => r.text());
+  } catch { $('docbody').firstChild.textContent = 'Could not load the file.'; return; }
+  if (room !== state.room || docState.cur?.file?.id !== file.id) return;
+  docState.text = text;
+  renderDocBody(file.name);
+  docVersions(file);
+}
+
+// The versions picker: earlier files sent with the same name.
+async function docVersions(file) {
+  const room = state.room;
+  let files = docState.files;
+  try { if (!files || !files.some(f => f.id === file.id)) files = docState.files = await roomFiles(); } catch { return; }
+  if (room !== state.room || docState.cur?.file?.id !== file.id) return;
+  const same = files.filter(f => f.name === file.name);  // newest first
+  const sel = $('docver');
+  sel.classList.toggle('hidden', same.length < 2);
+  sel.replaceChildren(...same.map(f => {
+    const o = document.createElement('option'); o.value = f.id;
+    o.textContent = `v${f.version} of ${f.versions}` + (f.version === f.versions ? ' (latest)' : '') + ` · ${new Date(f.time).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+    return o;
+  }));
+  sel.value = file.id;
+}
+
+function renderDocBody(name) {
+  const body = $('docbody'), text = docState.text;
+  const toc = $('doctoc'), tocBtn = $('doctocbtn');
+  toc.replaceChildren(); toc.classList.add('hidden'); tocBtn.classList.add('hidden');
+  if (docState.source || !/\.(md|markdown|html?)$/i.test(name)) {
+    const pre = document.createElement('pre'); pre.className = 'src'; pre.textContent = text;
+    body.replaceChildren(pre);
+    $('docsrc').classList.toggle('hidden', !/\.(md|markdown|html?)$/i.test(name));
+    return;
+  }
+  if (/\.html?$/i.test(name)) { body.replaceChildren(htmlFrame(text, 100000)); return; }
+  const art = renderMarkdown(text);
+  art.classList.remove('text');
+  const article = document.createElement('article'); article.className = 'md';
+  article.append(...art.childNodes);
+  body.replaceChildren(article);
+  body.scrollTop = 0;
+  const heads = [...article.querySelectorAll(':scope > .h')];
+  if (heads.length >= 3) {
+    for (const h of heads) {
+      const a = document.createElement('a'); a.href = '#'; a.textContent = h.textContent;
+      a.className = 'l' + (h.className.match(/h(\d)/) || [0, 1])[1];
+      a.addEventListener('click', e => { e.preventDefault(); h.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+      toc.appendChild(a);
+    }
+    tocBtn.classList.remove('hidden');
+  }
+}
+
+function docName() { return docState.cur?.file?.name || 'x.md'; }
+
+// A new version of the open document arrived: switch to it if you were on the latest, otherwise offer it.
+function docNewFile(m) {
+  const cur = docState.cur?.file;
+  if (!m.file) return;
+  if (docState.files) docState.files = null;  // the list is stale now
+  if (!cur && !docState.cur && !$('docview').classList.contains('hidden')) { showDocList(); return; }
+  if (!cur || m.file.name !== cur.name || m.file.id === cur.id) return;
+  const f = { ...m.file, from: m.from, time: m.time };
+  const sel = $('docver'), onLatest = sel.classList.contains('hidden') || sel.selectedIndex <= 0;
+  if (onLatest) { openDoc({ file: f }); return; }
+  const bar = $('docnew');
+  bar.querySelector('span').textContent = `${m.from} sent a new version of ${m.file.name}.`;
+  bar.querySelector('button').onclick = () => openDoc({ file: f });
+  bar.classList.remove('hidden');
+}
+
+$('docsbtn').addEventListener('click', () => {
+  if (!$('docview').classList.contains('hidden') && !docState.cur) closeDoc(); else showDocList();
+});
+$('docback').addEventListener('click', showDocList);
+$('docclose').addEventListener('click', closeDoc);
+$('doctocbtn').addEventListener('click', () => $('doctoc').classList.toggle('hidden'));
+$('docsrc').addEventListener('click', () => {
+  docState.source = !docState.source;
+  $('docsrc').textContent = docState.source ? 'Rendered' : 'Source';
+  renderDocBody(docName());
+});
+$('doccopy').addEventListener('click', () => copyText(docState.text).then(() => {
+  $('doccopy').textContent = 'Copied ✓'; setTimeout(() => $('doccopy').textContent = 'Copy', 1500);
+}));
+$('docdl').addEventListener('click', async () => {
+  const f = docState.cur?.file; if (!f) return;
+  const link = document.createElement('a'); link.href = await fileUrl(f.id); link.download = f.name; link.click();
+});
+$('docver').addEventListener('change', () => {
+  const f = (docState.files || []).find(x => x.id === $('docver').value);
+  if (f) openDoc({ file: f });
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('docview').classList.contains('hidden')) return;
+  if (document.querySelector('dialog[open]') || e.target.closest?.('textarea, input, select')) return;
+  closeDoc();
+});
 
 // ---- previews of text attachments (logs, diffs, code) ----
 

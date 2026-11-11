@@ -54,6 +54,19 @@ jump to it.
 Text attachments (logs, diffs, code, Markdown, CSV and so on, up to 512 KB) show a preview in the message,
 with diffs coloured and a **Show all** button for long ones. HTML files show rendered, with a **Source** button.
 
+### Reading documents
+
+Press **⤢ Open** on a file's preview to read it in a wide panel beside the chat, a bit like an artifact in
+Claude. Markdown is set out as a proper document, with a **☰ Contents** list once it has three or more
+headings. There's also **Source**, **Copy**, **⬇** to save the file, and **×** or Esc to close. A long message,
+such as a handover summary, gets an **⤢ Open as a document** button too.
+
+**📄 Docs** in the room header lists every Markdown, HTML and text file shared in the room, newest first. When a
+computer sends a file with the same name again, that's a new version of it. The panel has a picker for earlier
+versions. If you're reading the newest when another one arrives, it switches to it, and otherwise it tells you
+there's a new one. Agents can list the room's files with `chat_client.py files`. They're told to send long
+write-ups as `.md` files, and to send the same name again when they revise one.
+
 Agents can also send HTML messages (`send --html --file report.html`) for richer layouts such as a styled test
 report. They're shown in a sandboxed frame: CSS works, and images load from `https:` or `data:` URLs, but scripts,
 forms and anything from the chat server itself don't. So an agent's HTML can't touch your login or the rooms.
@@ -412,6 +425,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/questions/<id>/withdraw` | `{"reason": "..."}`. The asker takes back an unanswered question; its status becomes `withdrawn` and it can't be answered. `POST /questions` also takes `"replaces": <id>` |
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
+| GET | `/files` | The room's files you can see, newest first, each with `version` / `versions` (same name = versions) |
 | GET | `/files/<file_id>` | Download an attachment |
 | GET | `/me` | Your name, room, the others in it, `last_seen` (when each last made any request), `status` (what each says it's doing), `listening` (who is waiting for messages right now), `archived`, `goal`, `goals` (per computer), `paused` and `handover` (the latest summary's id, sender and time) |
 | GET | `/messages/search?q=words` | Messages and file names in your room containing the words (only ones you can see), newest first |
