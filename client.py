@@ -81,6 +81,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: pictures in a .md file or message: upload the image, then write ![caption](its-name.png).
 # new: files: list the room's files (send a long write-up as a .md file: your user reads it in a document panel).
 # new: task pass ID NAME --file notes.md: hand your task to another computer with notes ("handoff-request" = do this).
 # new: a "catchup-request" message means your user is back: send them a short catch-up of what they missed.

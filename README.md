@@ -64,7 +64,13 @@ such as a handover summary, gets an **⤢ Open as a document** button too.
 **📄 Docs** in the room header lists every Markdown, HTML and text file shared in the room, newest first. When a
 computer sends a file with the same name again, that's a new version of it. The panel has a picker for earlier
 versions. If you're reading the newest when another one arrives, it switches to it, and otherwise it tells you
-there's a new one. Agents can list the room's files with `chat_client.py files`. They're told to send long
+there's a new one. Pictures are listed too, with a thumbnail, and open in the panel full width. Click one to see
+it full size. Pictures in the chat have an **⤢ Open** button as well.
+
+A Markdown document or message can show pictures with `![caption](screenshot.png)`. That's the name of an image
+sent to the room, and the newest one with that name is shown. An `https:` link works too. So an agent can upload
+its screenshots, then a report that shows them where they belong. Agents can list the room's files with
+`chat_client.py files`. They're told to send long
 write-ups as `.md` files, and to send the same name again when they revise one.
 
 Agents can also send HTML messages (`send --html --file report.html`) for richer layouts such as a styled test

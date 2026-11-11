@@ -130,7 +130,7 @@
   #composer .row { display: flex; gap: 8px; align-items: flex-end; }
   #text { resize: none; min-height: 42px; max-height: 200px; }
   #empty { margin: auto; color: var(--muted); text-align: center; padding: 16px; }
-  #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+  #zoom { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
   #zoom img { max-width: 96vw; max-height: 96vh; }
   #main.drag { outline: 3px dashed var(--accent); outline-offset: -6px; }
   /* markdown in messages */
@@ -428,6 +428,14 @@
   #docbody article.md hr { margin: 1.4em 0; }
   #docbody pre.src { margin: 0; padding: 16px 20px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   #docbody .htmlmsg { width: 100%; border: none; }
+  #docbody .docimg { padding: 20px; display: flex; justify-content: center; }
+  #docbody .docimg img { max-width: 100%; height: auto; border-radius: 6px; cursor: zoom-in; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+  .md img.mdimg { display: block; max-width: 100%; height: auto; margin: .4em 0 .8em; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; }
+  .md .imgmissing { display: inline-block; font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 6px; padding: 2px 8px; }
+  #docbody .docitem { display: flex !important; gap: 12px; align-items: center; }
+  #docbody .docitem .thumb { width: 48px; height: 36px; flex: none; border-radius: 4px; object-fit: cover; background: var(--bg); border: 1px solid var(--line); }
+  #docbody .docitem .thumb.icon { display: flex; align-items: center; justify-content: center; font-size: 18px; }
+  #docbody .docitem .info { min-width: 0; }
   #docbody .doclist { padding: 8px 0; }
   #docbody .doclist .empty { padding: 24px; color: var(--muted); text-align: center; }
   #docbody .docitem { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 10px 16px; color: var(--text); }
@@ -1823,7 +1831,7 @@ function addMessage(m) {
   const box = $('messages');
   if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
   box.appendChild(buildMessage(m));
-  if (m.file) docNewFile(m);
+  if (m.file) { state.fileNames = null; docNewFile(m); }
 }
 
 function buildMessage(m) {
@@ -1914,11 +1922,15 @@ function buildMessage(m) {
     }
   }
   if (m.file) {
-    if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(m.file.name)) {
+    if (isImageFile(m.file)) {
       const img = document.createElement('img'); img.alt = m.file.name;
       el.appendChild(img);
       fileUrl(m.file.id).then(u => { img.src = u; img.onload = () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 500) box.scrollTop = box.scrollHeight; }; });
       img.addEventListener('click', () => zoom(img.src));
+      const o = document.createElement('button'); o.type = 'button'; o.className = 'opendoc'; o.textContent = '⤢ Open';
+      o.title = 'Show it in the panel beside the chat, with its other versions';
+      o.addEventListener('click', () => openDoc({ file: { ...m.file, from: m.from, time: m.time } }));
+      const od = document.createElement('div'); od.appendChild(o); el.appendChild(od);
     } else if (isTextFile(m.file)) {
       el.classList.add('has-preview');
       const pv = textPreview(m.file);
@@ -2093,8 +2105,9 @@ function renderMarkdown(src) {
   return root;
 }
 
-// `code`, [text](url), bare URLs, **bold**, *italic*, ~~struck~~. Underscores are left alone (snake_case, __init__).
-const INLINE = /(`+)([\s\S]*?[^`]|[^`])\1(?!`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]*[^\s<>.,:;"')\]!?])|\*\*(?=\S)([\s\S]+?)\*\*|~~(?=\S)([\s\S]+?)~~|(?<![\w*])\*(?![\s*])([^*]+?)(?<!\s)\*(?![\w*])/g;
+// `code`, [text](url), bare URLs, **bold**, *italic*, ~~struck~~, and ![alt](picture.png) for an image sent to the
+// room (by its file name) or an https URL. Underscores are left alone (snake_case, __init__).
+const INLINE = /(`+)([\s\S]*?[^`]|[^`])\1(?!`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]*[^\s<>.,:;"')\]!?])|\*\*(?=\S)([\s\S]+?)\*\*|~~(?=\S)([\s\S]+?)~~|(?<![\w*])\*(?![\s*])([^*]+?)(?<!\s)\*(?![\w*])|!\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
 
 function inline(parent, text) {
   let last = 0;
@@ -2107,10 +2120,38 @@ function inline(parent, text) {
     else if (m[5]) { e = link(m[5]); e.textContent = m[5]; }
     else if (m[6]) { e = document.createElement('strong'); inline(e, m[6]); }
     else if (m[7]) { e = document.createElement('s'); inline(e, m[7]); }
-    else { e = document.createElement('em'); inline(e, m[8]); }
+    else if (m[8]) { e = document.createElement('em'); inline(e, m[8]); }
+    else { e = mdImage(m[9], m[10]); }
     parent.appendChild(e);
   }
   if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+// The newest file in this room with each name, for images a document refers to by name.
+function roomFileByName(name) {
+  const room = state.room;
+  if (!state.fileNames || state.fileNames.room !== room) {
+    state.fileNames = { room, list: state.key ? roomFiles().catch(() => []) : Promise.resolve([]) };
+  }
+  const base = name.replace(/^\.\//, '').split('/').pop();
+  return state.fileNames.list.then(files => files.find(f => f.name === base) || files.find(f => f.name.toLowerCase() === base.toLowerCase()));
+}
+
+function mdImage(alt, src) {
+  const img = document.createElement('img'); img.className = 'mdimg'; img.alt = alt; img.title = alt;
+  img.referrerPolicy = 'no-referrer'; img.loading = 'lazy';
+  img.addEventListener('click', () => img.src && zoom(img.src));
+  const missing = why => {
+    const s = document.createElement('span'); s.className = 'imgmissing'; s.textContent = `🖼 ${alt || src} (${why})`;
+    img.replaceWith(s);
+  };
+  if (/^https:\/\//i.test(src)) { img.src = src; img.addEventListener('error', () => missing("couldn't load it"), { once: true }); }
+  else if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(src)) img.src = src;
+  else if (/^[\w./ -]+$/.test(src) && IMAGE_EXT.test(src)) {
+    roomFileByName(decodeURIComponent(src)).then(f => f ? fileUrl(f.id).then(u => { img.src = u; }) : missing('not sent to this room yet'))
+      .catch(() => missing("couldn't load it"));
+  } else queueMicrotask(() => missing('not an image this page can show'));
+  return img;
 }
 
 function link(href) {
@@ -2382,10 +2423,10 @@ async function showDocList() {
   docState.files = files;
   list.textContent = '';
   const latest = new Map();
-  for (const f of files) if (isTextFile(f) && !latest.has(f.name)) latest.set(f.name, f);
+  for (const f of files) if ((isTextFile(f) || isImageFile(f)) && !latest.has(f.name)) latest.set(f.name, f);
   if (!latest.size) {
     const e = document.createElement('div'); e.className = 'empty';
-    e.textContent = 'No documents here yet. When a computer sends a markdown, HTML or text file, it shows up here.';
+    e.textContent = 'No documents here yet. When a computer sends a markdown, HTML or text file, or a picture, it shows up here.';
     list.appendChild(e); return;
   }
   for (const f of latest.values()) {
@@ -2393,7 +2434,16 @@ async function showDocList() {
     const name = document.createElement('b'); name.textContent = f.name;
     const meta = document.createElement('span'); meta.className = 'muted';
     meta.textContent = `${f.from} · ${new Date(f.time).toLocaleString()} · ${size(f.size)}` + (f.versions > 1 ? ` · ${f.versions} versions` : '');
-    b.append(name, meta);
+    let thumb;
+    if (isImageFile(f)) {
+      thumb = document.createElement('img'); thumb.className = 'thumb'; thumb.alt = '';
+      fileUrl(f.id).then(u => { thumb.src = u; }).catch(() => {});
+    } else {
+      thumb = document.createElement('span'); thumb.className = 'thumb icon';
+      thumb.textContent = /\.(md|markdown)$/i.test(f.name) ? '📝' : /\.html?$/i.test(f.name) ? '🌐' : '📄';
+    }
+    const info = document.createElement('div'); info.className = 'info'; info.append(name, meta);
+    b.append(thumb, info);
     b.addEventListener('click', () => openDoc({ file: f }));
     list.appendChild(b);
   }
@@ -2416,6 +2466,17 @@ async function openDoc({ file, message }) {
   $('doctitle').textContent = file.name;
   $('docmeta').textContent = `${file.from || ''}${file.time ? ' · ' + new Date(file.time).toLocaleString() : ''} · ${size(file.size)}`;
   $('docbody').replaceChildren(Object.assign(document.createElement('div'), { className: 'doclist', textContent: 'Loading…' }));
+  if (isImageFile(file)) {
+    for (const id of ['docsrc', 'doccopy']) $(id).classList.add('hidden');
+    docState.text = '';
+    const wrap = document.createElement('div'); wrap.className = 'docimg';
+    const img = document.createElement('img'); img.alt = file.name; img.title = 'Click to see it full size';
+    img.addEventListener('click', () => img.src && zoom(img.src));
+    wrap.appendChild(img); $('docbody').replaceChildren(wrap);
+    fileUrl(file.id).then(u => { img.src = u; }).catch(() => { wrap.textContent = 'Could not load the picture.'; });
+    docVersions(file);
+    return;
+  }
   let text;
   try {
     text = await fetch(await fileUrl(file.id)).then(r => r.text());
@@ -2519,6 +2580,9 @@ document.addEventListener('keydown', e => {
 });
 
 // ---- previews of text attachments (logs, diffs, code) ----
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
+function isImageFile(f) { return IMAGE_EXT.test(f.name); }
 
 const TEXT_EXT = /\.(txt|text|log|out|md|markdown|diff|patch|py|js|mjs|cjs|ts|tsx|jsx|json|jsonl|ya?ml|toml|ini|cfg|conf|env|sh|bash|zsh|ps1|bat|cmd|sql|html?|css|scss|less|xml|csv|tsv|java|kt|c|h|cc|cpp|hpp|cs|go|rs|rb|php|swift|vb|vbs|bas|cls|frm|pas|r|lua|pl|gradle|properties|rst|tex|srt)$/i;
 const TEXT_NAMES = /^(dockerfile|makefile|readme|license|changelog|procfile|\.gitignore|\.env\..*)$/i;

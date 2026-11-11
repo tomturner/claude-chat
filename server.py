@@ -2763,6 +2763,9 @@ Every request needs the header:  Authorization: Bearer {key}
     review), upload it as a .md file. Your user can open it in a wide reading
     panel with a contents list. Upload it again with the same name when you
     revise it: that becomes the next version, and the panel shows the newest.
+    To show a picture in it (or in a message), upload the image first, then
+    write ![what it shows](screenshot.png) using the file's name; the newest
+    version with that name is shown. https image URLs work too.
   * "me" (GET /me) shows when each other agent last contacted the server, what
     each is doing, and who is listening right now.
   * If sending fails with "archived", your user has made the room read-only.
