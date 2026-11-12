@@ -2245,6 +2245,7 @@ function answerBox(m, el) {
   const row = document.createElement('div'); row.className = 'row';
   const area = document.createElement('textarea'); area.rows = 1;
   area.placeholder = quick.length ? 'Or type a different answer…' : 'Type your answer…';
+  area.addEventListener('input', () => { area.style.height = 'auto'; area.style.height = Math.min(area.scrollHeight + 2, 300) + 'px'; });
   area.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(area.value); }
   });
@@ -2996,32 +2997,53 @@ function renderPending() {
   });
 }
 
-// Every paste while a room is open ends up in the message box, wherever the focus is.
-// Text wins over files: dictation tools and many apps put text *and* an image or file on the clipboard,
-// and only a clipboard with no real text (a screenshot, or files copied in Finder) becomes an attachment.
-document.addEventListener('paste', e => {
-  if (!state.room || !e.clipboardData) return;
-  if (e.target !== $('text') && e.target.closest?.('input, textarea, [contenteditable]')) return;  // another field (e.g. editing a message)
-  const cd = e.clipboardData;
+// We handle every paste ourselves rather than leaving it to the browser. Dictation tools such as Wispr Flow
+// paste by putting text on the clipboard *with* other things (an image, a file, rich text), and the browser's
+// own paste can drop the text then. Text wins over files: only a clipboard with no real text (a screenshot,
+// or files copied in Finder) becomes an attachment. A paste into another text box (an answer, an edit, the
+// search) goes into that box; anywhere else while a room is open, it goes into the message box.
+function clipboardText(cd) {
   const text = cd.getData('text/plain');
+  if (text) return text;
+  const html = cd.getData('text/html');  // some apps only offer rich text
+  return html ? new DOMParser().parseFromString(html, 'text/html').body.innerText || '' : '';
+}
+
+function textField(el) {
+  const f = el?.closest?.('textarea, input, [contenteditable=""], [contenteditable="true"]');
+  if (!f || f.disabled || f.readOnly) return null;
+  if (f.tagName === 'INPUT' && !/^(text|search|url|email|tel|password|number)$/i.test(f.type)) return null;
+  return f;
+}
+
+document.addEventListener('paste', e => {
+  if (!e.clipboardData) return;
+  const field = textField(e.target) || textField(document.activeElement);
+  const main = !field || field === $('text');
+  if (main && !state.room) return;
+  const cd = e.clipboardData;
+  const text = clipboardText(cd);
   const files = [...cd.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
   // Finder puts the file names on the clipboard as text alongside the files themselves.
   const justNames = files.length && text.split(/\r?\n/).filter(Boolean).every(l => files.some(f => f.name === l.trim()));
-  e.preventDefault();
   if (files.length && (!text.trim() || justNames)) {
+    if (!main) return;  // only the message box takes attachments; leave anything else to the browser
+    e.preventDefault();
     files.forEach(addPending);
     $('text').focus();
   } else if (text) {
-    insertText(text);
+    e.preventDefault();
+    insertText(text, main ? $('text') : field);
   }
 });
 
-function insertText(text) {
-  const box = $('text');
+function insertText(text, box = $('text')) {
+  if (box.tagName === 'INPUT') text = text.replace(/\s*\r?\n\s*/g, ' ');  // one-line boxes
   box.focus();
   // execCommand keeps Cmd/Ctrl+Z working; setRangeText is the fallback if a browser drops it.
   if (!document.execCommand('insertText', false, text)) {
-    box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
+    if (box.isContentEditable) box.append(text);
+    else box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
   }
   box.dispatchEvent(new Event('input'));
 }
