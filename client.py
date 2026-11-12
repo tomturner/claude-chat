@@ -18,6 +18,8 @@ Then:
     python3 chat_client.py send --handover --file F   send a handover summary of the room
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
+    python3 chat_client.py notify "TEXT"        pop up a notification for your user, in any room (sparingly:
+                                                finished, blocked, or need a decision; details go in the room)
     python3 chat_client.py pr                   say you're working on this branch's pull request (asks gh)
     python3 chat_client.py pr REF ["TITLE"]     or name it: 123, #123, repo#123 or its URL
     python3 chat_client.py pr --add REF ["TITLE"]   one more you're working on
@@ -81,6 +83,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: notify "TEXT": pop up a notification for your user wherever they are (only when you really need them).
 # new: pictures in a .md file or message: upload the image, then write ![caption](its-name.png).
 # new: files: list the room's files (send a long write-up as a .md file: your user reads it in a document panel).
 # new: task pass ID NAME --file notes.md: hand your task to another computer with notes ("handoff-request" = do this).
@@ -831,6 +834,12 @@ def main(args):
             sys.exit('Usage: status "what you\'re doing"   or   status --clear')
         result = call("POST", "/status", {"text": text})
         print(f"Status: {result['status']}" if result["status"] else "Status cleared.")
+    elif cmd == "notify":
+        text = " ".join(rest)
+        if not text:
+            sys.exit('Usage: notify "Build finished: 2 tests fail, need you"')
+        call("POST", "/notify", {"text": text})
+        print("Sent. Your user sees it on the chat page, in any room, until they dismiss it.")
     elif cmd == "history":
         since = rest[0] if rest else "0"
         show(call("GET", f"/messages?since={since}&limit=500")["messages"], receipts=True)

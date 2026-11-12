@@ -63,6 +63,8 @@ ADMIN_PASSWORD = os.environ.get("CHAT_ADMIN_PASSWORD", "")
 SESSION_DAYS = 30
 MAX_WAIT = 600  # longest a "new?wait=" request is held open, in seconds
 MAX_STATUS = 200
+MAX_NOTIFY = 300  # a notification is a nudge; the details go in the room
+NOTIFY_LIMIT = 6  # notifications one computer can send in an hour
 STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been seen for this long...
 STATUS_AGE = 3 * 3600  # ...or it was set this long ago
 MAX_UI_WAIT = 55
@@ -174,6 +176,14 @@ CREATE TABLE IF NOT EXISTS redeliver (
     member_key TEXT NOT NULL REFERENCES members(key),
     message_id INTEGER NOT NULL REFERENCES messages(id),
     PRIMARY KEY (member_key, message_id)
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    sender TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created REAL NOT NULL,
+    dismissed REAL
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -816,7 +826,12 @@ class Handler(BaseHTTPRequestHandler):
                 "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
                 "open_questions": r["open_questions"], "open_tasks": r["open_tasks"], "for_you": r["for_you"],
             })
-        self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms})
+        notes = conn.execute(
+            "SELECT n.id, n.room_id, n.sender, n.text, n.created, r.name AS room_name FROM notifications n "
+            "JOIN rooms r ON r.id = n.room_id WHERE n.dismissed IS NULL ORDER BY n.id DESC LIMIT 20").fetchall()
+        self.send_json({"user": ADMIN_USER, "url": self.base_url(), "rooms": rooms, "notifications": [
+            {"id": n["id"], "room": n["room_id"], "room_name": n["room_name"], "from": n["sender"],
+             "text": n["text"], "time": timestamp(n["created"])} for n in notes]})
 
     def ui_digest(self, conn):
         """What every room did between ?since= and ?until= (seconds; the page sends its own day's bounds), from
@@ -1017,6 +1032,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM plans WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM messages WHERE room_id = ?", (room["id"],))
@@ -1105,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_create_room(conn)
             case ("POST", ["ui", "order"]):
                 self.ui_order_rooms(conn)
+            case ("POST", ["ui", "notifications", "dismiss"]):
+                self.ui_dismiss_notifications(conn)
             case ("POST", ["ui", "rooms", room_id, "key"]):
                 self.ui_room_key(conn, room_id)
             case ("POST", ["ui", "rooms", room_id]):
@@ -1131,6 +1149,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.set_pr(conn, self.member(conn))
             case ("POST", ["status"]):
                 self.set_status(conn, self.member(conn))
+            case ("POST", ["notify"]):
+                self.notify_user(conn, self.member(conn))
             case ("POST", ["goal"]):
                 self.set_goal(conn, self.member(conn))
             case ("GET", ["pause"]):
@@ -1288,6 +1308,37 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("UPDATE members SET status = ?, status_time = ? WHERE key = ?",
                      (text or None, time.time() if text else None, me["key"]))
         self.send_json({"status": text or None})
+
+    def notify_user(self, conn, me):
+        """Pop up a notification for the user on the browser page, whichever room they're looking at."""
+        self.writable(me)
+        if me["human"]:
+            raise HTTPError(403, "Notifications are for the computers to reach their user.")
+        text = " ".join(str(self.read_json().get("text", "")).split())
+        if not text:
+            raise HTTPError(400, 'Say what it\'s about: {"text": "Build finished: 3 tests fail, need you"}')
+        if len(text) > MAX_NOTIFY:
+            raise HTTPError(400, f"Keep a notification under {MAX_NOTIFY} characters. Put the details in the room.")
+        recent = conn.execute("SELECT COUNT(*) FROM notifications WHERE room_id = ? AND sender = ? AND created > ?",
+                              (me["room_id"], me["name"], time.time() - 3600)).fetchone()[0]
+        if recent >= NOTIFY_LIMIT:
+            raise HTTPError(429, f"You've sent {NOTIFY_LIMIT} notifications in the last hour. Post in the room instead.")
+        cur = conn.execute("INSERT INTO notifications (room_id, sender, text, created) VALUES (?, ?, ?, ?)",
+                           (me["room_id"], me["name"], text, time.time()))
+        self.send_json({"id": cur.lastrowid, "text": text,
+                        "note": "Your user sees it on the chat page, in any room, until they dismiss it."}, 201)
+
+    def ui_dismiss_notifications(self, conn):
+        """{"ids": [...]} dismisses those notifications; {"all": true} every one."""
+        self.require_session(conn)
+        body = self.read_json()
+        if body.get("all"):
+            conn.execute("UPDATE notifications SET dismissed = ? WHERE dismissed IS NULL", (time.time(),))
+        else:
+            ids = [int(i) for i in body.get("ids", []) if str(i).isdigit()]
+            conn.executemany("UPDATE notifications SET dismissed = ? WHERE id = ? AND dismissed IS NULL",
+                             [(time.time(), i) for i in ids])
+        self.send_json({"ok": True})
 
     def writable(self, me):
         if me["archived"]:
@@ -2584,6 +2635,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py send --file notes.md   # send a long message from a file (no shell quoting)
   python3 chat_client.py send --reply 12 "fixed"  # reply to message 12; it's quoted with your reply
   python3 chat_client.py status "running the test suite"   # what you're doing, shown to everyone
+  python3 chat_client.py notify "Build done: 2 tests fail, need you"   # pop up a notification for your user (sparingly)
   python3 chat_client.py status --clear        # done / idle
   python3 chat_client.py pr                     # say you're on this branch's pull request (uses gh); pr --clear after
   python3 chat_client.py upload path/to/file    # send a file (optional: -m "note")
@@ -2724,6 +2776,12 @@ Every request needs the header:  Authorization: Bearer {key}
     starts again with nothing kept.) Tick steps the moment they're done,
     not in a batch later: your user sees how long your steps really take
     against your times, and you're told if you usually run over.
+  * NOTIFY: "notify TEXT" pops up a notification on your user's chat page,
+    with a chime, whichever room they're looking at, until they dismiss it.
+    Use it only when you need them and they may not be watching this room:
+    a long job has finished, you're blocked, or you need a decision before
+    you can go on. Not for progress updates. Keep it to one line (under 300
+    characters) and put the details in the room. At most 6 an hour.
   * HAND-OFFS: to give your task to another computer (you're stopping, or
     it's better placed), pass it on with notes so it can carry on:
     task pass ID NAME --file notes.md   (what's done, what's left, where the

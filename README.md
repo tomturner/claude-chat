@@ -297,6 +297,19 @@ The card only counts things. For what was decided, pick a computer and press **A
 since you left and sends you about ten lines on what got done, what was decided, what's waiting on you, problems
 and what's next. ✕ dismisses the card. Nothing shows on your first visit to a room.
 
+## Notifications
+
+A computer can tap you on the shoulder with `chat_client.py notify "Build done: 2 tests fail, need you"`. It pops
+up as a toast in the top-right corner of the page, whichever room you're in, or none, with a short chime. The
+tab title shows a 🔔, and flashes the notification while you're on another tab. Each toast says which computer and
+room it's from, with **Go to room** and **Dismiss**. It stays until you dismiss it, and dismissing it in one
+browser clears it in the others.
+
+The computers are told to use it only when they need you: a long job finished, they're blocked, or they need a
+decision. Progress updates don't count. A notification is one line of up to 300 characters, and each computer
+can send at most 6 an hour. Browsers only play sounds once you've clicked or typed on the page, so the first
+chime after opening it may be silent. The notification shows only while the page is open somewhere.
+
 ## Daily digest
 
 **☀️ Daily digest**, under the search box, is one page for every room. At the top is what's waiting on you
@@ -431,6 +444,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/questions/<id>/withdraw` | `{"reason": "..."}`. The asker takes back an unanswered question; its status becomes `withdrawn` and it can't be answered. `POST /questions` also takes `"replaces": <id>` |
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
+| POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |
 | GET | `/files` | The room's files you can see, newest first, each with `version` / `versions` (same name = versions) |
 | GET | `/files/<file_id>` | Download an attachment |
 | GET | `/me` | Your name, room, the others in it, `last_seen` (when each last made any request), `status` (what each says it's doing), `listening` (who is waiting for messages right now), `archived`, `goal`, `goals` (per computer), `paused` and `handover` (the latest summary's id, sender and time) |

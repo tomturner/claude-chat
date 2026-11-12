@@ -130,6 +130,18 @@
   #composer .row { display: flex; gap: 8px; align-items: flex-end; }
   #text { resize: none; min-height: 42px; max-height: 200px; }
   #empty { margin: auto; color: var(--muted); text-align: center; padding: 16px; }
+  /* notifications from the computers: toasts in the corner, on every screen, until dismissed */
+  #toasts { position: fixed; top: 12px; right: 12px; z-index: 90; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 24px)); pointer-events: none; }
+  .toast { pointer-events: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.28); animation: toastin .25s ease-out; }
+  .toast .top { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); }
+  .toast .top b { color: var(--text); }
+  .toast .top .x { margin-left: auto; border: none; background: none; font-size: 16px; line-height: 1; padding: 0 2px; color: var(--muted); cursor: pointer; }
+  .toast .body { margin: 4px 0 8px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .toast .acts { display: flex; gap: 6px; }
+  .toast .acts button { font-size: 12px; padding: 3px 10px; }
+  .toast.more { text-align: center; font-size: 12px; padding: 6px; border-left-width: 1px; }
+  @keyframes toastin { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
   #zoom { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
   #zoom img { max-width: 96vw; max-height: 96vh; }
   #main.drag { outline: 3px dashed var(--accent); outline-offset: -6px; }
@@ -633,6 +645,8 @@
   </form>
 </dialog>
 
+<div id="toasts" aria-live="polite"></div>
+
 <dialog id="pwbox">
   <form id="pwform">
     <h2>Change your password</h2>
@@ -736,7 +750,8 @@ async function loadRooms() {
   if (data.url) state.url = data.url;
   state.rooms = data.rooms;
   const waiting = data.rooms.reduce((n, r) => n + (r.open_questions || 0), 0);
-  document.title = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
+  state.baseTitle = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
+  renderToasts(data.notifications || []);
   renderRooms();
   renderAllPlansButton();
   $('digestbtn').classList.toggle('hidden', !data.rooms.some(r => !r.archived));
@@ -887,6 +902,7 @@ async function openRoom(id) {
   state.awayMark = { room: id, away: state.away, at: prev ? prev.at : Date.now() };
   state.hiddenMark = null; $('catchup').classList.add('hidden');
   state.room = room; state.key = key; state.lastId = 0; state.pending = [];
+  if (toastState.seen) renderToasts(toastState.list);  // no "Go to room" for the room you're now in
   state.replyTo = null; $('replying').classList.add('hidden');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   $('app').classList.add('in-room');
@@ -2652,6 +2668,97 @@ function zoom(src) {
   z.addEventListener('click', () => z.remove());
   document.body.appendChild(z);
 }
+
+// ---- notifications: a computer's "notify" pops up here, whichever room you're in ----
+
+const toastState = { seen: null, list: [], flash: null, audio: null };
+
+function renderToasts(list) {
+  const box = $('toasts');
+  const fresh = toastState.seen ? list.filter(n => !toastState.seen.has(n.id)) : [];  // none on first load
+  toastState.seen = new Set([...(toastState.seen || []), ...list.map(n => n.id)]);
+  toastState.list = list;
+  box.replaceChildren();
+  for (const n of list.slice(0, 4)) {
+    const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status');
+    const top = document.createElement('div'); top.className = 'top';
+    const who = document.createElement('b'); who.textContent = '🔔 ' + n.from;
+    const where = document.createElement('span'); where.textContent = `${n.room_name} · ${ago(n.time)}`;
+    where.title = new Date(n.time).toLocaleString();
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.title = 'Dismiss';
+    x.addEventListener('click', () => dismissToasts([n.id]));
+    top.append(who, where, x);
+    const body = document.createElement('div'); body.className = 'body'; body.textContent = n.text;
+    const acts = document.createElement('div'); acts.className = 'acts';
+    if (state.room?.id !== n.room) {
+      const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = 'Go to room';
+      go.addEventListener('click', () => { dismissToasts([n.id]); openRoom(n.room); });
+      acts.appendChild(go);
+    }
+    const ok = document.createElement('button'); ok.type = 'button'; ok.textContent = 'Dismiss';
+    ok.addEventListener('click', () => dismissToasts([n.id]));
+    acts.appendChild(ok);
+    t.append(top, body, acts);
+    box.appendChild(t);
+  }
+  if (list.length > 4) {
+    const more = document.createElement('div'); more.className = 'toast more';
+    const all = document.createElement('button'); all.type = 'button'; all.textContent = `Dismiss all ${list.length}`;
+    all.addEventListener('click', () => dismissToasts(null));
+    more.append(`${list.length - 4} more · `, all);
+    box.appendChild(more);
+  }
+  if (fresh.length) chime();
+  showTitle();
+}
+
+function ago(time) {
+  const s = Math.max(0, (Date.now() - new Date(time).getTime()) / 1000);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(time).toLocaleDateString();
+}
+
+async function dismissToasts(ids) {
+  toastState.list = ids ? toastState.list.filter(n => !ids.includes(n.id)) : [];
+  renderToasts(toastState.list);
+  try {
+    await api('/ui/notifications/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ids ? { ids } : { all: true }) });
+  } catch (err) { console.warn(err); }
+}
+
+// The tab title: a bell while notifications are waiting, flashing the newest one while you're in another tab.
+function showTitle() {
+  const base = state.baseTitle || 'Claude Chat', list = toastState.list;
+  clearInterval(toastState.flash); toastState.flash = null;
+  if (!list.length) { document.title = base; return; }
+  const bell = `🔔 ${list.length} · ${base}`;
+  document.title = bell;
+  if (!document.hidden) return;
+  const alt = `🔔 ${list[0].from}: ${list[0].text}`;
+  let on = false;
+  toastState.flash = setInterval(() => { on = !on; document.title = on ? alt : bell; }, 1200);
+}
+document.addEventListener('visibilitychange', showTitle);
+
+// A short two-note chime. Browsers only allow sound once you've clicked or typed on the page.
+function chime() {
+  try {
+    const ctx = toastState.audio || (toastState.audio = new (window.AudioContext || window.webkitAudioContext)());
+    if (ctx.state === 'suspended') ctx.resume();
+    [[880, 0], [1320, 0.16]].forEach(([f, at]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + at);
+      g.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + at + 0.35);
+      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + at); o.stop(ctx.currentTime + at + 0.4);
+    });
+  } catch { /* no sound: the toast and the title still show */ }
+}
+// Unlock sound on the first click or key, so a chime later isn't blocked.
+for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => {
+  try { (toastState.audio ||= new (window.AudioContext || window.webkitAudioContext)()).resume(); } catch {}
+}, { once: true, capture: true });
 
 // One refresh at a time; a change that arrives during one gets another straight after.
 async function tick() {
