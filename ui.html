@@ -55,6 +55,12 @@
   .msg a { color: var(--accent); }
   .msg .receipt { font-size: 12px; color: var(--muted); margin-top: 4px; }
   .msg .receipt:empty { display: none; }
+  .msg .receipt .ack { display: inline-block; margin-right: 8px; white-space: nowrap; }
+  .msg .receipt .ack.done { color: var(--text); }
+  .msg .receipt .ack.late { color: #d98a1c; font-weight: 600; }
+  .msg .receipt .nudge { font-size: 11px; padding: 0 7px; margin-left: 2px; vertical-align: baseline; }
+  #deaf { font-size: 13px; color: #d98a1c; }
+  #deaf:empty { display: none; }
   .msg .del { float: right; margin-left: 12px; font-size: 12px; color: var(--muted); background: none; border: none; padding: 0; visibility: hidden; }
   .msg:hover .del, .msg .del:focus { visibility: visible; }
   .msg .del:hover { color: #c0392b; }
@@ -379,6 +385,7 @@
   .prs a:hover { text-decoration: underline; }
   .room .prs { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agent .prs { margin-left: 6px; font-size: 12px; }
+  .agent .nohook { font-size: 11px; border: 1px solid #d98a1c; color: #d98a1c; background: none; border-radius: 6px; padding: 0 5px; margin-left: 4px; cursor: pointer; }
   .agent .oldclient { font-size: 11px; border: 1px solid var(--muted, #888); color: var(--muted, #888); border-radius: 6px; padding: 0 4px; margin-left: 4px; font-style: normal; }
   .msg.notice { border-left: 3px solid var(--accent); }
   .msg.notice.pause { border-left-color: #d9a03a; }
@@ -520,6 +527,7 @@
       <div id="suggest"></div>
       <div id="replying" class="hidden"><span class="what"></span><button type="button" id="cancelreply" title="Don't reply to it (Esc)">×</button></div>
       <div id="target"></div>
+      <div id="deaf"></div>
       <div class="row">
         <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
         <input id="filepick" type="file" multiple class="hidden">
@@ -954,6 +962,7 @@ async function refreshInfo() {
   state.invite = me.invite; state.taken = [me.you, ...me.others];
   renderRoomExtras();
   if ($('roombox').open) renderRoomBox();
+  showDeaf(audience($('text').value).names);
 }
 
 // The room's background colour, if it has one.
@@ -1705,7 +1714,7 @@ async function fetchMessages() {
     const box = $('messages');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     for (const m of data.messages) { addMessage(m); state.lastId = m.id; }
-    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && !['reaction', 'plan', 'update'].includes(m.kind)))) box.scrollTop = box.scrollHeight;
+    if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && !['reaction', 'reminder', 'plan', 'update'].includes(m.kind)))) box.scrollTop = box.scrollHeight;
     if (data.messages.length < 500) break;
   }
   keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
@@ -1774,7 +1783,20 @@ async function react(m, el, emoji, remove) {
 }
 
 // Who has seen a message, other than you and whoever sent it, with when they first fetched it.
+// Who can be reached right now: waiting for messages, or (with the hook) busy and will see it at the next step,
+// or just fetched (it's between two "wait"s).
+function reachable(n, me = state.me) {
+  if (!me) return true;
+  if ((me.listening || []).includes(n)) return true;
+  if ((me.hooks || {})[n]?.recent) return true;
+  const t = (me.last_seen || {})[n];
+  return !!t && Date.now() - new Date(t) < 2 * 60 * 1000;
+}
+
+const ACK_LATE = 20 * 60 * 1000;  // seen this long ago with no 👍 or reply: amber
+
 function setReceipt(el, m) {
+  if (m.acks && !m.deleted && Object.keys(m.acks).length) return setAcks(el, m);
   const readers = m.read_by.filter(n => n !== state.user);
   if (!readers.length) {
     el.textContent = m.from === state.user ? 'Not seen yet' : '';
@@ -1783,6 +1805,47 @@ function setReceipt(el, m) {
   }
   el.textContent = 'Seen by ' + readers.map(n => m.read_at[n] ? `${n} ${shortTime(m.read_at[n])}` : n).join(', ');
   el.title = readers.map(n => `${n}: ${m.read_at[n] ? new Date(m.read_at[n]).toLocaleString() : 'time not recorded'}`).join('\n');
+}
+
+// Under your message: what each computer has done about it, and a Nudge for the ones that read it and went quiet.
+function setAcks(el, m) {
+  el.replaceChildren();
+  const tips = [], quiet = [];
+  for (const [n, a] of Object.entries(m.acks)) {
+    const c = document.createElement('span'); c.className = 'ack';
+    const reminded = a.reminded ? ` · reminded ${a.reminded}×` : '';
+    if (a.state === 'replied') { c.textContent = `${n} ↩ replied`; c.classList.add('done'); tips.push(`${n} replied`); }
+    else if (a.state === 'acknowledged') { c.textContent = `${n} ${a.emoji || '👍'}`; c.classList.add('done'); tips.push(`${n} reacted ${a.emoji} (seen ${a.seen ? new Date(a.seen).toLocaleString() : ''})`); }
+    else if (a.state === 'seen') {
+      const late = a.reminded >= 2 || (a.seen && Date.now() - new Date(a.seen) > ACK_LATE);
+      c.textContent = `${n} seen ${a.seen ? shortTime(a.seen) : ''}${late ? ' · ⚠ no response' : ''}${reminded}`;
+      if (late) c.classList.add('late');
+      tips.push(`${n} read it ${a.seen ? new Date(a.seen).toLocaleString() : ''} but hasn't reacted or replied` + (a.reminded ? `; reminded ${a.reminded}×, last ${new Date(a.reminded_at).toLocaleString()}` : '; it gets a reminder after 10 minutes'));
+      quiet.push(n);
+    } else {
+      const deaf = !reachable(n);
+      c.textContent = `${n} not seen${deaf ? ' · not listening' : ''}`;
+      if (deaf) c.classList.add('late');
+      tips.push(`${n} hasn't fetched it yet` + (deaf ? ": it isn't listening (no \"wait\" running, no hook), so it sees it next time it checks the chat" : ''));
+    }
+    el.appendChild(c);
+  }
+  el.title = tips.join('\n');
+  if (quiet.length && !state.room?.archived) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'nudge'; b.textContent = '👋 Nudge';
+    b.title = `Remind ${quiet.join(', ')} about this message now`;
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const r = await keyed(`/messages/${m.id}/nudge`, { method: 'POST' });
+        const later = r.nudged.filter(n => !reachable(n));
+        b.textContent = !r.nudged.length ? 'Nothing to nudge' : `Nudged ${r.nudged.join(', ')}`
+          + (later.length ? ` (${later.join(', ')} will see it when ${later.length > 1 ? 'they check' : 'it checks'} the chat)` : '');
+        setTimeout(() => refreshReceipts().catch(() => {}), 800);
+      } catch (err) { b.textContent = 'Could not nudge'; b.title = err.message; }
+    });
+    el.appendChild(b);
+  }
 }
 
 // One agent: a dot for whether it's listening, its name, and what it says it's doing.
@@ -1825,6 +1888,19 @@ function agentLine(n, me) {
     o.title = 'This computer is running an older chat_client.py. It updates itself the next time it talks to the server (if it predates self-updating, download it once by hand).';
     span.appendChild(o);
   }
+  if ((me.hooks || {})[n]?.state === 'off' && !state.room?.archived) {
+    const h = document.createElement('button'); h.type = 'button'; h.className = 'nohook'; h.textContent = 'no hook';
+    h.title = `${n} has no Claude Code hook, so it only sees messages while "wait" is running and misses them while it works. Click to ask it to install the hook.`;
+    h.addEventListener('click', async e => {
+      e.stopPropagation(); h.disabled = true;
+      try {
+        await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          text: `@${n} please install the chat hook, so my messages reach you between steps while you work: python3 chat_client.py install-hook (then carry on as before).` }) });
+        h.textContent = 'asked to install'; await fetchMessages();
+      } catch (err) { h.disabled = false; window.alert('Could not send: ' + err.message); }
+    });
+    span.appendChild(h);
+  }
   const st = me.status[n];
   if (st) {
     const s = document.createElement('span'); s.className = 'status' + (st.stale ? ' stale' : ''); s.textContent = ' — ' + st.text;
@@ -1843,7 +1919,7 @@ function shortTime(iso) {
 }
 
 function addMessage(m) {
-  if (m.kind === 'reaction') return;  // a note to an agent that someone reacted; the chips show it here
+  if (m.kind === 'reaction' || m.kind === 'reminder') return;  // notes to an agent; the chips and the receipt line show them here
   const box = $('messages');
   if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
   box.appendChild(buildMessage(m));
@@ -2712,11 +2788,6 @@ function renderToasts(list) {
   showTitle();
 }
 
-function ago(time) {
-  const s = Math.max(0, (Date.now() - new Date(time).getTime()) / 1000);
-  return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(time).toLocaleDateString();
-}
-
 async function dismissToasts(ids) {
   toastState.list = ids ? toastState.list.filter(n => !ids.includes(n.id)) : [];
   renderToasts(toastState.list);
@@ -3221,12 +3292,24 @@ function audience(text) {
   return { names: [...new Set([r.from, ...r.to])].filter(n => n !== state.user), end, inherited: true };
 }
 
+// Before you send: say which of the computers it's for won't see it soon (nothing waiting for messages).
+function showDeaf(names) {
+  const me = state.me, box = $('deaf');
+  const text = $('text').value.trim();
+  const who = (names && names.length ? names : state.members).filter(n => !(me?.paused || []).includes(n));
+  const deaf = text && me ? who.filter(n => !reachable(n, me)) : [];
+  box.textContent = !deaf.length ? '' : `⚠ ${deaf.join(', ')} ${deaf.length > 1 ? "aren't" : "isn't"} listening right now (no "wait" running, no hook), `
+    + `so ${deaf.length > 1 ? 'they' : 'it'} won't see this until ${deaf.length > 1 ? 'they check' : 'it checks'} the chat again. `
+    + `If it's urgent, tell ${deaf.length > 1 ? 'them' : 'it'} in ${deaf.length > 1 ? 'their' : 'its'} own terminal.`;
+}
+
 function updateTarget() {
   const box = $('text'), text = box.value;
   const { names, end, inherited } = audience(text);
   $('target').textContent = !names.length ? ''
     : inherited ? `Only ${names.join(', ')} will get this, like the message you're replying to. Start with @names to change that.`
     : `Only ${names.join(', ')} will get this. The others won't see it.`;
+  showDeaf(names);
   // Suggest names while typing an @word at the start (or straight after other @names).
   const before = text.slice(0, box.selectionStart);
   const m = before.match(/@([^\s@,]*)$/);

@@ -18,6 +18,7 @@ Env:
                       "python3 server.py set-password"), the saved one is used instead.
 """
 
+import calendar
 import getpass
 import hashlib
 import html
@@ -63,6 +64,11 @@ ADMIN_PASSWORD = os.environ.get("CHAT_ADMIN_PASSWORD", "")
 SESSION_DAYS = 30
 MAX_WAIT = 600  # longest a "new?wait=" request is held open, in seconds
 MAX_STATUS = 200
+ACK_AFTER = 600  # seconds after a computer reads its user's message before it's reminded (no 👍, no reply)
+ACK_REMINDERS = 2  # automatic reminders per message and computer
+ACK_WINDOW = 86400  # only messages from the last day get reminders
+HOOK_FRESH = 300  # a hook call this recent means the computer will see a new message at its next step
+HOOK_DAY = 86400  # no hook call for this long (on a client that reports hooks) means it has no hook
 MAX_NOTIFY = 300  # a notification is a nudge; the details go in the room
 NOTIFY_LIMIT = 6  # notifications one computer can send in an hour
 STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been seen for this long...
@@ -176,6 +182,13 @@ CREATE TABLE IF NOT EXISTS redeliver (
     member_key TEXT NOT NULL REFERENCES members(key),
     message_id INTEGER NOT NULL REFERENCES messages(id),
     PRIMARY KEY (member_key, message_id)
+);
+CREATE TABLE IF NOT EXISTS nudges (
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    member_key TEXT NOT NULL REFERENCES members(key),
+    count INTEGER NOT NULL DEFAULT 0,
+    last REAL,
+    PRIMARY KEY (message_id, member_key)
 );
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,6 +310,13 @@ def init_db():
             conn.execute("ALTER TABLE tasks ADD COLUMN pass_to TEXT")  # your user asked the owner to pass it on, with notes
             conn.execute("ALTER TABLE tasks ADD COLUMN pass_asked REAL")
             conn.execute("ALTER TABLE tasks ADD COLUMN handoff INTEGER")  # the message with the notes it was passed on with
+        if "hook_seen" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
+            conn.execute("ALTER TABLE members ADD COLUMN hook_seen REAL")  # last call from its Claude Code hook
+            conn.execute("ALTER TABLE members ADD COLUMN hook_aware INTEGER")  # its client says the hook is installed (1) or not (0)
+        # Acknowledgements are tracked from here on, so messages from before don't all look ignored at once.
+        if conn.execute("SELECT 1 FROM settings WHERE key = 'ack_from'").fetchone() is None:
+            last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+            conn.execute("INSERT INTO settings (key, value) VALUES ('ack_from', ?)", (str(last),))
         if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn REAL")  # the asker took the question back
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_reason TEXT")
@@ -352,9 +372,82 @@ def timestamp(t):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
+def parse_time(text):
+    """The reverse of timestamp(): seconds, or None."""
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")) if text else None
+    except ValueError:
+        return None
+
+
 def recipients_of(row):
     """Names a message is addressed to, or None when it's for everyone."""
     return json.loads(row["recipients"]) if row["recipients"] else None
+
+
+def needs_ack(row):
+    """A message the computers should acknowledge (👍 or a reply), if a human sent it: plain chat, not a
+    notice, a question or an answer to one."""
+    return row["kind"] is None and not row["deleted"] and row["question"] is None and row["reply_to"] is None
+
+
+def ack_from(conn):
+    row = conn.execute("SELECT value FROM settings WHERE key = 'ack_from'").fetchone()
+    return int(row["value"]) if row else 0
+
+
+def ack_states(conn, room_id, rows):
+    """For each of your user's messages in rows: what each computer that can see it has done about it.
+    {message id: {name: {"state": unseen|seen|acknowledged|replied, "emoji", "seen", "reminded", "reminded_at"}}}.
+    A reply is a message with --reply to it, or any message the computer sent after reading it; a reaction
+    to a reminder about it counts as one to the message."""
+    cutoff = ack_from(conn)
+    members = conn.execute("SELECT key, name, last_seen_id, human FROM members WHERE room_id = ?", (room_id,)).fetchall()
+    humans = {m["name"] for m in members if m["human"]}
+    agents = [m for m in members if not m["human"]]
+    msgs = [r for r in rows if r["id"] > cutoff and r["sender"] in humans and needs_ack(r)]
+    if not msgs or not agents:
+        return {}
+    ids = [m["id"] for m in msgs]
+    marks = ",".join("?" * len(ids))
+    reads = {(r["message_id"], r["member_key"]): r["read_at"]
+             for r in conn.execute(f"SELECT * FROM reads WHERE message_id IN ({marks})", ids)}
+    names = [a["name"] for a in agents]
+    # Reactions by the computers to your user's messages from the first one on (or to reminders about them).
+    # One 👍 on the newest of several covers the ones it had already read: they often come in a batch.
+    reacted = conn.execute(
+        "SELECT r.name, r.emoji, r.created, CASE WHEN m.kind = 'reminder' THEN m.in_reply_to ELSE r.message_id END AS target "
+        "FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.room_id = ? AND m.id >= ? "
+        f"AND r.name IN ({','.join('?' * len(names))}) AND (m.kind = 'reminder' OR (m.kind IS NULL AND m.sender IN "
+        f"({','.join('?' * len(humans))}))) ORDER BY r.created", [room_id, min(ids), *names, *humans]).fetchall()
+    said = conn.execute(
+        f"SELECT id, sender, created, in_reply_to FROM messages WHERE room_id = ? AND id > ? AND deleted IS NULL "
+        f"AND (kind IS NULL OR kind IN ('handover', 'handoff')) AND sender IN ({','.join('?' * len(names))})",
+        [room_id, min(ids), *names]).fetchall()
+    nudged = {(n["message_id"], n["member_key"]): n
+              for n in conn.execute(f"SELECT * FROM nudges WHERE message_id IN ({marks})", ids)}
+    out = {}
+    for m in msgs:
+        states = {}
+        for a in agents:
+            if not can_see(m, a):
+                continue
+            read = reads.get((m["id"], a["key"]))
+            if read is None and a["last_seen_id"] >= m["id"] and not m["edited"]:
+                read = m["created"]  # fetched before read times were kept
+            emoji = next((x["emoji"] for x in reacted if x["name"] == a["name"] and x["target"] is not None and (
+                x["target"] == m["id"] or (read is not None and x["target"] > m["id"] and x["created"] >= read - 1))), None)
+            replied = any(r["sender"] == a["name"] and (r["in_reply_to"] == m["id"] or (
+                read is not None and r["id"] > m["id"] and r["created"] >= read - 1)) for r in said)
+            n = nudged.get((m["id"], a["key"]))
+            states[a["name"]] = {
+                "state": "replied" if replied else "acknowledged" if emoji else "seen" if read is not None else "unseen",
+                "emoji": emoji, "seen": timestamp(read) if read else None,
+                "reminded": n["count"] if n else 0, "reminded_at": timestamp(n["last"]) if n and n["last"] else None,
+            }
+        if states:
+            out[m["id"]] = states
+    return out
 
 
 def can_see(row, member):
@@ -714,6 +807,13 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(401, "Missing or invalid key. Send 'Authorization: Bearer <key>'.")
         # Any request with a member's key counts as that member being seen.
         version = self.headers.get("X-Chat-Client", "")[:40]
+        hook = self.headers.get("X-Chat-Hook")
+        if hook in ("0", "1", "2") and not row["human"]:
+            # Newer clients say whether the Claude Code hook is installed (2, or 1: this call is the hook) or not (0).
+            # hook_aware keeps that: NULL = an older client that doesn't say. hook_seen at most once a minute.
+            conn.execute("UPDATE members SET hook_aware = ?, hook_seen = CASE WHEN ? = '1' AND "
+                         "(hook_seen IS NULL OR hook_seen < ?) THEN ? ELSE hook_seen END WHERE key = ?",
+                         (0 if hook == "0" else 1, hook, time.time() - 60, time.time(), key))
         if version:
             conn.execute("UPDATE members SET last_active = ?, client_version = ? WHERE key = ?", (time.time(), version, key))
         else:
@@ -795,8 +895,8 @@ class Handler(BaseHTTPRequestHandler):
         self.require_session(conn)
         rows = conn.execute(
             "SELECT r.id, r.name, r.invite, r.created, r.archived, r.goal, r.color, "
-            "(SELECT MAX(id) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction') AS last_id, "
-            "(SELECT MAX(created) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction') AS last_time, "
+            "(SELECT MAX(id) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction' AND kind IS NOT 'reminder') AS last_id, "
+            "(SELECT MAX(created) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction' AND kind IS NOT 'reminder') AS last_time, "
             "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
             f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks, "
@@ -954,7 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
         rows = conn.execute(
             "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.format, m.filename, m.created, m.question "
             "FROM messages m JOIN rooms r ON r.id = m.room_id "
-            "WHERE m.deleted IS NULL AND m.kind IS NOT 'reaction' "
+            "WHERE m.deleted IS NULL AND m.kind IS NOT 'reaction' AND m.kind IS NOT 'reminder' "
             "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
             "ORDER BY m.id DESC LIMIT 100",
             (like_pattern(q), like_pattern(q)),
@@ -1015,6 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "That's your own seat in the room.")
         conn.execute("DELETE FROM reads WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM redeliver WHERE member_key = ?", (row["key"],))
+        conn.execute("DELETE FROM nudges WHERE member_key = ?", (row["key"],))
         conn.execute("UPDATE tasks SET owner = NULL, claimed = NULL WHERE room_id = ? AND owner = ? AND done IS NULL",
                      (room["id"], name))  # its unfinished tasks are free for someone else
         conn.execute("UPDATE tasks SET pass_to = NULL, pass_asked = NULL WHERE room_id = ? AND (pass_to = ? OR "
@@ -1030,6 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT file_id FROM messages WHERE room_id = ? AND file_id IS NOT NULL", (room["id"],))]
         conn.execute("DELETE FROM reads WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM nudges WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
@@ -1181,6 +1283,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.history(conn, self.member(conn))
             case ("GET", ["messages", "search"]):
                 self.search(conn, self.member(conn))
+            case ("POST", ["messages", message_id, "nudge"]):
+                self.nudge(conn, self.member(conn), message_id)
             case ("POST", ["messages", message_id, "react"]):
                 self.react(conn, self.member(conn), message_id)
             case ("GET", ["tasks"]):
@@ -1270,6 +1374,17 @@ class Handler(BaseHTTPRequestHandler):
             r["name"]: timestamp(now if LISTENING.get(r["key"]) else r["last_active"]) if r["last_active"] else None
             for r in rows
         }
+
+    def hooks(self, conn, me):
+        """Each computer's Claude Code hook: "on" (installed, as its client last said, or called in the last day),
+        "off" (its client says it isn't installed) or "unknown" (an older client that doesn't say)."""
+        now, out = time.time(), {}
+        for a in conn.execute("SELECT name, hook_seen, hook_aware FROM members WHERE room_id = ? AND human = 0", (me["room_id"],)):
+            fresh = a["hook_seen"] and now - a["hook_seen"] < HOOK_DAY
+            out[a["name"]] = {"state": "on" if fresh or a["hook_aware"] == 1 else "off" if a["hook_aware"] == 0 else "unknown",
+                              "seen": timestamp(a["hook_seen"]) if a["hook_seen"] else None,
+                              "recent": bool(a["hook_seen"] and now - a["hook_seen"] < HOOK_FRESH)}
+        return out
 
     def listening(self, conn, me):
         """Names of members with a request waiting for messages right now, so they'll see a new one at once."""
@@ -1753,6 +1868,69 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.changed = True
 
+    # ---- acknowledging your user's messages ----
+
+    def remind(self, conn, room_id, name, key, msg, count, nudge=False):
+        """Post one reminder about msg to one computer, unless another request has just done it (count is what
+        the reminder count was when we looked: the update only goes through if it still is)."""
+        conn.execute("INSERT OR IGNORE INTO nudges (message_id, member_key) VALUES (?, ?)", (msg["id"], key))
+        cur = conn.execute("UPDATE nudges SET count = count + 1, last = ? WHERE message_id = ? AND member_key = ? AND count = ?",
+                           (time.time(), msg["id"], key, count))
+        if cur.rowcount != 1:
+            return False
+        text = msg["text"] or (f"[file: {msg['filename']}]" if msg["filename"] else "")
+        quote = text if len(text) <= 800 else text[:800] + "…"
+        script = "python3 chat_client.py"
+        head = (f"👋 {msg['sender']} is nudging you about message {msg['id']}: you've read it but haven't acknowledged it."
+                if nudge else
+                f"⏰ Reminder: {msg['sender']}'s message {msg['id']} is still waiting for you (no 👍 or reply yet).")
+        conn.execute(
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, in_reply_to) VALUES (?, ?, ?, ?, ?, 'reminder', ?)",
+            (room_id, msg["sender"],
+             f"{head} If you've taken it on, react now: {script} react {msg['id']} 👍 . If it needs an answer, "
+             f"reply: {script} send --reply {msg['id']} \"...\" . The message:\n{quote}",
+             time.time(), json.dumps([name]), msg["id"]),
+        )
+        self.changed = True
+        return True
+
+    def ack_reminders(self, conn, me):
+        """Remind a computer about its user's messages it read ACK_AFTER ago without a 👍 or a reply
+        (at most ACK_REMINDERS times each). Not while it's paused or the room is archived."""
+        if me["human"] or me["archived"] or me["paused"]:
+            return
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE room_id = ? AND id > ? AND created > ? AND kind IS NULL AND deleted IS NULL "
+            "AND question IS NULL AND reply_to IS NULL AND sender IN (SELECT name FROM members WHERE room_id = ? AND human = 1) "
+            "ORDER BY id", (me["room_id"], ack_from(conn), time.time() - ACK_WINDOW, me["room_id"])).fetchall()
+        if not rows:
+            return
+        now = time.time()
+        for msg_id, states in ack_states(conn, me["room_id"], rows).items():
+            st = states.get(me["name"])
+            if not st or st["state"] != "seen" or st["reminded"] >= ACK_REMINDERS:
+                continue
+            since = parse_time(st["reminded_at"] or st["seen"])
+            if since is not None and now - since >= ACK_AFTER:
+                self.remind(conn, me["room_id"], me["name"], me["key"], next(r for r in rows if r["id"] == msg_id), st["reminded"])
+
+    def nudge(self, conn, me, message_id):
+        """Your user's "Nudge" button: remind the computers that have read the message but not acknowledged it, now."""
+        self.writable(me)
+        self.human_only(me, "nudge computers")
+        try:
+            msg = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ?", (int(message_id), me["room_id"])).fetchone()
+        except ValueError:
+            msg = None
+        if msg is None or not needs_ack(msg):
+            raise HTTPError(404, "No message of yours to nudge about.")
+        states = ack_states(conn, me["room_id"], [msg]).get(msg["id"], {})
+        keys = {r["name"]: r["key"] for r in conn.execute("SELECT key, name FROM members WHERE room_id = ?", (me["room_id"],))}
+        nudged = [n for n, st in states.items() if st["state"] == "seen"
+                  and self.remind(conn, me["room_id"], n, keys[n], msg, st["reminded"], nudge=True)]
+        unseen = [n for n, st in states.items() if st["state"] == "unseen"]
+        self.send_json({"nudged": nudged, "unseen": unseen})
+
     # ---- reactions ----
 
     def react(self, conn, me, message_id):
@@ -2044,6 +2222,7 @@ class Handler(BaseHTTPRequestHandler):
             "goal": me["room_goal"], "goals": {a["name"]: a["goal"] for a in self.agents(conn, me) if a["goal"]},
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
             "old_client": old_clients(self.agents(conn, me)), "client_version": client_file()["version"],
+            "hooks": self.hooks(conn, me),
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
@@ -2176,7 +2355,17 @@ class Handler(BaseHTTPRequestHandler):
             for x in conn.execute(f"SELECT * FROM reactions WHERE message_id IN ({','.join('?' * len(chunk))}) "
                                   "ORDER BY created", chunk):
                 reactions.setdefault(x["message_id"], {}).setdefault(x["emoji"], []).append(x["name"])
-        return {"messages": [message_dict(r, readers, times, answers, questions, quoted, me, reactions) for r in rows]}
+        out = [message_dict(r, readers, times, answers, questions, quoted, me, reactions) for r in rows]
+        acks = ack_states(conn, me["room_id"], rows)
+        for msg in out:
+            st = acks.get(msg["id"])
+            if not st:
+                continue
+            if me["human"]:
+                msg["acks"] = st  # what each computer has done about it: seen, 👍, replied; reminders sent
+            elif me["name"] in st and st[me["name"]]["state"] in ("unseen", "seen"):
+                msg["ack"] = True  # from your user: react 👍 when you've read it
+        return {"messages": out}
 
     def reply_target(self, conn, me, reply_to):
         """The message being replied to, checked: in this room, visible to the replier, not deleted."""
@@ -2341,7 +2530,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Search for at least 2 characters: /messages/search?q=word")
         rows = conn.execute(
             "SELECT m.*, r.name AS room_name FROM messages m JOIN rooms r ON r.id = m.room_id "
-            "WHERE m.room_id = ? AND m.deleted IS NULL AND m.kind IS NOT 'reaction' "
+            "WHERE m.room_id = ? AND m.deleted IS NULL AND m.kind IS NOT 'reaction' AND m.kind IS NOT 'reminder' "
             "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
             "ORDER BY m.id DESC LIMIT 200",
             (me["room_id"], like_pattern(q), like_pattern(q)),
@@ -2366,6 +2555,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "wait must be a number of seconds.")
         deadline = time.time() + wait
         self.plan_reminders(conn, me)
+        self.ack_reminders(conn, me)
         seen_id, waited = me["last_seen_id"], False
         while True:
             generation = GENERATION  # read before looking, so a message posted meanwhile still wakes us
@@ -2776,6 +2966,11 @@ Every request needs the header:  Authorization: Bearer {key}
     starts again with nothing kept.) Tick steps the moment they're done,
     not in a batch later: your user sees how long your steps really take
     against your times, and you're told if you usually run over.
+  * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
+    ("react ID 👍"), before you start on it, so they know you've seen it.
+    Then reply when you have an answer. Messages from your user that you've
+    read but left without a 👍 or a reply come back to you as reminders after
+    10 minutes (twice at most), and your user can nudge you about them.
   * NOTIFY: "notify TEXT" pops up a notification on your user's chat page,
     with a chime, whichever room they're looking at, until they dismiss it.
     Use it only when you need them and they may not be watching this room:

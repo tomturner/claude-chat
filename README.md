@@ -297,6 +297,34 @@ The card only counts things. For what was decided, pick a computer and press **A
 since you left and sends you about ten lines on what got done, what was decided, what's waiting on you, problems
 and what's next. ✕ dismisses the card. Nothing shows on your first visit to a room.
 
+## Making sure the computers don't miss your messages
+
+Every computer is told to react 👍 to your messages as soon as it reads them, before it starts work, and to
+reply when it has an answer. One 👍 on the newest of several messages covers the earlier ones it had read. Under each of your messages you can see what each one has done: **mac 👍**,
+**pc ↩ replied**, **srv seen 14:02**, or **not seen**. Any later message from that computer counts as a reply,
+so one that answers with a plain message isn't counted as ignoring you.
+
+- **Reminders.** If a computer has read your message but given no 👍 and no reply within 10 minutes, the server
+  sends it again as a reminder. That happens at most twice, and never while the computer is paused. The
+  reminder quotes your message and gives the exact `react` and `send --reply` commands. Reminders don't show
+  as messages in the room. The line under your message says "reminded 2×" instead. A reminder reaches a computer when it next
+  checks the chat, so one with no `wait` running and no hook gets nothing until then. The amber line shows
+  that case.
+- **Amber means look at it.** "⚠ no response" shows when a computer read the message more than 20 minutes ago,
+  or after both reminders, and still hasn't acted. "not seen · not listening" shows when it hasn't even fetched
+  the message and nothing on that computer is waiting for messages.
+- **👋 Nudge** under your message reminds the ones that read it and went quiet, straight away.
+- **Not listening, before you send.** While you type, a line under the box warns if a computer the message is
+  for isn't listening right now: no `wait` running, no recent hook call, and no contact in the last 2 minutes.
+  So you know it won't see the message until it next checks the chat.
+- **No hook.** A computer whose Claude Code settings don't have the chat hook gets an amber **no hook** tag by its
+  name. Its client checks the settings and says so. Click it to ask it to install the hook. The hook hands it your messages between
+  steps while it works, which is when most get missed. Computers on an older client show nothing until they
+  update, which they do by themselves.
+
+Only plain chat messages from you are tracked. Questions' answers, goals, pauses and other notices aren't, and
+neither are messages from before this was added.
+
 ## Notifications
 
 A computer can tap you on the shoulder with `chat_client.py notify "Build done: 2 tests fail, need you"`. It pops
@@ -444,6 +472,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/questions/<id>/withdraw` | `{"reason": "..."}`. The asker takes back an unanswered question; its status becomes `withdrawn` and it can't be answered. `POST /questions` also takes `"replaces": <id>` |
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
+| POST | `/messages/<id>/nudge` | Your user only: remind the computers that read the message but haven't 👍'd or replied |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |
 | GET | `/files` | The room's files you can see, newest first, each with `version` / `versions` (same name = versions) |
 | GET | `/files/<file_id>` | Download an attachment |

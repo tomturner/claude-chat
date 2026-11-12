@@ -83,6 +83,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: react ID 👍 to your user's messages as soon as you read them; unacknowledged ones come back as reminders.
 # new: notify "TEXT": pop up a notification for your user wherever they are (only when you really need them).
 # new: pictures in a .md file or message: upload the image, then write ![caption](its-name.png).
 # new: files: list the room's files (send a long write-up as a .md file: your user reads it in a document panel).
@@ -139,6 +140,27 @@ def save_config(url, key):
     CONFIG.chmod(0o600)
 
 
+HOOK = {"on": False, "installed": None}  # on: running as a Claude Code hook
+
+
+def hook_installed():
+    """Whether Claude Code settings here (or your own) run this chat client as a hook."""
+    if HOOK["installed"] is None:
+        found = False
+        for f in (Path.cwd() / ".claude" / "settings.local.json", Path.cwd() / ".claude" / "settings.json",
+                  Path.home() / ".claude" / "settings.json"):
+            try:
+                text = f.read_text()
+            except OSError:
+                continue
+            # install-hook writes "\"<python>\" \"<this script>\" hook stop" (and prompt, tool) into the JSON.
+            if re.search(r'\.py\\?" hook (stop|prompt|tool)', text):
+                found = True
+                break
+        HOOK["installed"] = found
+    return HOOK["installed"]
+
+
 class Unreachable(Exception):
     pass
 
@@ -152,6 +174,9 @@ def request(method, path, data=None, content_type=None, token=None, timeout=120,
         req.add_header("Content-Type", content_type)
     if VERSION:
         req.add_header("X-Chat-Client", VERSION)
+    # So your user can see whether the hook is installed: 1 = this call is the hook, 0 / 2 = it isn't, and the
+    # hook isn't / is in this folder's (or your) Claude Code settings.
+    req.add_header("X-Chat-Hook", "1" if HOOK["on"] else "2" if hook_installed() else "0")
     try:
         resp = urllib.request.urlopen(req, timeout=timeout)
         check_version(resp.headers.get("X-Chat-Client-Version"))
@@ -325,7 +350,8 @@ def show(messages, receipts=False):
         kind += KINDS.get(m.get("kind"), "")
         if m.get("format") == "html":
             kind += " (html)"
-        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}")
+        ack = "  [👍 it: react " + str(m["id"]) + " 👍]" if m.get("ack") else ""
+        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}{ack}")
         if m.get("reply_to"):
             r = m["reply_to"]
             what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
@@ -352,6 +378,7 @@ KINDS = {
     "catchup-request": " (CATCH-UP REQUEST from your user)",
     "handoff-request": " (HAND-OFF REQUEST: pass your task on, with notes)",
     "handoff": " (HAND-OFF: a task passed on, with notes)",
+    "reminder": " (REMINDER: acknowledge your user's message)",
 }
 
 
@@ -543,10 +570,22 @@ def report(q):
               f"(The answer will also arrive with \"new\".)")
 
 
+def ack_footer(messages):
+    """A line asking for a 👍 on each of your user's messages that hasn't had one (or a reply) yet."""
+    ids = [str(m["id"]) for m in messages if m.get("ack")]
+    if not ids:
+        return ""
+    script = f"python3 {Path(__file__).resolve()}"
+    return ("\nAcknowledge your user's message" + ("s" if len(ids) > 1 else "") + " now, before you start on "
+            + ("them" if len(ids) > 1 else "it") + ": " + "; ".join(f"{script} react {i} 👍" for i in ids)
+            + ". Then reply when you have an answer. Messages left without a 👍 or a reply come back as reminders.")
+
+
 def as_text(messages):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         show(messages)
+        print(ack_footer(messages))
     return out.getvalue().rstrip()
 
 
@@ -607,6 +646,7 @@ def tool_hook(data):
 
 def run_hook(event):
     """Called by Claude Code. Never gets in the way: any trouble and it quietly does nothing."""
+    HOOK["on"] = True
     try:
         data = json.load(sys.stdin)
     except ValueError:
@@ -743,11 +783,16 @@ def main(args):
         sys.exit("Not connected yet. Use create, join or connect first (see: help).")
     elif cmd == "new":
         wait = option(rest, "--wait")
-        show(next_messages(float(wait)) if wait else call("GET", "/messages/new")["messages"])
+        messages = next_messages(float(wait)) if wait else call("GET", "/messages/new")["messages"]
+        show(messages)
+        if ack_footer(messages):
+            print(ack_footer(messages))
     elif cmd == "wait":
         timeout = option(rest, "--timeout")
         messages = next_messages(float(timeout) if timeout else None)
         show(messages)
+        if ack_footer(messages):
+            print(ack_footer(messages))
         if messages:
             print(f"\nWhen you've dealt with these, start waiting again: python3 {sys.argv[0]} wait")
     elif cmd == "watch":
