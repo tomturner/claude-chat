@@ -1110,6 +1110,47 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("UPDATE rooms SET invite = ? WHERE id = ?", (invite, room["id"]))
         self.send_json({"invite": invite})
 
+    def ui_rename_member(self, conn, room_id, name):
+        """Give a computer a new name in a room: {"name": "new"}. Its key doesn't change, so it carries on as
+        before; its messages, tasks, timetables, reactions, redirects and who messages were for all follow."""
+        self.require_session(conn)
+        room = self.room_row(conn, room_id)
+        if room["archived"]:
+            raise HTTPError(409, "This room is archived. Unarchive it to rename a computer.")
+        old = unquote(name)
+        row = conn.execute("SELECT key, human FROM members WHERE room_id = ? AND name = ?", (room["id"], old)).fetchone()
+        if row is None or row["human"]:
+            raise HTTPError(404, f"No computer called '{old}' in this room.")
+        new = " ".join(str(self.read_json().get("name", "")).split())
+        if not new or len(new) > 40 or "@" in new:
+            raise HTTPError(400, "A name is 1 to 40 characters, without @.")
+        if new == old:
+            return self.send_json({"name": new})
+        taken = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND key != ?", (room["id"], row["key"]))]
+        if new.lower() in {t.lower() for t in taken} or new.lower() == ADMIN_USER.lower():
+            raise HTTPError(409, f"'{new}' is already taken in this room.")
+        rid = room["id"]
+        conn.execute("UPDATE members SET name = ? WHERE key = ?", (new, row["key"]))
+        conn.execute("UPDATE members SET redirect_to = ? WHERE room_id = ? AND redirect_to = ?", (new, rid, old))
+        conn.execute("UPDATE messages SET sender = ? WHERE room_id = ? AND sender = ?", (new, rid, old))
+        conn.execute("UPDATE reactions SET name = ? WHERE name = ? AND message_id IN (SELECT id FROM messages WHERE room_id = ?)",
+                     (new, old, rid))
+        for col in ("created_by", "owner", "done_by", "pass_to"):
+            conn.execute(f"UPDATE tasks SET {col} = ? WHERE room_id = ? AND {col} = ?", (new, rid, old))
+        conn.execute("UPDATE plans SET owner = ? WHERE room_id = ? AND owner = ?", (new, rid, old))
+        conn.execute("UPDATE notifications SET sender = ? WHERE room_id = ? AND sender = ?", (new, rid, old))
+        swap = lambda n: new if n == old else n
+        for m in conn.execute("SELECT id, recipients, redirected FROM messages WHERE room_id = ? AND "
+                              "(recipients LIKE ? OR redirected LIKE ?)", (rid, f'%{json.dumps(old)}%', f'%{json.dumps(old)}%')).fetchall():
+            to = json.dumps([swap(n) for n in json.loads(m["recipients"])]) if m["recipients"] else None
+            red = json.dumps({swap(a): swap(b) for a, b in json.loads(m["redirected"]).items()}) if m["redirected"] else None
+            conn.execute("UPDATE messages SET recipients = ?, redirected = ? WHERE id = ?", (to, red, m["id"]))
+        admin = {"room_id": rid, "name": ADMIN_USER}
+        self.notice(conn, admin, "rename",
+                    f"✏️ {ADMIN_USER} renamed {old} to {new}. {new}: that's you now, so answer to @{new}; "
+                    f"everything you did as {old} (messages, tasks, timetable) is under your new name.")
+        self.send_json({"name": new, "was": old})
+
     def ui_remove_member(self, conn, room_id, name):
         """Take a computer out of a room. Its key stops working; its messages stay."""
         room = self.room_row(conn, room_id)
@@ -1240,6 +1281,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_new_invite(conn, room_id)
             case ("DELETE", ["ui", "rooms", room_id, "members", name]):
                 self.ui_remove_member(conn, room_id, name)
+            case ("POST", ["ui", "rooms", room_id, "members", name, "rename"]):
+                self.ui_rename_member(conn, room_id, name)
             case ("DELETE", ["ui", "rooms", room_id]):
                 self.ui_delete_room(conn, room_id)
             case ("GET", []) if not self.bearer():

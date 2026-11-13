@@ -388,6 +388,7 @@ KINDS = {
     "handoff": " (HAND-OFF: a task passed on, with notes)",
     "reminder": " (REMINDER: acknowledge your user's message)",
     "redirect": " (REDIRECT: a stand-in for a computer while it's offline)",
+    "rename": " (RENAME: a computer has a new name)",
 }
 
 

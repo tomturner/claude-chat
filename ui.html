@@ -308,6 +308,8 @@
   #rmembers .member .who { flex: 1; min-width: 0; }
   #rmembers .member .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #rmembers .none { padding: 8px 10px; }
+  #rmembers .member .rename { display: flex; gap: 6px; align-items: center; }
+  #rmembers .member .rename input { width: 12em; padding: 4px 8px; font: inherit; }
   #roombox .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   #roombox .bar .spacer { flex: 1; }
   button.danger { color: #c0392b; border-color: #c0392b; }
@@ -2146,7 +2148,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -3077,6 +3079,33 @@ function renderRoomBox() {
     pause.addEventListener('click', () => roomAction(() => setPause(!isPaused, [n])));
     const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger'; rm.textContent = 'Remove';
     rm.addEventListener('click', () => removeMember(n));
+    const ren = document.createElement('button'); ren.type = 'button'; ren.textContent = 'Rename'; ren.disabled = !!room.archived;
+    ren.title = `Give ${n} a different name. It carries on as before, and everything it did moves to the new name.`;
+    // The rename box survives the settings box being redrawn every few seconds (state.renaming keeps it).
+    const startRename = () => {
+      if (!state.renaming || state.renaming.name !== n) state.renaming = { name: n, value: n };
+      const box = document.createElement('span'); box.className = 'rename';
+      const input = document.createElement('input'); input.value = state.renaming.value; input.maxLength = 40;
+      input.addEventListener('input', () => { state.renaming.value = input.value; });
+      const ok = document.createElement('button'); ok.type = 'button'; ok.className = 'primary'; ok.textContent = 'Save';
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+      const save = () => {
+        const to = input.value.trim();
+        state.renaming = null;
+        if (!to || to === n) { renderRoomBox(); return; }
+        roomAction(() => roomApi('/members/' + encodeURIComponent(n) + '/rename', { method: 'POST', body: JSON.stringify({ name: to }) }),
+          `Renamed ${n} to ${to}. It has been told.`);
+      };
+      ok.addEventListener('click', save);
+      const stop = () => { state.renaming = null; renderRoomBox(); };
+      cancel.addEventListener('click', stop);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(); } });
+      box.append(input, ok, cancel);
+      name.replaceWith(box);
+      return input;
+    };
+    ren.addEventListener('click', () => { const i = startRename(); i.focus(); i.select(); });
+
     // This computer's own goal. What's being typed survives the box being redrawn (see typing below).
     const goal = document.createElement('div'); goal.className = 'goal';
     const input = document.createElement('input'); input.placeholder = `Goal just for ${n} (optional)`; input.maxLength = 2000;
@@ -3097,7 +3126,8 @@ function renderRoomBox() {
       body: JSON.stringify({ name: n, to: rsel.value }) }),
       rsel.value ? `While ${n} is offline, its messages also go to ${rsel.value}. Both have been told.` : `${n}'s redirect is off.`));
     redir.append(`If ${n} is offline, also send its messages to`, rsel);
-    row.append(who, pause, rm, goal, redir); box.appendChild(row);
+    row.append(who, ren, pause, rm, goal, redir); box.appendChild(row);
+    if (state.renaming?.name === n) { const i = startRename(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
     if (focused && focused.name === n) { input.focus(); input.setSelectionRange(focused.at, focused.at); }
   }
 }
@@ -3170,6 +3200,8 @@ async function removeMember(name) {
   try { await roomApi('/members/' + encodeURIComponent(name), { method: 'DELETE' }); await afterRoomChange(); }
   catch (err) { window.alert(`Could not remove ${name}: ${err.message}`); }
 }
+
+$('roombox').addEventListener('close', () => { state.renaming = null; });
 
 $('roomsettings').addEventListener('click', async () => {
   if (!state.room) return;

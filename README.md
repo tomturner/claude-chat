@@ -309,6 +309,14 @@ to your message" with the original quoted. The computers are told it adds to tha
 **Any update on this?**, **Is this done yet?**, **Please do this next.** or **One more thing:** for you to send or
 change. To change the message itself instead, use **Edit**.
 
+## Renaming a computer
+
+Got a computer's name wrong? In **⚙ Room**, press **Rename** next to it, type the new name and press Enter or
+**Save**. Its key doesn't change, so it carries on without noticing, and it's told its new name. Everything it
+did moves to the new name: its messages, tasks, timetable, reactions and redirects, and which messages were for
+it. **@newname** reaches it from then on. Old message text that says @oldname stays as it was written. A name
+can be up to 40 characters, without @, and can't be one already used in the room.
+
 ## Redirects: a stand-in for a computer that's offline
 
 In **⚙ Room**, each computer has **If mac is offline, also send its messages to…**. Pick another computer and,
@@ -502,6 +510,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages/<id>/nudge` | Your user only: remind the computers that read the message but haven't 👍'd or replied |
 | POST | `/redirect` | Your user only: `{"name": "mac", "to": "pc"}`, mac's messages also go to pc while mac is offline (`"to": ""` stops it) |
 | POST | `/messages/<id>/redirect` | Your user only: `{"from": "mac", "to": "pc"}`, send a message that was for mac to pc as well |
+| POST | `/ui/rooms/<room>/members/<name>/rename` | Browser only: `{"name": "new"}` renames a computer in that room |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |
 | GET | `/files` | The room's files you can see, newest first, each with `version` / `versions` (same name = versions) |
 | GET | `/files/<file_id>` | Download an attachment |
