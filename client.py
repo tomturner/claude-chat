@@ -16,6 +16,9 @@ Then:
     python3 chat_client.py send --reply ID "text"   reply to message ID (it's quoted with your reply)
     python3 chat_client.py send --html --file F  send HTML; your user sees it rendered (CSS, no scripts)
     python3 chat_client.py send --handover --file F   send a handover summary of the room
+    python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation);
+                                                without it you answer in the topic you were last written to
+    python3 chat_client.py topics               the room's topics you're in (separate conversations)
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
     python3 chat_client.py notify "TEXT"        pop up a notification for your user, in any room (sparingly:
@@ -27,7 +30,7 @@ Then:
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py files                list the room's files, newest first (same name = new version)
-    python3 chat_client.py history [SINCE_ID]   whole conversation, with read receipts
+    python3 chat_client.py history [SINCE_ID] [--topic NAME]   whole conversation (or one topic), with read receipts
     python3 chat_client.py edit ID "new text"   change one of your own messages
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
@@ -83,6 +86,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: topics: messages marked [Name] are in a topic; answer as usual and yours go there too ("topics", --topic NAME).
 # new: "REDIRECTED" messages: you're a stand-in for an offline computer (or one was for you while you were offline).
 # new: react ID 👍 to your user's messages as soon as you read them; unacknowledged ones come back as reminders.
 # new: notify "TEXT": pop up a notification for your user wherever they are (only when you really need them).
@@ -352,7 +356,8 @@ def show(messages, receipts=False):
         if m.get("format") == "html":
             kind += " (html)"
         ack = "  [👍 it: react " + str(m["id"]) + " 👍]" if m.get("ack") else ""
-        print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}{ack}")
+        topic = f" [{m['topic']['name']}]" if m.get("topic") else ""
+        print(f"[{m['id']}]{topic} {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}{ack}")
         if m.get("redirected"):
             pairs = ", ".join(f"for {a} → also sent to {b}" for a, b in m["redirected"].items())
             print(f"    REDIRECTED ({pairs}, because it was offline). The stand-in deals with anything urgent; "
@@ -389,6 +394,7 @@ KINDS = {
     "reminder": " (REMINDER: acknowledge your user's message)",
     "redirect": " (REDIRECT: a stand-in for a computer while it's offline)",
     "rename": " (RENAME: a computer has a new name)",
+    "topic": " (TOPIC: a separate conversation in this room)",
 }
 
 
@@ -896,23 +902,39 @@ def main(args):
         call("POST", "/notify", {"text": text})
         print("Sent. Your user sees it on the chat page, in any room, until they dismiss it.")
     elif cmd == "history":
+        topic = option(rest, "--topic")
         since = rest[0] if rest else "0"
-        show(call("GET", f"/messages?since={since}&limit=500")["messages"], receipts=True)
+        show(call("GET", f"/messages?since={since}&limit=500" + (f"&topic={quote(topic)}" if topic else ""))["messages"],
+             receipts=True)
+    elif cmd == "topics":
+        topics = call("GET", "/topics" + ("?all=1" if "--all" in rest else ""))["topics"]
+        print("General  (the main conversation)")
+        for t in topics:
+            who = "everyone" if t["members"] is None else ", ".join(t["members"]) or "just your user"
+            print(f"{t['name']}  (topic {t['id']}, with {who}{', closed' if t['closed'] else ''})")
     elif cmd == "send" and rest:
         path = option(rest, "--file")
         reply = option(rest, "--reply")
+        topic = option(rest, "--topic")
         extra = {"reply_to": reply} if reply else {}
+        if topic:
+            extra["topic"] = topic
         for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True))):
             if flag in rest:
                 rest.remove(flag)
                 extra[field[0]] = field[1]
         text = (sys.stdin.read() if path == "-" else Path(path).read_text()) if path else " ".join(rest)
-        print(call("POST", "/messages", {"text": text, **extra}))
+        sent = call("POST", "/messages", {"text": text, **extra})
+        print(sent)
+        if sent.get("topic") and sent["topic"] != "General":
+            print(f"(It went in the topic '{sent['topic']}'. To put it somewhere else, use --topic NAME, or --topic General.)")
     elif cmd == "upload" and rest:
         note = option(rest, "-m") or ""
         reply = option(rest, "--reply")
+        topic = option(rest, "--topic")
         path = Path(rest[0])
-        query = f"/files?name={quote(path.name)}&text={quote(note)}" + (f"&reply_to={quote(reply)}" if reply else "")
+        query = f"/files?name={quote(path.name)}&text={quote(note)}" + (f"&reply_to={quote(reply)}" if reply else "") \
+            + (f"&topic={quote(topic)}" if topic else "")
         with request("POST", query, path.read_bytes(), "application/octet-stream") as resp:
             print(json.load(resp))
     elif cmd == "download" and rest:
@@ -939,11 +961,13 @@ def main(args):
     elif cmd == "ask" and rest:
         options = option(rest, "--options")
         replaces = option(rest, "--replaces")
+        topic = option(rest, "--topic")
         wait = float(option(rest, "--wait") or DEFAULT_WAIT)
         if not rest:
             sys.exit('Usage: ask "QUESTION" [--options "A,B,C"] [--wait SECONDS] [--replaces ID]')
         asked = call("POST", "/questions", {"text": " ".join(rest), "options": options.split(",") if options else [],
-                                            **({"replaces": replaces} if replaces else {})})
+                                            **({"replaces": replaces} if replaces else {}),
+                                            **({"topic": topic} if topic else {})})
         if asked.get("replaced"):
             print(f"Withdrew question {asked['replaced']}.")
         print(f"Asked (question {asked['id']}). Waiting up to {wait:g} seconds for an answer...", flush=True)

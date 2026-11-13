@@ -396,6 +396,27 @@
   .msg .picker button { font-size: 16px; padding: 0 5px; border: none; background: none; border-radius: 6px; }
   .msg .picker button:hover { background: var(--bg); }
   /* goals, pause, handover */
+  #topicbar { display: flex; gap: 6px; align-items: center; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-x: auto; scrollbar-width: thin; }
+  #topicbar button { flex: none; font-size: 13px; padding: 3px 11px; border-radius: 999px; white-space: nowrap; }
+  #topicbar .topic.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #topicbar .topic.closed { opacity: .6; text-decoration: line-through; }
+  #topicbar .topic .who { opacity: .75; font-size: 12px; }
+  #topicbar .topic .n { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
+  #topicbar .add, #topicbar .more { border-style: dashed; color: var(--muted); }
+  .msg.offtopic { display: none; }
+  #topicempty { color: var(--muted); text-align: center; padding: 30px 10px; font-size: 14px; }
+  #topicbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #topicbox::backdrop { background: rgba(0,0,0,.5); }
+  #topicbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #topicbox h2 { margin: 0; font-size: 18px; }
+  #topicbox label, #topicbox .label { font-size: 13px; font-weight: 600; }
+  #topicbox select, #topicbox textarea, #topicbox input[type=text] { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #topicbox textarea { resize: vertical; min-height: 60px; }
+  #topicbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #topicwho { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 14px; }
+  #topicwho label { font-weight: normal; display: flex; gap: 5px; align-items: center; }
+  #topicwho label.all { flex-basis: 100%; }
+  #topicmsg { font-size: 13px; min-height: 1em; color: var(--accent); }
   #goalbar { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 13px; cursor: pointer; }
   #goalbar .text { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   #goalbar.open .text { display: block; }
@@ -537,6 +558,7 @@
       </div>
       <div class="muted" id="roominfo"></div>
     </div>
+    <div id="topicbar" class="hidden" title="Topics: separate conversations in this room"></div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="taskpanel" class="hidden"></div>
     <div id="planpanel" class="hidden"></div>
@@ -680,6 +702,24 @@
   </form>
 </dialog>
 
+<dialog id="topicbox">
+  <form method="dialog">
+    <h2 id="topictitle">New topic</h2>
+    <div class="muted">A separate conversation inside this room, so one subject doesn't clutter the rest. The computers answer in the topic you write to them in.</div>
+    <label for="topicname">Name</label>
+    <input type="text" id="topicname" maxlength="60" placeholder="e.g. Wizards" autocomplete="off">
+    <div class="label">Who's in it</div>
+    <div id="topicwho"></div>
+    <div class="muted" id="topicnote">Computers left out don't get its messages.</div>
+    <div id="topicmsg"></div>
+    <div class="bar">
+      <button type="button" id="topicclose" class="hidden">Close topic</button>
+      <button value="close">Cancel</button>
+      <button type="button" class="primary" id="topicsave">Start topic</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="handoverbox">
   <form method="dialog">
     <h2>Handover summary</h2>
@@ -804,6 +844,7 @@ async function loadRooms() {
   state.baseTitle = waiting ? `(${waiting}) ❓ Claude Chat` : 'Claude Chat';
   renderToasts(data.notifications || []);
   renderRooms();
+  renderTopics();
   renderAllPlansButton();
   $('digestbtn').classList.toggle('hidden', !data.rooms.some(r => !r.archived));
 }
@@ -928,7 +969,8 @@ function renderRooms() {
 }
 
 function closeRoom() {
-  state.room = null; state.key = null;
+  state.room = null; state.key = null; state.topic = 0;
+  $('topicbar').classList.add('hidden'); $('topicbox').open && $('topicbox').close();
   $('app').classList.remove('in-room');
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
@@ -953,6 +995,7 @@ async function openRoom(id) {
   state.awayMark = { room: id, away: state.away, at: prev ? prev.at : Date.now() };
   state.hiddenMark = null; $('catchup').classList.add('hidden');
   state.room = room; state.key = key; state.lastId = 0; state.pending = [];
+  state.topic = savedTopic(room); state.topicSeen = {}; state.showClosedTopics = false;
   if (toastState.seen) renderToasts(toastState.list);  // no "Go to room" for the room you're now in
   state.replyTo = null; $('replying').classList.add('hidden');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
@@ -963,6 +1006,7 @@ async function openRoom(id) {
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   closeDoc();
   showArchived(room);
+  renderTopics(); topicPlaceholder();
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
   renderRooms();
@@ -1005,7 +1049,8 @@ async function refreshInfo() {
   state.invite = me.invite; state.taken = [me.you, ...me.others];
   renderRoomExtras();
   if ($('roombox').open) renderRoomBox();
-  showDeaf(audience($('text').value).names);
+  const heard = audience($('text').value).names, tpc = currentTopic();
+  showDeaf(heard.length || !tpc?.members?.length ? heard : tpc.members);
 }
 
 // The room's background colour, if it has one.
@@ -1219,7 +1264,7 @@ function renderCatchup() {
   const handover = fresh.filter(m => m.kind === 'handover').pop();
   if (handover) {
     const go = document.createElement('button'); go.type = 'button'; go.className = 'link'; go.textContent = 'Show it';
-    go.addEventListener('click', () => box.querySelector(`.msg[data-id="${handover.id}"]`)?.scrollIntoView({ block: 'start' }));
+    go.addEventListener('click', () => showQuestion(handover.id));
     row('📝', `${handover.from} wrote a handover summary `, go);
   }
 
@@ -1761,12 +1806,13 @@ async function fetchMessages() {
     if (data.messages.length < 500) break;
   }
   keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
+  topicEmpty(); markTopicSeen();
 }
 
 async function refreshReceipts() {
   // Re-read the last 50 messages so "Seen by" stays current.
   const box = $('messages');
-  const recent = [...box.querySelectorAll('.msg')].slice(-50);
+  const recent = [...box.querySelectorAll('.msg:not(.offtopic)')].slice(-50);
   if (!recent.length) return;
   const first = Number(recent[0].dataset.id) - 1;
   const data = await keyed(`/messages?since=${first}&limit=500`);
@@ -2019,12 +2065,16 @@ function buildMessage(m) {
     + (NOTICES.includes(m.kind) ? ' notice ' + m.kind : m.kind === 'handover' ? ' handover' : m.kind === 'handoff' ? ' handover handoff' : '')
     + (m.format === 'html' && !m.deleted ? ' has-html' : '');
   el.dataset.id = m.id;
+  el.dataset.topic = topicOf(m);
+  if (topicOf(m) !== (state.topic || 0)) el.classList.add('offtopic');
   state.msgs.set(m.id, m);
   if (m.question) el.dataset.answer = questionKey(m.question);
   if (m.edited) el.dataset.edited = m.edited;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
-  if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
+  const tpc = m.topic && roomTopics().find(t => t.id === m.topic.id);
+  const sameAsTopic = tpc?.members && m.to && m.to.length === tpc.members.filter(n => n !== m.from).length && m.to.every(n => tpc.members.includes(n));
+  if (m.to && !sameAsTopic) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
   if (m.redirected) {
     const rd = document.createElement('span'); rd.className = 'to';
     rd.textContent = ' · ' + Object.entries(m.redirected).map(([a, b]) => `↪ ${a} offline, redirected to ${b}`).join(', ');
@@ -2148,7 +2198,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -2508,6 +2558,7 @@ async function refreshQuestions() {
 function showQuestion(id, focus) {
   const el = $('messages').querySelector(`.msg[data-id="${id}"]`);
   if (!el) return;
+  if (Number(el.dataset.topic || 0) !== (state.topic || 0)) switchTopic(Number(el.dataset.topic || 0), true);
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
   const area = el.querySelector('.answerbox textarea');
@@ -2978,7 +3029,7 @@ async function runSearch() {
     const el = document.createElement('div'); el.className = 'hit';
     const where = document.createElement('div'); where.className = 'where';
     const room = document.createElement('b'); room.textContent = h.room_name;
-    where.append(room, document.createTextNode(` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
+    where.append(room, document.createTextNode((h.topic ? ` # ${h.topic.name}` : '') + ` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
     const snip = document.createElement('div'); snip.className = 'snip';
     highlight(snip, h.text || '', q);
     if (h.file) { if (h.text) snip.appendChild(document.createTextNode(' ')); highlight(snip, '📎 ' + h.file, q); }
@@ -3429,6 +3480,145 @@ function startReply(m) {
   $('text').focus();
 }
 
+// ---- topics: separate conversations inside a room ----
+
+function topicOf(m) { return m.topic ? m.topic.id : 0; }
+function roomTopics() { return (state.rooms || []).find(r => r.id === state.room?.id)?.topics || state.room?.topics || []; }
+function currentTopic() { return roomTopics().find(t => t.id === (state.topic || 0)) || null; }
+function savedTopic(room) {
+  let id = 0;
+  try { id = Number(localStorage.getItem('topic-' + room.id) || 0); } catch {}
+  const t = (room.topics || []).find(x => x.id === id);
+  return t && !t.closed ? id : 0;
+}
+function rememberTopic() { try { localStorage.setItem('topic-' + state.room.id, String(state.topic || 0)); } catch {} }
+
+function renderTopics() {
+  const bar = $('topicbar');
+  if (!state.room) { bar.classList.add('hidden'); return; }
+  const topics = roomTopics();
+  const live = (state.rooms || []).find(r => r.id === state.room.id) || state.room;
+  bar.replaceChildren();
+  bar.classList.remove('hidden');
+  const list = topics.length ? topics : [{ id: 0, name: 'General', members: null, closed: null, unread: 0 }];
+  for (const t of list) {
+    if (t.closed && !state.showClosedTopics && t.id !== state.topic) continue;
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'topic' + (t.id === (state.topic || 0) ? ' active' : '') + (t.closed ? ' closed' : '');
+    b.append((t.id ? '# ' : '') + t.name);
+    if (t.id && t.members) { const w = document.createElement('span'); w.className = 'who'; w.textContent = ' · ' + (t.members.join(', ') || 'just you'); b.appendChild(w); }
+    const unread = t.id === (state.topic || 0) ? 0 : t.unread;
+    if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
+    b.title = t.id === 0 ? "The room's main conversation"
+      : (t.members ? 'With ' + (t.members.join(', ') || 'no computers') : 'With every computer in the room') + (t.closed ? ' (closed)' : '')
+        + (t.id === state.topic ? '. Click to rename it, change who\'s in it, or close it.' : '');
+    b.addEventListener('click', () => t.id && t.id === state.topic ? openTopicBox(t) : switchTopic(t.id));
+    bar.appendChild(b);
+  }
+  const closed = topics.filter(t => t.closed).length;
+  if (closed) {
+    const c = document.createElement('button'); c.type = 'button'; c.className = 'more';
+    c.textContent = state.showClosedTopics ? 'Hide closed' : `Closed (${closed})`;
+    c.addEventListener('click', () => { state.showClosedTopics = !state.showClosedTopics; renderTopics(); });
+    bar.appendChild(c);
+  }
+  if (!live.archived) {
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'add';
+    add.textContent = '+ Topic'; add.title = 'Start a separate conversation in this room, with some or all of its computers';
+    add.addEventListener('click', () => openTopicBox(null));
+    bar.appendChild(add);
+  }
+}
+
+function topicPlaceholder() {
+  const t = currentTopic();
+  $('text').placeholder = t && t.id ? `Message # ${t.name}…` : 'Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V';
+}
+
+function switchTopic(id, keepScroll) {
+  state.topic = id || 0;
+  rememberTopic();
+  for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
+  if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty();
+  if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
+  markTopicSeen();
+}
+
+// "Nothing here yet" for a topic with no messages.
+function topicEmpty() {
+  $('topicempty')?.remove();
+  if (!state.room || !roomTopics().length) return;
+  if ($('messages').querySelector('.msg:not(.offtopic)')) return;
+  const t = currentTopic();
+  const d = document.createElement('div'); d.id = 'topicempty';
+  d.textContent = t && t.id ? `Nothing in # ${t.name} yet. What you write here goes to ${t.members ? t.members.join(', ') || 'nobody else' : 'every computer'}.` : 'Nothing in General yet.';
+  $('messages').appendChild(d);
+}
+
+// Tell the server how far you've read this topic, so its unread count (and the room's) is right.
+function markTopicSeen() {
+  if (!state.room || document.hidden) return;
+  const id = Math.max(0, ...[...state.msgs.values()].filter(m => topicOf(m) === (state.topic || 0)).map(m => m.id));
+  const k = state.topic || 0;
+  if (!id || (state.topicSeen || {})[k] >= id) return;
+  (state.topicSeen ||= {})[k] = id;
+  const t = roomTopics().find(x => x.id === k); if (t) t.unread = 0;
+  roomApi(`/topics/${k}/seen`, { method: 'POST', body: JSON.stringify({ id }) }).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) markTopicSeen(); });
+
+function openTopicBox(t) {
+  state.editingTopic = t;
+  $('topictitle').textContent = t ? `# ${t.name}` : 'New topic';
+  $('topicname').value = t ? t.name : '';
+  $('topicsave').textContent = t ? 'Save' : 'Start topic';
+  $('topicclose').classList.toggle('hidden', !t);
+  $('topicclose').textContent = t?.closed ? 'Reopen topic' : 'Close topic';
+  $('topicmsg').textContent = '';
+  const who = $('topicwho'); who.replaceChildren();
+  const all = document.createElement('label'); all.className = 'all';
+  const allBox = document.createElement('input'); allBox.type = 'checkbox'; allBox.id = 'topicall';
+  allBox.checked = !t || !t.members;
+  all.append(allBox, 'Every computer in the room (and any added later)');
+  who.appendChild(all);
+  const boxes = [];
+  for (const n of state.members) {
+    const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.value = n;
+    c.checked = !t || !t.members || t.members.includes(n);
+    l.append(c, n); who.appendChild(l); boxes.push(c);
+  }
+  if (!state.members.length) { const m = document.createElement('span'); m.className = 'muted'; m.textContent = 'No computers in this room yet.'; who.appendChild(m); }
+  const sync = () => boxes.forEach(c => { c.disabled = allBox.checked; if (allBox.checked) c.checked = true; });
+  allBox.addEventListener('change', sync); sync();
+  $('topicbox').showModal();
+  $('topicname').focus(); $('topicname').select();
+}
+
+function topicMembers() {
+  if ($('topicall')?.checked) return null;
+  return [...$('topicwho').querySelectorAll('input[type=checkbox]:not(#topicall)')].filter(c => c.checked).map(c => c.value);
+}
+
+async function saveTopic(extra) {
+  const t = state.editingTopic, name = $('topicname').value.trim();
+  if (!extra && !name) { $('topicmsg').textContent = 'Give the topic a name.'; $('topicname').focus(); return; }
+  try {
+    const body = extra || { name, members: topicMembers() };
+    const res = await roomApi(t ? `/topics/${t.id}` : '/topics', { method: 'POST', body: JSON.stringify(body) });
+    $('topicbox').close();
+    await loadRooms();
+    if (!t) switchTopic(res.id);
+    else if (extra?.closed) switchTopic(0);
+    else { renderTopics(); topicPlaceholder(); updateTarget(); topicEmpty(); }
+    await fetchMessages();
+  } catch (err) { $('topicmsg').textContent = err.message; }
+}
+
+$('topicsave').addEventListener('click', () => saveTopic());
+$('topicclose').addEventListener('click', () => saveTopic({ closed: !state.editingTopic?.closed }));
+$('topicname').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveTopic(); } });
+
 // ---- forwarding a message to another room (or to particular computers in this one) ----
 
 function plainText(m) {
@@ -3528,10 +3718,13 @@ function showDeaf(names) {
 function updateTarget() {
   const box = $('text'), text = box.value;
   const { names, end, inherited } = audience(text);
-  $('target').textContent = !names.length ? ''
+  const tp = currentTopic();
+  $('target').textContent = !names.length ? (tp?.closed ? `# ${tp.name} is closed. Reopen it (click its name above) to write here.`
+      : tp?.members ? (tp.members.length ? `Only ${tp.members.join(', ')} will get this: they're the computers in # ${tp.name}.`
+        : `No computers are in # ${tp.name}, so only you will see this.`) : '')
     : inherited ? `Only ${names.join(', ')} will get this, like the message you're replying to. Start with @names to change that.`
     : `Only ${names.join(', ')} will get this. The others won't see it.`;
-  showDeaf(names);
+  showDeaf(names.length || !tp?.members?.length ? names : tp.members);
   // Suggest names while typing an @word at the start (or straight after other @names).
   const before = text.slice(0, box.selectionStart);
   const m = before.match(/@([^\s@,]*)$/);
@@ -3564,10 +3757,10 @@ $('composer').addEventListener('submit', async e => {
       const reply = state.replyTo ? '&reply_to=' + state.replyTo.id : '';
       for (const [i, f] of files.entries()) {
         const note = i === 0 ? text : '';
-        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}`, { method: 'POST', body: f });
+        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}&topic=${state.topic || 0}`, { method: 'POST', body: f });
       }
     } else {
-      const body = { text, ...(state.replyTo ? { reply_to: state.replyTo.id } : {}) };
+      const body = { text, topic: String(state.topic || 0), ...(state.replyTo ? { reply_to: state.replyTo.id } : {}) };
       await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     }
     $('text').value = ''; $('text').style.height = 'auto'; cancelReply();

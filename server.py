@@ -232,6 +232,21 @@ CREATE TABLE IF NOT EXISTS plan_steps (
     note TEXT,
     reminded REAL                       -- when the agent was told it's behind on this step
 );
+CREATE TABLE IF NOT EXISTS topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    name TEXT NOT NULL,
+    created REAL NOT NULL,
+    members TEXT,                       -- JSON list of the computers in it; NULL means all of the room's
+    closed REAL                         -- finished with: out of the list, still readable and searchable
+);
+CREATE INDEX IF NOT EXISTS topics_room ON topics(room_id);
+CREATE TABLE IF NOT EXISTS topic_seen (
+    member_key TEXT NOT NULL REFERENCES members(key),
+    topic_id INTEGER NOT NULL,          -- 0 is General
+    seen_id INTEGER NOT NULL,
+    PRIMARY KEY (member_key, topic_id)
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -321,6 +336,8 @@ def init_db():
         if conn.execute("SELECT 1 FROM settings WHERE key = 'ack_from'").fetchone() is None:
             last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
             conn.execute("INSERT INTO settings (key, value) VALUES ('ack_from', ?)", (str(last),))
+        if "topic_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER")  # NULL is the room's General topic
         if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn REAL")  # the asker took the question back
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_reason TEXT")
@@ -420,12 +437,12 @@ def ack_states(conn, room_id, rows):
     # Reactions by the computers to your user's messages from the first one on (or to reminders about them).
     # One 👍 on the newest of several covers the ones it had already read: they often come in a batch.
     reacted = conn.execute(
-        "SELECT r.name, r.emoji, r.created, CASE WHEN m.kind = 'reminder' THEN m.in_reply_to ELSE r.message_id END AS target "
+        "SELECT r.name, r.emoji, r.created, m.topic_id, CASE WHEN m.kind = 'reminder' THEN m.in_reply_to ELSE r.message_id END AS target "
         "FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.room_id = ? AND m.id >= ? "
         f"AND r.name IN ({','.join('?' * len(names))}) AND (m.kind = 'reminder' OR (m.kind IS NULL AND m.sender IN "
         f"({','.join('?' * len(humans))}))) ORDER BY r.created", [room_id, min(ids), *names, *humans]).fetchall()
     said = conn.execute(
-        f"SELECT id, sender, created, in_reply_to FROM messages WHERE room_id = ? AND id > ? AND deleted IS NULL "
+        f"SELECT id, sender, created, in_reply_to, topic_id FROM messages WHERE room_id = ? AND id > ? AND deleted IS NULL "
         f"AND (kind IS NULL OR kind IN ('handover', 'handoff')) AND sender IN ({','.join('?' * len(names))})",
         [room_id, min(ids), *names]).fetchall()
     nudged = {(n["message_id"], n["member_key"]): n
@@ -440,9 +457,11 @@ def ack_states(conn, room_id, rows):
             if read is None and a["last_seen_id"] >= m["id"] and not m["edited"]:
                 read = m["created"]  # fetched before read times were kept
             emoji = next((x["emoji"] for x in reacted if x["name"] == a["name"] and x["target"] is not None and (
-                x["target"] == m["id"] or (read is not None and x["target"] > m["id"] and x["created"] >= read - 1))), None)
+                x["target"] == m["id"] or (read is not None and x["target"] > m["id"] and x["created"] >= read - 1
+                                           and x["topic_id"] == m["topic_id"]))), None)
             replied = any(r["sender"] == a["name"] and (r["in_reply_to"] == m["id"] or (
-                read is not None and r["id"] > m["id"] and r["created"] >= read - 1)) for r in said)
+                read is not None and r["id"] > m["id"] and r["created"] >= read - 1 and r["topic_id"] == m["topic_id"]))
+                for r in said)
             n = nudged.get((m["id"], a["key"]))
             states[a["name"]] = {
                 "state": "replied" if replied else "acknowledged" if emoji else "seen" if read is not None else "unseen",
@@ -517,13 +536,17 @@ def quote_dict(original, viewer):
     return quoted
 
 
-def message_dict(row, readers=(), read_times=None, answers=None, questions=None, quoted=None, viewer=None, reactions=None):
+def message_dict(row, readers=(), read_times=None, answers=None, questions=None, quoted=None, viewer=None, reactions=None,
+                 topics=None):
     msg = {
         "id": row["id"],
         "from": row["sender"],
         "text": row["text"],
         "time": timestamp(row["created"]),
     }
+    if row["topic_id"]:
+        t = (topics or {}).get(row["topic_id"])
+        msg["topic"] = {"id": row["topic_id"], "name": t["name"] if t else "?"}  # missing means General
     if row["kind"]:
         msg["kind"] = row["kind"]  # goal, pause, resume, handover-request or handover
     if row["format"]:
@@ -904,6 +927,7 @@ class Handler(BaseHTTPRequestHandler):
             "(SELECT MAX(id) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction' AND kind IS NOT 'reminder') AS last_id, "
             "(SELECT MAX(created) FROM messages WHERE room_id = r.id AND kind IS NOT 'reaction' AND kind IS NOT 'reminder') AS last_time, "
             "(SELECT last_seen_id FROM members WHERE room_id = r.id AND human = 1 AND name = ?) AS seen_id, "
+            "(SELECT COUNT(*) FROM topics t WHERE t.room_id = r.id) AS topic_count, "
             f"(SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id AND {OPEN_QUESTION}) AS open_questions, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL) AS open_tasks, "
             "(SELECT COUNT(*) FROM tasks t WHERE t.room_id = r.id AND t.done IS NULL AND t.owner = ?) AS for_you "
@@ -913,6 +937,8 @@ class Handler(BaseHTTPRequestHandler):
         ).fetchall()
         rooms = []
         for r in rows:
+            # With topics, what's unread is counted per topic: the page only marks the one you're looking at.
+            topics = self.ui_topics(conn, r["id"], r["seen_id"]) if r["topic_count"] else None
             agents = conn.execute(
                 "SELECT key, name, status, status_time, last_active, goal, paused, client_version, prs FROM members "
                 "WHERE room_id = ? AND NOT (human = 1 AND name = ?) ORDER BY name",
@@ -929,7 +955,9 @@ class Handler(BaseHTTPRequestHandler):
                 "plans": {} if r["archived"] else {name: sm | {"line": plan_line(sm)}
                                                    for name, sm in self.active_plans(conn, r["id"]).items()},
                 "last_message": timestamp(r["last_time"]) if r["last_time"] else None,
-                "unread": bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
+                "unread": any(t["unread"] and not t["closed"] for t in topics) if topics
+                else bool(r["last_id"] and r["last_id"] > (r["seen_id"] or 0)),
+                "topics": topics or [],
                 "open_questions": r["open_questions"], "open_tasks": r["open_tasks"], "for_you": r["for_you"],
             })
         notes = conn.execute(
@@ -1058,7 +1086,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(q) < 2:
             raise HTTPError(400, "Search for at least 2 characters.")
         rows = conn.execute(
-            "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.format, m.filename, m.created, m.question "
+            "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.format, m.filename, m.created, m.question, "
+            "m.topic_id, (SELECT name FROM topics WHERE id = m.topic_id) AS topic_name "
             "FROM messages m JOIN rooms r ON r.id = m.room_id "
             "WHERE m.deleted IS NULL AND m.kind IS NOT 'reaction' AND m.kind IS NOT 'reminder' "
             "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
@@ -1073,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
             "time": timestamp(r["created"]), "text": snippet(plain(r), q),
             **({"file": r["filename"]} if r["filename"] else {}),
             **({"question": True} if r["question"] is not None else {}),
+            **({"topic": {"id": r["topic_id"], "name": r["topic_name"]}} if r["topic_id"] else {}),
         }
 
     # ---- room housekeeping (browser only) ----
@@ -1139,6 +1169,9 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute(f"UPDATE tasks SET {col} = ? WHERE room_id = ? AND {col} = ?", (new, rid, old))
         conn.execute("UPDATE plans SET owner = ? WHERE room_id = ? AND owner = ?", (new, rid, old))
         conn.execute("UPDATE notifications SET sender = ? WHERE room_id = ? AND sender = ?", (new, rid, old))
+        for t in conn.execute("SELECT id, members FROM topics WHERE room_id = ? AND members IS NOT NULL", (rid,)).fetchall():
+            conn.execute("UPDATE topics SET members = ? WHERE id = ?",
+                         (json.dumps([new if n == old else n for n in json.loads(t["members"])]), t["id"]))
         swap = lambda n: new if n == old else n
         for m in conn.execute("SELECT id, recipients, redirected FROM messages WHERE room_id = ? AND "
                               "(recipients LIKE ? OR redirected LIKE ?)", (rid, f'%{json.dumps(old)}%', f'%{json.dumps(old)}%')).fetchall():
@@ -1169,6 +1202,10 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("UPDATE tasks SET pass_to = NULL, pass_asked = NULL WHERE room_id = ? AND (pass_to = ? OR "
                      "(pass_to IS NOT NULL AND owner IS NULL))", (room["id"], name))  # nobody left to pass to, or from
         conn.execute("UPDATE plans SET active = 0 WHERE room_id = ? AND owner = ?", (room["id"], name))
+        for t in conn.execute("SELECT id, members FROM topics WHERE room_id = ? AND members IS NOT NULL", (room["id"],)).fetchall():
+            conn.execute("UPDATE topics SET members = ? WHERE id = ?",
+                         (json.dumps([n for n in json.loads(t["members"]) if n != name]), t["id"]))
+        conn.execute("DELETE FROM topic_seen WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM members WHERE key = ?", (row["key"],))
         self.send_json({"removed": name})
 
@@ -1180,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM reads WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM redeliver WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM nudges WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM topic_seen WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
+        conn.execute("DELETE FROM topics WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
@@ -1281,6 +1320,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_new_invite(conn, room_id)
             case ("DELETE", ["ui", "rooms", room_id, "members", name]):
                 self.ui_remove_member(conn, room_id, name)
+            case ("POST", ["ui", "rooms", room_id, "topics"]):
+                self.ui_create_topic(conn, room_id)
+            case ("POST", ["ui", "rooms", room_id, "topics", topic_id, "seen"]):
+                self.ui_topic_seen(conn, room_id, topic_id)
+            case ("POST", ["ui", "rooms", room_id, "topics", topic_id]):
+                self.ui_update_topic(conn, room_id, topic_id)
             case ("POST", ["ui", "rooms", room_id, "members", name, "rename"]):
                 self.ui_rename_member(conn, room_id, name)
             case ("DELETE", ["ui", "rooms", room_id]):
@@ -1335,6 +1380,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
                 self.history(conn, self.member(conn))
+            case ("GET", ["topics"]):
+                self.list_topics(conn, self.member(conn))
             case ("GET", ["messages", "search"]):
                 self.search(conn, self.member(conn))
             case ("POST", ["messages", message_id, "nudge"]):
@@ -1596,6 +1643,217 @@ class Handler(BaseHTTPRequestHandler):
                              [(time.time(), i) for i in ids])
         self.send_json({"ok": True})
 
+    # ---- topics: separate conversations inside a room, for some or all of its computers ----
+
+    def topic_rows(self, conn, room_id):
+        return {t["id"]: t for t in conn.execute("SELECT * FROM topics WHERE room_id = ?", (room_id,))}
+
+    @staticmethod
+    def topic_members(topic):
+        """The computers in a topic, or None when it's for all of the room's."""
+        return json.loads(topic["members"]) if topic is not None and topic["members"] is not None else None
+
+    def in_topic(self, topic, member):
+        names = self.topic_members(topic)
+        return names is None or bool(member["human"]) or member["name"] in names
+
+    def topic_json(self, topic):
+        return {"id": topic["id"], "name": topic["name"], "members": self.topic_members(topic),
+                "closed": timestamp(topic["closed"]) if topic["closed"] else None, "created": timestamp(topic["created"])}
+
+    def find_topic(self, conn, me, ref):
+        """A topic of this room that me is in, by id or name (any case, with or without #). None means General."""
+        name = str(ref or "").strip().lstrip("#").strip()
+        if name.lower() in ("", "general", "0"):
+            return None
+        rows = [t for t in conn.execute("SELECT * FROM topics WHERE room_id = ? ORDER BY closed IS NOT NULL, id DESC",
+                                        (me["room_id"],)) if self.in_topic(t, me)]
+        topic = next((t for t in rows if str(t["id"]) == name), None) or \
+            next((t for t in rows if t["name"].lower() == name.lower()), None)
+        if topic is None:
+            have = ", ".join(t["name"] for t in rows if not t["closed"])
+            raise HTTPError(404, f"No topic '{name}' here. Topics: General{', ' + have if have else ''}.")
+        return topic
+
+    def message_topic(self, conn, me, ref, original):
+        """Where a new message goes: a reply goes in the topic of what it replies to; otherwise the topic
+        asked for; otherwise, for a computer, the topic of the last message it got from someone (so its
+        answers land in the conversation it's in); otherwise General. The topic row, or None for General."""
+        if original is not None:
+            topic = conn.execute("SELECT * FROM topics WHERE id = ?", (original["topic_id"],)).fetchone() \
+                if original["topic_id"] else None
+            return topic if topic is not None and not topic["closed"] else None
+        if ref not in (None, ""):
+            topic = self.find_topic(conn, me, ref)
+            if topic is not None and topic["closed"]:
+                raise HTTPError(409, f"The topic '{topic['name']}' is closed. Send to General, or ask your user to reopen it.")
+            return topic
+        return None if me["human"] else self.heard_topic(conn, me)
+
+    def heard_topic(self, conn, me):
+        """The topic of the last message this computer was given by someone else, if it's still open."""
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE room_id = ? AND id <= ? AND sender != ? AND deleted IS NULL "
+            "AND (kind IS NULL OR kind IN ('reminder', 'topic', 'handoff-request', 'handover-request', 'catchup-request', "
+            "'plan-request')) ORDER BY id DESC LIMIT 50",
+            (me["room_id"], me["last_seen_id"], me["name"])).fetchall()
+        row = next((r for r in rows if can_see(r, me)), None)
+        if row is None or not row["topic_id"]:
+            return None
+        topic = conn.execute("SELECT * FROM topics WHERE id = ?", (row["topic_id"],)).fetchone()
+        return topic if topic is not None and not topic["closed"] and self.in_topic(topic, me) else None
+
+    def topic_audience(self, me, topic, to):
+        """In a topic for some computers only, a message without @names goes to just those ("[]": none of them)."""
+        names = self.topic_members(topic)
+        if names is None or to:
+            return to
+        return json.dumps([n for n in names if n != me["name"]])
+
+    def list_topics(self, conn, me):
+        """The room's topics this member is in. ?all=1 includes closed ones."""
+        rows = conn.execute("SELECT * FROM topics WHERE room_id = ? ORDER BY id", (me["room_id"],)).fetchall()
+        self.send_json({"topics": [self.topic_json(t) for t in rows
+                                   if self.in_topic(t, me) and (self.query.get("all") or not t["closed"])]})
+
+    def topic_names_body(self, conn, room_id, body):
+        """The "members" of a topic from a request: a list of the room's computers, or null for all of them."""
+        if body.get("members") is None:
+            return None
+        names = body["members"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise HTTPError(400, '"members" is a list of computer names, or null for all of them.')
+        agents = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0", (room_id,))]
+        unknown = [n for n in names if n not in agents]
+        if unknown:
+            raise HTTPError(400, f"Not in this room: {', '.join(unknown)}.")
+        return json.dumps(list(dict.fromkeys(names)))
+
+    def topic_notice(self, conn, room_id, topic_id, text, to):
+        admin = {"room_id": room_id, "name": ADMIN_USER}
+        if to != []:
+            self.notice(conn, admin, "topic", text, to, topic_id)
+        self.changed = True
+
+    def topic_welcome(self, name):
+        return (f"Messages in it are marked [{name}]. Your answers to them go there by themselves; to post somewhere "
+                f"else use send --topic NAME (send --topic General for the main conversation).")
+
+    def ui_create_topic(self, conn, room_id):
+        """{"name": "Wizards", "members": ["pc"] or null for every computer}."""
+        room = self.room_row(conn, room_id)
+        if room["archived"]:
+            raise HTTPError(409, "This room is archived. Unarchive it to start a topic.")
+        body = self.read_json()
+        name = " ".join(str(body.get("name") or "").split()).lstrip("#").strip()
+        if not name or len(name) > 60:
+            raise HTTPError(400, "Give the topic a name (up to 60 characters).")
+        if name.lower() == "general":
+            raise HTTPError(409, "General is the room's main conversation. Pick another name.")
+        if conn.execute("SELECT 1 FROM topics WHERE room_id = ? AND closed IS NULL AND lower(name) = lower(?)",
+                        (room["id"], name)).fetchone():
+            raise HTTPError(409, f"There's already a topic called '{name}'.")
+        members = self.topic_names_body(conn, room["id"], body)
+        human = conn.execute("SELECT key, last_seen_id FROM members WHERE room_id = ? AND human = 1 AND name = ?",
+                             (room["id"], ADMIN_USER)).fetchone()
+        if human:  # from now on General's unread count is its own, not the room's
+            conn.execute("INSERT OR IGNORE INTO topic_seen (member_key, topic_id, seen_id) VALUES (?, 0, ?)",
+                         (human["key"], human["last_seen_id"]))
+        topic_id = conn.execute("INSERT INTO topics (room_id, name, created, members) VALUES (?, ?, ?, ?)",
+                                (room["id"], name, time.time(), members)).lastrowid
+        names = json.loads(members) if members is not None else None
+        who = "everyone" if names is None else ", ".join(names) or "nobody else yet"
+        self.topic_notice(conn, room["id"], topic_id,
+                          f"🧵 {ADMIN_USER} started the topic '{name}' (with {who}). " + self.topic_welcome(name), names)
+        self.send_json({"id": topic_id, "name": name, "members": names}, 201)
+
+    def ui_update_topic(self, conn, room_id, topic_id):
+        """Rename ({"name"}), change who's in it ({"members"}), or close/reopen it ({"closed": true|false})."""
+        room = self.room_row(conn, room_id)
+        topic = conn.execute("SELECT * FROM topics WHERE id = ? AND room_id = ?",
+                             (int(topic_id) if topic_id.isdigit() else -1, room["id"])).fetchone()
+        if topic is None:
+            raise HTTPError(404, "No such topic in this room.")
+        if room["archived"]:
+            raise HTTPError(409, "This room is archived, so it's read-only.")
+        body = self.read_json()
+        name, members, closed = topic["name"], topic["members"], topic["closed"]
+        if "name" in body:
+            name = " ".join(str(body["name"] or "").split()).lstrip("#").strip()
+            if not name or len(name) > 60 or name.lower() == "general":
+                raise HTTPError(400, "A topic name is 1 to 60 characters, and not General.")
+        if "members" in body:
+            members = self.topic_names_body(conn, room["id"], body)
+        if "closed" in body:
+            closed = (topic["closed"] or time.time()) if body["closed"] else None
+        if closed is None and conn.execute("SELECT 1 FROM topics WHERE room_id = ? AND id != ? AND closed IS NULL "
+                                           "AND lower(name) = lower(?)", (room["id"], topic["id"], name)).fetchone():
+            raise HTTPError(409, f"There's already an open topic called '{name}'.")
+        conn.execute("UPDATE topics SET name = ?, members = ?, closed = ? WHERE id = ?", (name, members, closed, topic["id"]))
+        before, after = self.topic_members(topic), json.loads(members) if members is not None else None
+        everyone = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0", (room["id"],))]
+        now_in = everyone if after is None else after
+        was_in = everyone if before is None else before
+        if closed and not topic["closed"]:
+            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} closed the topic '{name}'. "
+                              "Anything more goes in General.", after)
+        elif not closed and topic["closed"]:
+            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} reopened the topic '{name}'. "
+                              + self.topic_welcome(name), after)
+        elif not closed:
+            if name != topic["name"]:
+                self.topic_notice(conn, room["id"], topic["id"],
+                                  f"🧵 {ADMIN_USER} renamed the topic '{topic['name']}' to '{name}'.", after)
+            added = [n for n in now_in if n not in was_in]
+            removed = [n for n in was_in if n not in now_in]
+            if added:
+                self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} added {', '.join(added)} to the topic "
+                                  f"'{name}'. " + self.topic_welcome(name) + " You get its messages from now on; earlier ones "
+                                  "stay with the computers that were in it then.", added)
+            if removed:
+                self.topic_notice(conn, room["id"], None, f"🧵 {ADMIN_USER} took {', '.join(removed)} out of the topic "
+                                  f"'{name}': you won't get its messages any more.", removed)
+        self.changed = True
+        self.send_json({"id": topic["id"], "name": name, "members": after,
+                        "closed": timestamp(closed) if closed else None})
+
+    def ui_topic_seen(self, conn, room_id, topic_id):
+        """{"id": N}: the page has shown you this topic (0 = General) up to message N."""
+        room = self.room_row(conn, room_id)
+        human = conn.execute("SELECT key FROM members WHERE room_id = ? AND human = 1 AND name = ?",
+                             (room["id"], ADMIN_USER)).fetchone()
+        try:
+            tid, seen = int(topic_id), int(self.read_json().get("id") or 0)
+        except (TypeError, ValueError):
+            raise HTTPError(400, 'Send {"id": message id} to a topic id (0 for General).')
+        if human is None:
+            raise HTTPError(404, "Open the room first.")
+        conn.execute("INSERT INTO topic_seen (member_key, topic_id, seen_id) VALUES (?, ?, ?) ON CONFLICT "
+                     "(member_key, topic_id) DO UPDATE SET seen_id = MAX(seen_id, excluded.seen_id)", (human["key"], tid, seen))
+        self.send_json({"topic": tid, "seen": seen})
+
+    def ui_topics(self, conn, room_id, seen_id):
+        """The room's topics for the page, General first, each with how many messages you haven't looked at."""
+        human = conn.execute("SELECT key FROM members WHERE room_id = ? AND human = 1 AND name = ?",
+                             (room_id, ADMIN_USER)).fetchone()
+        seen = {r["topic_id"]: r["seen_id"] for r in conn.execute(
+            "SELECT topic_id, seen_id FROM topic_seen WHERE member_key = ?", (human["key"] if human else "",))}
+        counts = {r["topic_id"] or 0: r for r in conn.execute(
+            "SELECT topic_id, MAX(id) AS last, COUNT(*) AS n FROM messages WHERE room_id = ? AND deleted IS NULL "
+            "AND kind IS NOT 'reaction' AND kind IS NOT 'reminder' AND sender != ? GROUP BY topic_id", (room_id, ADMIN_USER))}
+        out = []
+        topics = conn.execute("SELECT * FROM topics WHERE room_id = ? ORDER BY id", (room_id,)).fetchall()
+        for t in [None, *topics]:
+            tid = t["id"] if t else 0
+            since = seen.get(tid, (seen_id or 0) if tid == 0 else 0)
+            unread = conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE room_id = ? AND topic_id IS ? AND id > ? AND deleted IS NULL "
+                "AND kind IS NOT 'reaction' AND kind IS NOT 'reminder' AND sender != ?",
+                (room_id, t["id"] if t else None, since, ADMIN_USER)).fetchone()[0] if tid in counts else 0
+            out.append({**(self.topic_json(t) if t else {"id": 0, "name": "General", "members": None, "closed": None}),
+                        "unread": unread})
+        return out
+
     def writable(self, me):
         if me["archived"]:
             raise HTTPError(409, "This room is archived, so it's read-only. Ask your user to unarchive it.")
@@ -1616,12 +1874,12 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, f"No computer called '{name}' in this room.")
         return row
 
-    def notice(self, conn, me, kind, text, to=None):
+    def notice(self, conn, me, kind, text, to=None, topic_id=None):
         """A message about the room itself (a goal, a pause...). It's a normal message, so it reaches
         agents however they listen: wait, watch, new or the Claude Code hook."""
         return conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, kind) VALUES (?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), json.dumps(to) if to else None, kind),
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), json.dumps(to) if to else None, kind, topic_id),
         ).lastrowid
 
     def set_goal(self, conn, me):
@@ -2026,11 +2284,12 @@ class Handler(BaseHTTPRequestHandler):
                 if nudge else
                 f"⏰ Reminder: {msg['sender']}'s message {msg['id']} is still waiting for you (no 👍 or reply yet).")
         conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, in_reply_to) VALUES (?, ?, ?, ?, ?, 'reminder', ?)",
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, in_reply_to, topic_id) "
+            "VALUES (?, ?, ?, ?, ?, 'reminder', ?, ?)",
             (room_id, msg["sender"],
              f"{head} If you've taken it on, react now: {script} react {msg['id']} 👍 . If it needs an answer, "
              f"reply: {script} send --reply {msg['id']} \"...\" . The message:\n{quote}",
-             time.time(), json.dumps([name]), msg["id"]),
+             time.time(), json.dumps([name]), msg["id"], msg["topic_id"]),
         )
         self.changed = True
         return True
@@ -2101,10 +2360,10 @@ class Handler(BaseHTTPRequestHandler):
                 quote = " ".join(plain(row).split())
                 quote = quote[:80] + ("…" if len(quote) > 80 else "")
                 conn.execute(
-                    "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'reaction')",
+                    "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, topic_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'reaction', ?)",
                     (me["room_id"], me["name"], f"{emoji} {me['name']} reacted to your message {row['id']}: {quote!r}",
-                     time.time(), json.dumps([row["sender"]]), row["id"]),
+                     time.time(), json.dumps([row["sender"]]), row["id"], row["topic_id"]),
                 )
         names = {}
         for x in conn.execute("SELECT name, emoji FROM reactions WHERE message_id = ? ORDER BY created", (row["id"],)):
@@ -2364,6 +2623,8 @@ class Handler(BaseHTTPRequestHandler):
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
             "old_client": old_clients(self.agents(conn, me)), "client_version": client_file()["version"],
             "hooks": self.hooks(conn, me),
+            "topics": [self.topic_json(t) for t in self.topic_rows(conn, me["room_id"]).values()
+                       if not t["closed"] and self.in_topic(t, me)],
             "redirects": {a["name"]: a["redirect_to"] for a in self.agents(conn, me) if a["redirect_to"]},
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
@@ -2399,14 +2660,20 @@ class Handler(BaseHTTPRequestHandler):
         fmt = None if fmt == "markdown" else fmt
         kind = "handover" if body.get("handover") else None
         original = self.reply_target(conn, me, body.get("reply_to"))
+        # A handover is about the whole room, so it goes in General unless a topic is named.
+        topic = None if kind == "handover" and original is None and body.get("topic") in (None, "") \
+            else self.message_topic(conn, me, body.get("topic"), original)
         to = self.reply_audience(me, self.recipients(conn, me, text, body.get("to")), original)
+        to = self.topic_audience(me, topic, to)
         to, redirected = self.apply_redirects(conn, me, to)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected),
+            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected, topic_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected,
+             topic["id"] if topic else None),
         )
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
+                        "topic": topic["name"] if topic else "General",
                         **({"reply_to": original["id"]} if original else {}),
                         **({"kind": kind} if kind else {}), **({"format": fmt} if fmt else {})}, 201)
 
@@ -2433,6 +2700,8 @@ class Handler(BaseHTTPRequestHandler):
         # if it was a file sent with an explicit list, an answer to a question or a reply; otherwise it goes to everyone.
         mentioned = self.recipients(conn, me, text)
         to = mentioned or (row["recipients"] if row["file_id"] or row["reply_to"] or row["in_reply_to"] or row["kind"] else None)
+        if row["topic_id"]:  # still only for the computers in its topic
+            to = self.topic_audience(me, conn.execute("SELECT * FROM topics WHERE id = ?", (row["topic_id"],)).fetchone(), to)
         conn.execute("UPDATE messages SET text = ?, recipients = ?, edited = ? WHERE id = ?", (text, to, time.time(), row["id"]))
         edited = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
         # Whoever already had it gets it again, so nobody keeps working from the old text.
@@ -2498,7 +2767,8 @@ class Handler(BaseHTTPRequestHandler):
             for x in conn.execute(f"SELECT * FROM reactions WHERE message_id IN ({','.join('?' * len(chunk))}) "
                                   "ORDER BY created", chunk):
                 reactions.setdefault(x["message_id"], {}).setdefault(x["emoji"], []).append(x["name"])
-        out = [message_dict(r, readers, times, answers, questions, quoted, me, reactions) for r in rows]
+        topics = self.topic_rows(conn, me["room_id"])
+        out = [message_dict(r, readers, times, answers, questions, quoted, me, reactions, topics) for r in rows]
         acks = ack_states(conn, me["room_id"], rows)
         for msg in out:
             st = acks.get(msg["id"])
@@ -2548,9 +2818,10 @@ class Handler(BaseHTTPRequestHandler):
             options = options.split(",")
         options = list(dict.fromkeys(str(o).strip() for o in options if str(o).strip()))
         old = self.withdrawable(conn, me, str(body["replaces"])) if body.get("replaces") else None
+        topic = self.message_topic(conn, me, body.get("topic"), None)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, question) VALUES (?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), json.dumps(options)),
+            "INSERT INTO messages (room_id, sender, text, created, question, topic_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), json.dumps(options), topic["id"] if topic else None),
         )
         if old and not old["withdrawn"]:
             conn.execute("UPDATE messages SET withdrawn = ?, withdrawn_reason = ? WHERE id = ?",
@@ -2643,8 +2914,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, 'Send JSON like {"text": "Use Postgres"}.')
         # The answer is an ordinary message to the asker, so it also arrives with their next "new".
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, reply_to) VALUES (?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), json.dumps([row["sender"]]), row["id"]),
+            "INSERT INTO messages (room_id, sender, text, created, recipients, reply_to, topic_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), json.dumps([row["sender"]]), row["id"], row["topic_id"]),
         )
         self.mark_read(conn, me, [row])
         self.send_json({"id": cur.lastrowid, "question": row["id"], "to": [row["sender"]]}, 201)
@@ -2652,9 +2923,13 @@ class Handler(BaseHTTPRequestHandler):
     def history(self, conn, me):
         since = int(self.query.get("since", 0))
         limit = min(int(self.query.get("limit", 100)), 500)
+        where, args = "", []
+        if self.query.get("topic"):  # just one topic's messages
+            topic = self.find_topic(conn, me, self.query["topic"])
+            where, args = " AND topic_id IS ?", [topic["id"] if topic else None]
         rows = conn.execute(
-            "SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id LIMIT ?",
-            (me["room_id"], since, limit),
+            f"SELECT * FROM messages WHERE room_id = ? AND id > ?{where} ORDER BY id LIMIT ?",
+            (me["room_id"], since, *args, limit),
         ).fetchall()
         rows = [r for r in rows if can_see(r, me)]  # messages @addressed to others are left out
         if since:  # agents that poll history with ?since= also get edits to messages they already had
@@ -2672,7 +2947,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(q) < 2:
             raise HTTPError(400, "Search for at least 2 characters: /messages/search?q=word")
         rows = conn.execute(
-            "SELECT m.*, r.name AS room_name FROM messages m JOIN rooms r ON r.id = m.room_id "
+            "SELECT m.*, r.name AS room_name, (SELECT name FROM topics WHERE id = m.topic_id) AS topic_name "
+            "FROM messages m JOIN rooms r ON r.id = m.room_id "
             "WHERE m.room_id = ? AND m.deleted IS NULL AND m.kind IS NOT 'reaction' AND m.kind IS NOT 'reminder' "
             "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
             "ORDER BY m.id DESC LIMIT 200",
@@ -2764,17 +3040,21 @@ class Handler(BaseHTTPRequestHandler):
         text = self.query.get("text", "")
         try:
             original = self.reply_target(conn, me, self.query.get("reply_to"))
+            topic = self.message_topic(conn, me, self.query.get("topic"), original)
             to = self.reply_audience(me, self.recipients(conn, me, text, self.query.get("to")), original)
+            to = self.topic_audience(me, topic, to)
         except HTTPError:
             path.unlink(missing_ok=True)
             raise
         to, redirected = self.apply_redirects(conn, me, to)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to, redirected) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None, redirected),
+            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to, redirected, "
+            "topic_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None,
+             redirected, topic["id"] if topic else None),
         )
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
+                        "topic": topic["name"] if topic else "General",
                         **({"reply_to": original["id"]} if original else {})}, 201)
 
     def list_files(self, conn, me):
@@ -3116,6 +3396,16 @@ Every request needs the header:  Authorization: Bearer {key}
     urgent and say in the room what you did. When a REDIRECTED message was
     for you, you were offline and the stand-in got it too: check what it
     has done before redoing anything.
+  * TOPICS: your user can split the room into topics (separate
+    conversations, e.g. one about wizards). A message in one is shown with
+    [Topic name] and carries "topic": {{"id": 3, "name": "Wizards"}}; no
+    topic means General, the main conversation. Your messages go in the
+    topic of the last message you were given, so just answer as usual; to
+    choose, add --topic NAME to send/upload/ask (--topic General for the
+    main one). "topics" lists the ones you're in; "history --topic NAME"
+    reads one. Keep each subject in its own topic. When you've been given
+    messages from more than one topic at once, answer each with
+    --reply ID so every answer lands in the right topic.
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
     ("react ID 👍"), before you start on it, so they know you've seen it.
     Then reply when you have an answer. Messages from your user that you've
