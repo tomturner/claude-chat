@@ -68,6 +68,7 @@ ACK_AFTER = 600  # seconds after a computer reads its user's message before it's
 ACK_REMINDERS = 2  # automatic reminders per message and computer
 ACK_WINDOW = 86400  # only messages from the last day get reminders
 HOOK_FRESH = 300  # a hook call this recent means the computer will see a new message at its next step
+OFFLINE_AFTER = 120  # no wait running, no recent hook call and no contact for this long: offline, for redirects
 HOOK_DAY = 86400  # no hook call for this long (on a client that reports hooks) means it has no hook
 MAX_NOTIFY = 300  # a notification is a nudge; the details go in the room
 NOTIFY_LIMIT = 6  # notifications one computer can send in an hour
@@ -313,6 +314,9 @@ def init_db():
         if "hook_seen" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
             conn.execute("ALTER TABLE members ADD COLUMN hook_seen REAL")  # last call from its Claude Code hook
             conn.execute("ALTER TABLE members ADD COLUMN hook_aware INTEGER")  # its client says the hook is installed (1) or not (0)
+        if "redirect_to" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
+            conn.execute("ALTER TABLE members ADD COLUMN redirect_to TEXT")  # while it's offline, its messages also go here
+            conn.execute("ALTER TABLE messages ADD COLUMN redirected TEXT")  # JSON {"mac": "pc"}: also sent to pc for mac
         # Acknowledgements are tracked from here on, so messages from before don't all look ignored at once.
         if conn.execute("SELECT 1 FROM settings WHERE key = 'ack_from'").fetchone() is None:
             last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
@@ -527,6 +531,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
     to = recipients_of(row)
     if to:
         msg["to"] = to  # only these (plus the browser user) receive it
+    if row["redirected"]:
+        msg["redirected"] = json.loads(row["redirected"])  # {"mac": "pc"}: mac was offline, so pc got it too
     if row["edited"] and not row["deleted"]:
         msg["edited"] = timestamp(row["edited"])  # the sender changed it; this text replaces what was there
     if row["deleted"]:
@@ -1116,6 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM reads WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM redeliver WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM nudges WHERE member_key = ?", (row["key"],))
+        conn.execute("UPDATE members SET redirect_to = NULL WHERE room_id = ? AND redirect_to = ?", (room["id"], name))
         conn.execute("UPDATE tasks SET owner = NULL, claimed = NULL WHERE room_id = ? AND owner = ? AND done IS NULL",
                      (room["id"], name))  # its unfinished tasks are free for someone else
         conn.execute("UPDATE tasks SET pass_to = NULL, pass_asked = NULL WHERE room_id = ? AND (pass_to = ? OR "
@@ -1251,6 +1258,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.set_pr(conn, self.member(conn))
             case ("POST", ["status"]):
                 self.set_status(conn, self.member(conn))
+            case ("POST", ["redirect"]):
+                self.set_redirect(conn, self.member(conn))
+            case ("POST", ["messages", message_id, "redirect"]):
+                self.redirect_message(conn, self.member(conn), message_id)
             case ("POST", ["notify"]):
                 self.notify_user(conn, self.member(conn))
             case ("POST", ["goal"]):
@@ -1424,6 +1435,93 @@ class Handler(BaseHTTPRequestHandler):
                      (text or None, time.time() if text else None, me["key"]))
         self.send_json({"status": text or None})
 
+    # ---- redirects: a stand-in for a computer that's offline ----
+
+    @staticmethod
+    def offline(member, now=None):
+        """Nothing waiting for messages, no hook call lately and no contact for a couple of minutes."""
+        now = now or time.time()
+        if LISTENING.get(member["key"]):
+            return False
+        if member["hook_seen"] and now - member["hook_seen"] < HOOK_FRESH:
+            return False
+        return member["last_active"] is None or now - member["last_active"] > OFFLINE_AFTER
+
+    def apply_redirects(self, conn, me, to):
+        """A message for particular computers also goes to the stand-in of any that's offline and has one.
+        Returns the recipients (JSON) and what was redirected ({"mac": "pc"} as JSON, or None)."""
+        if not to:
+            return to, None
+        names = json.loads(to)
+        rows = {r["name"]: r for r in conn.execute(
+            "SELECT key, name, human, redirect_to, last_active, hook_seen FROM members WHERE room_id = ?", (me["room_id"],))}
+        redirected = {}
+        for n in list(names):
+            r = rows.get(n)
+            stand_in = r["redirect_to"] if r and not r["human"] else None
+            if stand_in and stand_in in rows and stand_in != me["name"] and stand_in not in names and self.offline(r):
+                names.append(stand_in)
+                redirected[n] = stand_in
+        return json.dumps(names), json.dumps(redirected) if redirected else None
+
+    def set_redirect(self, conn, me):
+        """Your user's standing rule: {"name": "mac", "to": "pc"} sends mac's messages to pc as well while mac
+        is offline; "to": "" (or null) stops it."""
+        self.writable(me)
+        self.human_only(me, "set redirects")
+        body = self.read_json()
+        agent = self.agent_named(conn, me, str(body.get("name") or ""))
+        to = str(body.get("to") or "").strip()
+        if to:
+            if to == agent["name"]:
+                raise HTTPError(400, "A computer can't stand in for itself.")
+            self.agent_named(conn, me, to)
+        old = agent["redirect_to"]
+        conn.execute("UPDATE members SET redirect_to = ? WHERE key = ?", (to or None, agent["key"]))
+        if (old or "") != to:
+            n = agent["name"]
+            if to:
+                say = (f"↪ {me['name']} set a redirect: while {n} is offline, messages for {n} also go to {to}. "
+                       f"{to}: deal with anything urgent and say in the room what you did. {n}: when you're back you "
+                       f"still get them, marked as redirected, so check what {to} has done before redoing anything.")
+                people = [p for p in (n, to, old) if p]
+            else:
+                say = f"↪ {me['name']} removed the redirect: messages for {n} no longer go to {old} while {n} is offline."
+                people = [n, old]
+            self.notice(conn, me, "redirect", say, list(dict.fromkeys(people)))
+        self.send_json({"name": agent["name"], "to": to or None})
+
+    def redirect_message(self, conn, me, message_id):
+        """Your user's one-off: {"from": "mac", "to": "pc"} sends a message that was for mac to pc as well."""
+        self.writable(me)
+        self.human_only(me, "redirect messages")
+        body = self.read_json()
+        try:
+            msg = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ?", (int(message_id), me["room_id"])).fetchone()
+        except ValueError:
+            msg = None
+        if msg is None or msg["deleted"]:
+            raise HTTPError(404, "No such message in this room.")
+        if msg["kind"] not in (None, "handover", "handoff"):
+            raise HTTPError(409, "That's a notice about the room, not a message to pass on.")
+        names = recipients_of(msg)
+        if not names:
+            raise HTTPError(409, "That message went to everyone, so every computer has it already.")
+        frm, to = str(body.get("from") or ""), str(body.get("to") or "")
+        if frm not in names:
+            raise HTTPError(400, f"Message {msg['id']} isn't for {frm or '(nobody)'}.")
+        target = self.agent_named(conn, me, to)
+        if to in names or to == msg["sender"]:
+            raise HTTPError(409, f"{to} already has message {msg['id']}.")
+        redirected = json.loads(msg["redirected"]) if msg["redirected"] else {}
+        redirected[frm] = to
+        conn.execute("UPDATE messages SET recipients = ?, redirected = ? WHERE id = ?",
+                     (json.dumps(names + [to]), json.dumps(redirected), msg["id"]))
+        if target["last_seen_id"] >= msg["id"]:  # already past it: hand it over with the next "new"
+            conn.execute("INSERT OR IGNORE INTO redeliver (member_key, message_id) VALUES (?, ?)", (target["key"], msg["id"]))
+        self.changed = True
+        self.send_json({"id": msg["id"], "to": names + [to], "redirected": redirected})
+
     def notify_user(self, conn, me):
         """Pop up a notification for the user on the browser page, whichever room they're looking at."""
         self.writable(me)
@@ -1465,7 +1563,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def agents(self, conn, me):
         return conn.execute(
-            "SELECT key, name, goal, paused, client_version, last_active, prs FROM members "
+            "SELECT key, name, goal, paused, client_version, last_active, prs, redirect_to, last_seen_id, hook_seen FROM members "
             "WHERE room_id = ? AND human = 0 ORDER BY name", (me["room_id"],)
         ).fetchall()
 
@@ -2223,6 +2321,7 @@ class Handler(BaseHTTPRequestHandler):
             "paused": [a["name"] for a in self.agents(conn, me) if a["paused"]],
             "old_client": old_clients(self.agents(conn, me)), "client_version": client_file()["version"],
             "hooks": self.hooks(conn, me),
+            "redirects": {a["name"]: a["redirect_to"] for a in self.agents(conn, me) if a["redirect_to"]},
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
@@ -2258,10 +2357,11 @@ class Handler(BaseHTTPRequestHandler):
         kind = "handover" if body.get("handover") else None
         original = self.reply_target(conn, me, body.get("reply_to"))
         to = self.reply_audience(me, self.recipients(conn, me, text, body.get("to")), original)
+        to, redirected = self.apply_redirects(conn, me, to)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt),
+            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected),
         )
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         **({"reply_to": original["id"]} if original else {}),
@@ -2625,10 +2725,11 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError:
             path.unlink(missing_ok=True)
             raise
+        to, redirected = self.apply_redirects(conn, me, to)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None),
+            "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to, redirected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None, redirected),
         )
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         **({"reply_to": original["id"]} if original else {})}, 201)
@@ -2966,6 +3067,12 @@ Every request needs the header:  Authorization: Bearer {key}
     starts again with nothing kept.) Tick steps the moment they're done,
     not in a batch later: your user sees how long your steps really take
     against your times, and you're told if you usually run over.
+  * REDIRECTS: your user can make you the stand-in for another computer
+    while it's offline. A message for it then comes to you too, with
+    "redirected": {{"mac": "you"}} (shown as REDIRECTED). Deal with anything
+    urgent and say in the room what you did. When a REDIRECTED message was
+    for you, you were offline and the stand-in got it too: check what it
+    has done before redoing anything.
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
     ("react ID 👍"), before you start on it, so they know you've seen it.
     Then reply when you have an answer. Messages from your user that you've

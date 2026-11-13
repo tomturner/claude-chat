@@ -58,6 +58,12 @@
   .msg .receipt .ack { display: inline-block; margin-right: 8px; white-space: nowrap; }
   .msg .receipt .ack.done { color: var(--text); }
   .msg .receipt .ack.late { color: #d98a1c; font-weight: 600; }
+  .msg .receipt .redir { display: inline-flex; gap: 4px; align-items: center; margin-left: 4px; }
+  .msg .receipt .redir select { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; }
+  .msg .receipt .redir button { font-size: 11px; padding: 0 7px; }
+  .agent .standin { font-size: 11px; color: var(--muted); margin-left: 4px; }
+  #rmembers .member .redirect { flex-basis: 100%; display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+  #rmembers .member .redirect select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
   .msg .receipt .nudge { font-size: 11px; padding: 0 7px; margin-left: 2px; vertical-align: baseline; }
   #deaf { font-size: 13px; color: #d98a1c; }
   #deaf:empty { display: none; }
@@ -1831,7 +1837,44 @@ function reachable(n, me = state.me) {
 const ACK_LATE = 20 * 60 * 1000;  // seen this long ago with no 👍 or reply: amber
 
 function setReceipt(el, m) {
-  if (m.acks && !m.deleted && Object.keys(m.acks).length) return setAcks(el, m);
+  if (m.acks && !m.deleted && Object.keys(m.acks).length) { setAcks(el, m); return addRedirect(el, m); }
+  plainReceipt(el, m);
+  addRedirect(el, m);
+}
+
+// A message waiting for a computer that's offline: send it to another one as well.
+function addRedirect(el, m) {
+  if (m.deleted || state.room?.archived || !m.to || (m.kind && !['handover', 'handoff'].includes(m.kind))) return;
+  const stuck = m.to.filter(n => state.members.includes(n) && n !== m.from && !(m.read_by || []).includes(n)
+    && !(m.redirected || {})[n] && !reachable(n));
+  const others = n => state.members.filter(o => o !== n && !m.to.includes(o) && o !== m.from);
+  const from = stuck.find(n => others(n).length);
+  if (!from) return;
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'nudge'; b.textContent = `↪ Redirect ${from}'s copy…`;
+  b.title = `${from} is offline and hasn't seen this. Send it to another computer as well.`;
+  b.addEventListener('click', () => {
+    const box = document.createElement('span'); box.className = 'redir';
+    const sel = document.createElement('select');
+    for (const o of others(from)) { const opt = document.createElement('option'); opt.value = opt.textContent = o; sel.appendChild(opt); }
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = 'Send';
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = 'Cancel';
+    x.addEventListener('click', () => box.replaceWith(b));
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      try {
+        const r = await keyed(`/messages/${m.id}/redirect`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ from, to: sel.value }) });
+        const msgEl = el.closest('.msg');
+        if (msgEl) msgEl.replaceWith(buildMessage({ ...m, to: r.to, redirected: r.redirected }));
+      } catch (err) { go.disabled = false; window.alert('Could not redirect it: ' + err.message); }
+    });
+    box.append(`${from} → `, sel, go, x);
+    b.replaceWith(box);
+  });
+  el.appendChild(b);
+}
+
+function plainReceipt(el, m) {
   const readers = m.read_by.filter(n => n !== state.user);
   if (!readers.length) {
     el.textContent = m.from === state.user ? 'Not seen yet' : '';
@@ -1923,6 +1966,11 @@ function agentLine(n, me) {
     o.title = 'This computer is running an older chat_client.py. It updates itself the next time it talks to the server (if it predates self-updating, download it once by hand).';
     span.appendChild(o);
   }
+  if ((me.redirects || {})[n]) {
+    const t = document.createElement('span'); t.className = 'standin'; t.textContent = `↪ ${me.redirects[n]} when offline`;
+    t.title = `While ${n} is offline, messages for ${n} also go to ${me.redirects[n]}. Change it in ⚙ Room.`;
+    span.appendChild(t);
+  }
   if ((me.hooks || {})[n]?.state === 'off' && !state.room?.archived) {
     const h = document.createElement('button'); h.type = 'button'; h.className = 'nohook'; h.textContent = 'no hook';
     h.title = `${n} has no Claude Code hook, so it only sees messages while "wait" is running and misses them while it works. Click to ask it to install the hook.`;
@@ -1975,6 +2023,12 @@ function buildMessage(m) {
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   if (m.to) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
+  if (m.redirected) {
+    const rd = document.createElement('span'); rd.className = 'to';
+    rd.textContent = ' · ' + Object.entries(m.redirected).map(([a, b]) => `↪ ${a} offline, redirected to ${b}`).join(', ');
+    rd.title = 'It was for a computer that was offline, so it went to its stand-in too. The first one still gets it when it\'s back.';
+    meta.appendChild(rd);
+  }
   // Not on a question waiting for an answer: answer it instead (a reaction wouldn't answer it).
   if (!m.deleted && !state.room?.archived && !(m.question && !m.question.answered && !m.question.withdrawn)) {
     const react = document.createElement('button'); react.type = 'button'; react.className = 'del'; react.textContent = 'React';
@@ -2092,7 +2146,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -3033,7 +3087,17 @@ function renderRoomBox() {
     save.addEventListener('click', saveGoal);
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveGoal(); } });
     goal.append(input, save);
-    row.append(who, pause, rm, goal); box.appendChild(row);
+    const redir = document.createElement('label'); redir.className = 'redirect';
+    const rsel = document.createElement('select'); rsel.disabled = !!room.archived;
+    for (const o of ['', ...state.members.filter(o => o !== n)]) {
+      const opt = document.createElement('option'); opt.value = o; opt.textContent = o || 'nobody'; rsel.appendChild(opt);
+    }
+    rsel.value = (me.redirects || {})[n] || '';
+    rsel.addEventListener('change', () => roomAction(() => keyed('/redirect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: n, to: rsel.value }) }),
+      rsel.value ? `While ${n} is offline, its messages also go to ${rsel.value}. Both have been told.` : `${n}'s redirect is off.`));
+    redir.append(`If ${n} is offline, also send its messages to`, rsel);
+    row.append(who, pause, rm, goal, redir); box.appendChild(row);
     if (focused && focused.name === n) { input.focus(); input.setSelectionRange(focused.at, focused.at); }
   }
 }

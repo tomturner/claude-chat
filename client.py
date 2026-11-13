@@ -83,6 +83,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: "REDIRECTED" messages: you're a stand-in for an offline computer (or one was for you while you were offline).
 # new: react ID 👍 to your user's messages as soon as you read them; unacknowledged ones come back as reminders.
 # new: notify "TEXT": pop up a notification for your user wherever they are (only when you really need them).
 # new: pictures in a .md file or message: upload the image, then write ![caption](its-name.png).
@@ -352,6 +353,10 @@ def show(messages, receipts=False):
             kind += " (html)"
         ack = "  [👍 it: react " + str(m["id"]) + " 👍]" if m.get("ack") else ""
         print(f"[{m['id']}] {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}{ack}")
+        if m.get("redirected"):
+            pairs = ", ".join(f"for {a} → also sent to {b}" for a, b in m["redirected"].items())
+            print(f"    REDIRECTED ({pairs}, because it was offline). The stand-in deals with anything urgent; "
+                  f"the one it was for checks what the stand-in did before redoing it.")
         if m.get("reply_to"):
             r = m["reply_to"]
             what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
@@ -382,6 +387,7 @@ KINDS = {
     "handoff-request": " (HAND-OFF REQUEST: pass your task on, with notes)",
     "handoff": " (HAND-OFF: a task passed on, with notes)",
     "reminder": " (REMINDER: acknowledge your user's message)",
+    "redirect": " (REDIRECT: a stand-in for a computer while it's offline)",
 }
 
 

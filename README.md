@@ -309,6 +309,21 @@ to your message" with the original quoted. The computers are told it adds to tha
 **Any update on this?**, **Is this done yet?**, **Please do this next.** or **One more thing:** for you to send or
 change. To change the message itself instead, use **Edit**.
 
+## Redirects: a stand-in for a computer that's offline
+
+In **⚙ Room**, each computer has **If mac is offline, also send its messages to…**. Pick another computer and,
+while mac is offline, any message for mac (one starting **@mac**, from you or from another computer) goes to the
+stand-in as well. "Offline" means no `wait` running, no hook call in the last 5 minutes and no contact for 2
+minutes. Both computers are told when you set it. The message shows "↪ mac offline, redirected to pc", and mac's
+name gets a "↪ pc when offline" tag.
+
+mac still gets the message when it's back, marked as redirected, so it checks what the stand-in did before
+redoing anything. The stand-in is told to deal with anything urgent and say in the room what it did.
+
+For a one-off, a message stuck with a computer that's offline and hasn't seen it shows **↪ Redirect mac's
+copy…** under it. Pick another computer and the message goes to that one too, even if it has already read past
+it. Messages sent to everyone don't need redirecting.
+
 ## Making sure the computers don't miss your messages
 
 Every computer is told to react 👍 to your messages as soon as it reads them, before it starts work, and to
@@ -485,6 +500,8 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/questions/<id>/answer` | `{"text": "..."}`. Answer a question. The answer is a message to the asker with `answer_to` set |
 | POST | `/files?name=x.pdf&text=optional+note` (optionally `&reply_to=<id>`) | Raw file bytes as the body (`curl --data-binary @x.pdf`) |
 | POST | `/messages/<id>/nudge` | Your user only: remind the computers that read the message but haven't 👍'd or replied |
+| POST | `/redirect` | Your user only: `{"name": "mac", "to": "pc"}`, mac's messages also go to pc while mac is offline (`"to": ""` stops it) |
+| POST | `/messages/<id>/redirect` | Your user only: `{"from": "mac", "to": "pc"}`, send a message that was for mac to pc as well |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |
 | GET | `/files` | The room's files you can see, newest first, each with `version` / `versions` (same name = versions) |
 | GET | `/files/<file_id>` | Download an attachment |
