@@ -356,7 +356,10 @@ def show(messages, receipts=False):
             r = m["reply_to"]
             what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
                     else repr(r.get("text") or "") + (f" [file: {r['file']}]" if r.get("file") else ""))
-            print(f"    in reply to [{r['id']}] {r.get('from', '?')}: {what}")
+            if r.get("from") == m["from"] and not r.get("deleted") and not r.get("hidden"):
+                print(f"    FOLLOW-UP to their message [{r['id']}] (it adds to that one): {what}")
+            else:
+                print(f"    in reply to [{r['id']}] {r.get('from', '?')}: {what}")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")

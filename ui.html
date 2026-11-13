@@ -119,6 +119,21 @@
   #replying .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
   #replying .what b { color: var(--text); }
   #replying button { padding: 0 8px; }
+  #followchips { display: flex; gap: 6px; flex-wrap: wrap; }
+  #followchips:empty { display: none; }
+  #followchips button { font-size: 12px; padding: 2px 9px; border-radius: 999px; }
+  #fwdbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #fwdbox::backdrop { background: rgba(0,0,0,.5); }
+  #fwdbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #fwdbox h2 { margin: 0; font-size: 18px; }
+  #fwdbox label, #fwdbox .label { font-size: 13px; font-weight: 600; }
+  #fwdbox select, #fwdbox textarea { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #fwdbox textarea { resize: vertical; min-height: 60px; }
+  #fwdquote { border-left: 3px solid var(--line); padding: 4px 10px; color: var(--muted); font-size: 13px; max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #fwdto { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 14px; }
+  #fwdto label { font-weight: normal; display: flex; gap: 5px; align-items: center; }
+  #fwdbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #fwdmsg { font-size: 13px; min-height: 1em; }
   .msg.flash { animation: flash 1.6s ease-out; }
   @keyframes flash { from { box-shadow: 0 0 0 6px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
   #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px; display: grid; gap: 8px; }
@@ -526,6 +541,7 @@
       <div id="pending"></div>
       <div id="suggest"></div>
       <div id="replying" class="hidden"><span class="what"></span><button type="button" id="cancelreply" title="Don't reply to it (Esc)">×</button></div>
+      <div id="followchips"></div>
       <div id="target"></div>
       <div id="deaf"></div>
       <div class="row">
@@ -634,6 +650,25 @@
       <button value="close">Close</button>
     </div>
     <div id="allplanslist"></div>
+  </form>
+</dialog>
+
+<dialog id="fwdbox">
+  <form method="dialog">
+    <h2>Forward message</h2>
+    <div id="fwdquote"></div>
+    <label for="fwdroom">To room</label>
+    <select id="fwdroom"></select>
+    <div class="label">To</div>
+    <div id="fwdto"></div>
+    <div class="muted">Tick nobody to send it to everyone in that room.</div>
+    <label for="fwdnote">Add a note (optional)</label>
+    <textarea id="fwdnote" rows="2" placeholder="e.g. Can you look at this one?"></textarea>
+    <div id="fwdmsg"></div>
+    <div class="bar">
+      <button value="close">Cancel</button>
+      <button type="button" class="primary" id="fwdsend">Forward</button>
+    </div>
   </form>
 </dialog>
 
@@ -1947,9 +1982,17 @@ function buildMessage(m) {
     react.addEventListener('click', () => togglePicker(m, el));
     meta.prepend(react);
   }
+  if (!m.deleted && (m.text || m.file)) {
+    const fwd = document.createElement('button'); fwd.type = 'button'; fwd.className = 'del'; fwd.textContent = 'Forward';
+    fwd.title = 'Send this message on to another room, or to particular computers, with a note';
+    fwd.addEventListener('click', () => openForward(m));
+    meta.prepend(fwd);
+  }
   if (!m.deleted && !m.question && !state.room?.archived) {
-    const reply = document.createElement('button'); reply.type = 'button'; reply.className = 'del'; reply.textContent = 'Reply';
-    reply.title = 'Reply to this message. It is quoted above your reply.';
+    const own = m.from === state.user;
+    const reply = document.createElement('button'); reply.type = 'button'; reply.className = 'del'; reply.textContent = own ? 'Follow up' : 'Reply';
+    reply.title = own ? 'Add to this message: chase it up or add something you forgot. It goes to the same computers, shown as a follow-up to it.'
+      : 'Reply to this message. It is quoted above your reply.';
     reply.addEventListener('click', () => startReply(m));
     meta.prepend(reply);
   }
@@ -1989,8 +2032,10 @@ function buildMessage(m) {
     const who = document.createElement('b'); who.textContent = (r.from === state.user ? 'You' : r.from || '?') + ': ';
     const what = r.deleted ? 'Message deleted' : r.hidden ? 'a message you can\'t see'
       : (r.text || '') + (r.file ? (r.text ? ' ' : '') + '📎 ' + r.file : '');
-    re.append('↪ ', who, what);
-    re.title = 'Reply to this message. Click to show it.';
+    const follow = r.from && r.from === m.from;
+    if (follow) who.textContent = 'Follow-up to ' + (m.from === state.user ? 'your' : m.from + "'s") + ' message: ';
+    re.append(follow ? '➕ ' : '↪ ', who, what);
+    re.title = (follow ? 'Adds to this earlier message.' : 'Reply to this message.') + ' Click to show it.';
     re.addEventListener('click', () => showQuestion(r.id));
     el.appendChild(re);
   }
@@ -3270,16 +3315,97 @@ function leadingMentions(text) {
 function startReply(m) {
   state.replyTo = m;
   const what = $('replying').querySelector('.what'); what.innerHTML = '';
-  const who = document.createElement('b'); who.textContent = 'Replying to ' + (m.from === state.user ? 'yourself' : m.from) + ': ';
+  const own = m.from === state.user;
+  const who = document.createElement('b'); who.textContent = own ? 'Following up on your message: ' : 'Replying to ' + m.from + ': ';
   what.append(who, (m.text || '').replace(/\s+/g, ' ') || (m.file ? '📎 ' + m.file.name : ''));
   $('replying').classList.remove('hidden');
+  const chips = $('followchips'); chips.replaceChildren();
+  if (own) {
+    for (const t of ['Any update on this?', 'Is this done yet?', 'Please do this next.', 'One more thing: ']) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = t.trim();
+      b.title = t.endsWith(': ') ? 'Start a follow-up that adds something' : 'Put this in the box (you can still change it before sending)';
+      b.addEventListener('mousedown', e => e.preventDefault());
+      b.addEventListener('click', () => { $('text').value = ''; insertText(t); });
+      chips.appendChild(b);
+    }
+  }
   updateTarget();
   $('text').focus();
 }
 
+// ---- forwarding a message to another room (or to particular computers in this one) ----
+
+function plainText(m) {
+  if (m.format !== 'html') return m.text || '';
+  return new DOMParser().parseFromString(m.text || '', 'text/html').body.innerText.trim();
+}
+
+function openForward(m) {
+  state.forwarding = m;
+  const box = $('fwdbox');
+  $('fwdquote').textContent = `${m.from}: ${plainText(m)}${m.file ? (m.text ? '\n' : '') + '📎 ' + m.file.name : ''}`;
+  const sel = $('fwdroom'); sel.replaceChildren();
+  for (const r of state.rooms.filter(r => !r.archived)) {
+    const o = document.createElement('option'); o.value = r.id;
+    o.textContent = r.name + (r.id === state.room?.id ? ' (this room)' : '');
+    sel.appendChild(o);
+  }
+  const other = state.rooms.find(r => !r.archived && r.id !== state.room?.id);
+  sel.value = other ? other.id : state.room?.id || '';
+  $('fwdnote').value = ''; $('fwdmsg').textContent = ''; $('fwdsend').disabled = false;
+  renderForwardTo();
+  box.showModal();
+  $('fwdnote').focus();
+}
+
+function renderForwardTo() {
+  const room = state.rooms.find(r => r.id === $('fwdroom').value);
+  const box = $('fwdto'); box.replaceChildren();
+  for (const n of room ? room.members : []) {
+    const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.value = n;
+    l.append(c, n); box.appendChild(l);
+  }
+  if (!box.children.length) box.textContent = 'No computers in that room yet.';
+}
+$('fwdroom').addEventListener('change', renderForwardTo);
+
+$('fwdsend').addEventListener('click', async () => {
+  const m = state.forwarding, target = state.rooms.find(r => r.id === $('fwdroom').value);
+  if (!m || !target) return;
+  const to = [...$('fwdto').querySelectorAll('input:checked')].map(c => c.value);
+  const note = $('fwdnote').value.trim();
+  const here = target.id === state.room?.id;
+  const when = new Date(m.time).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const body = plainText(m);
+  const text = (note ? note + '\n\n' : '')
+    + `↪ Forwarded from ${m.from === state.user ? 'you' : m.from}${here ? '' : ` in "${state.room.name}"`}, ${when}:`
+    + (body ? '\n' + body.split('\n').map(l => '> ' + l).join('\n') : '');
+  $('fwdsend').disabled = true; $('fwdmsg').textContent = 'Forwarding…';
+  try {
+    const key = here ? state.key : (await api('/ui/rooms/' + encodeURIComponent(target.id) + '/key', { method: 'POST' })).key;
+    const auth = { Authorization: 'Bearer ' + key };
+    if (m.file) {
+      const blob = await fetch(await fileUrl(m.file.id)).then(r => r.blob());
+      await api(`/files?name=${encodeURIComponent(m.file.name)}&text=${encodeURIComponent(text)}&to=${encodeURIComponent(to.join(','))}`,
+        { method: 'POST', headers: auth, body: blob });
+    } else {
+      await api('/messages', { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, ...(to.length ? { to } : {}) }) });
+    }
+    $('fwdbox').close();
+    if (here) await fetchMessages();
+    const el = $('messages').querySelector(`.msg[data-id="${m.id}"] .meta`);
+    if (el) { const ok = document.createElement('span'); ok.className = 'to'; ok.textContent = ` · forwarded to ${here ? (to.join(', ') || 'everyone') : target.name} ✓`; el.appendChild(ok); }
+    loadRooms().catch(() => {});
+  } catch (err) {
+    $('fwdsend').disabled = false; $('fwdmsg').textContent = 'Could not forward it: ' + err.message;
+  }
+});
+
 function cancelReply() {
   state.replyTo = null;
   $('replying').classList.add('hidden');
+  $('followchips').replaceChildren();
   updateTarget();
 }
 $('cancelreply').addEventListener('click', () => { cancelReply(); $('text').focus(); });

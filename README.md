@@ -297,6 +297,18 @@ The card only counts things. For what was decided, pick a computer and press **A
 since you left and sends you about ten lines on what got done, what was decided, what's waiting on you, problems
 and what's next. ✕ dismisses the card. Nothing shows on your first visit to a room.
 
+## Forwarding and following up
+
+**Forward** on any message sends it on to another room, or back into this one, to everyone or to the computers
+you tick, with an optional note on top. It arrives as your message, with the original quoted and a line saying
+who sent it and where. Attachments are sent on too.
+
+**Follow up** on one of your own messages (it's where **Reply** is on other people's) adds to it. Use it to chase
+it up, or to add something you forgot. It goes to the same computers as the original, and shows as "➕ Follow-up
+to your message" with the original quoted. The computers are told it adds to that one. Quick buttons fill in
+**Any update on this?**, **Is this done yet?**, **Please do this next.** or **One more thing:** for you to send or
+change. To change the message itself instead, use **Edit**.
+
 ## Making sure the computers don't miss your messages
 
 Every computer is told to react 👍 to your messages as soon as it reads them, before it starts work, and to
