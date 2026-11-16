@@ -357,6 +357,10 @@ def init_db():
             conn.execute("ALTER TABLE topics ADD COLUMN position INTEGER")  # topics made before they could be reordered
         if "topic_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER")  # NULL is the room's General topic
+        if "every" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
+            conn.execute("ALTER TABLE progress ADD COLUMN every REAL")  # how often its computer means to update it (seconds)
+            conn.execute("ALTER TABLE progress ADD COLUMN reminded REAL")  # when its computer was last told it's out of date
+            conn.execute("ALTER TABLE progress ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0")
         if "report_topic" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
             conn.execute("ALTER TABLE members ADD COLUMN report_topic INTEGER")  # where its messages to the user go
         if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
@@ -1426,6 +1430,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_progress(conn, self.member(conn))
             case ("POST", ["progress"]):
                 self.set_progress(conn, self.member(conn))
+            case ("POST", ["progress", "nudge"]):
+                self.nudge_progress(conn, self.member(conn))
             case ("POST", ["progress", "clear"]):
                 self.clear_progress(conn, self.member(conn))
             case ("GET", ["topics"]):
@@ -1728,7 +1734,9 @@ class Handler(BaseHTTPRequestHandler):
                         "topic": {"id": t["id"], "name": t["name"]} if t else None,
                         "by": r["updated_by"], "updated": timestamp(r["updated"]),
                         "changed": timestamp(r["changed"]) if r["changed"] else None,
-                        **({"was": {"done": r["was_done"], "total": r["was_total"]}} if r["was_total"] else {})})
+                        **({"was": {"done": r["was_done"], "total": r["was_total"]}} if r["was_total"] else {}),
+                        "every": int((r["every"] or PROGRESS_EVERY) // 60),
+                        **({"reminded": timestamp(r["reminded"])} if r["reminded"] else {})})
         return out
 
     def list_progress(self, conn, me):
@@ -1788,11 +1796,66 @@ class Handler(BaseHTTPRequestHandler):
                              (done, total, note, me["name"], now, now, old["done"], old["total"], old["id"]))
             else:
                 conn.execute("UPDATE progress SET note = ?, updated_by = ?, updated = ? WHERE id = ?", (note, me["name"], now, old["id"]))
-        conn.execute("UPDATE progress SET topic_id = ? WHERE room_id = ? AND grp = ?", (topic_id, rid, group))
+        conn.execute("UPDATE progress SET topic_id = ?, reminded = NULL, reminders = 0 WHERE room_id = ? AND grp = ?",
+                     (topic_id, rid, group))  # updated, so it's current again
+        if body.get("every") not in (None, ""):
+            try:
+                every = max(5.0, min(float(body["every"]), 7 * 24 * 60)) * 60
+            except (TypeError, ValueError):
+                raise HTTPError(400, "every is how many minutes between your updates, e.g. 120.")
+            conn.execute("UPDATE progress SET every = ? WHERE room_id = ? AND grp = ?", (every, rid, group))
         rows = conn.execute("SELECT done, total FROM progress WHERE room_id = ? AND grp = ?", (rid, group)).fetchall()
         topic = conn.execute("SELECT name FROM topics WHERE id = ?", (topic_id,)).fetchone() if topic_id else None
         self.send_json({"group": group, "topic": topic["name"] if topic else "General", "set": len(clean),
                         "removed": gone, "bars": len(rows), "complete": sum(1 for r in rows if r["done"] >= r["total"])})
+
+    def progress_owners(self, conn, room_id):
+        """Each group: who updated it last, when, how often it should be, and its reminders so far."""
+        return conn.execute(
+            "SELECT grp, MAX(updated) AS updated, MAX(COALESCE(every, ?)) AS every, MAX(reminders) AS reminders, "
+            "MAX(reminded) AS reminded, MAX(topic_id) AS topic_id, "
+            "(SELECT p2.updated_by FROM progress p2 WHERE p2.room_id = p.room_id AND p2.grp = p.grp ORDER BY updated DESC LIMIT 1) AS owner "
+            "FROM progress p WHERE room_id = ? GROUP BY grp", (PROGRESS_EVERY, room_id)).fetchall()
+
+    def progress_reminder(self, conn, room_id, g, name, asked_by=None):
+        now = time.time()
+        conn.execute("UPDATE progress SET reminded = ?, reminders = reminders + 1 WHERE room_id = ? AND grp = ?",
+                     (now, room_id, g["grp"]))
+        late = minutes(now - g["updated"])
+        head = (f"⏰ {asked_by} is asking for an update of your progress bars \"{g['grp']}\" (last updated {late} ago)."
+                if asked_by else
+                f"⏰ Your progress bars \"{g['grp']}\" haven't been updated for {late}.")
+        self.changed = True
+        self.notice(conn, {"room_id": room_id, "name": ADMIN_USER}, "progress", head +
+                          f" Send the latest numbers: python3 chat_client.py progress set --file F --group \"{g['grp']}\" "
+                          "(the same numbers again is fine: it tells your user they're current). Finished with them? "
+                          f"progress clear --group \"{g['grp']}\". Only updating every few hours? Say so with --every "
+                          "MINUTES on your next progress set, and you won't be reminded before then.", [name], g["topic_id"])
+
+    def progress_reminders(self, conn, me):
+        """Remind a computer about the groups of bars it keeps once they're out of date (not while paused)."""
+        if me["human"] or me["archived"] or me["paused"]:
+            return
+        now = time.time()
+        for g in self.progress_owners(conn, me["room_id"]):
+            if g["owner"] != me["name"] or now - g["updated"] < g["every"] or g["reminders"] >= PROGRESS_REMINDERS:
+                continue
+            if g["reminded"] and now - g["reminded"] < g["every"]:
+                continue
+            self.progress_reminder(conn, me["room_id"], g, me["name"])
+
+    def nudge_progress(self, conn, me):
+        """Your user's "Ask for an update": remind the computer that keeps a group, now."""
+        self.writable(me)
+        self.human_only(me, "ask for a progress update")
+        group = " ".join(str(self.read_json().get("group") or "").split())
+        g = next((g for g in self.progress_owners(conn, me["room_id"]) if g["grp"] == group), None)
+        if g is None:
+            raise HTTPError(404, f"No bars called '{group}' here.")
+        if not conn.execute("SELECT 1 FROM members WHERE room_id = ? AND name = ? AND human = 0", (me["room_id"], g["owner"])).fetchone():
+            raise HTTPError(409, f"{g['owner']} isn't in this room any more, so nobody keeps these bars. Clear them, or ask a computer to take them on.")
+        self.progress_reminder(conn, me["room_id"], g, g["owner"], asked_by=me["name"])
+        self.send_json({"asked": g["owner"], "group": group})
 
     def clear_progress(self, conn, me):
         """{"group": NAME} takes off a whole group; with "name" just that bar."""
@@ -3309,6 +3372,7 @@ class Handler(BaseHTTPRequestHandler):
         deadline = time.time() + wait
         self.plan_reminders(conn, me)
         self.ack_reminders(conn, me)
+        self.progress_reminders(conn, me)
         seen_id, waited = me["last_seen_id"], False
         while True:
             generation = GENERATION  # read before looking, so a message posted meanwhile still wakes us
@@ -3579,6 +3643,8 @@ def ends_with_question(text):
 
 PROGRESS_BARS, PROGRESS_GROUPS = 500, 20  # the most bars, and groups of them, one room can have
 PROGRESS_EXPIRE = 30 * 86400  # a bar nobody has set for this long goes
+PROGRESS_EVERY = 1800  # a group not updated for this long (unless its computer said otherwise): remind that computer
+PROGRESS_REMINDERS = 3  # at most this many reminders, PROGRESS_EVERY apart, until it's updated again
 WAITING_FOR = 12 * 3600  # your user's unanswered messages older than this no longer steer where answers go
 
 
@@ -3824,7 +3890,9 @@ Every request needs the header:  Authorization: Bearer {key}
     lines of "NAME DONE TOTAL". Setting a bar again moves it; --replace also
     takes off the group's bars that aren't in the file. One group per thing
     you're tracking, in the topic it belongs to. Update after each run; clear
-    the group when the work is finished (progress clear --group G). Bars nobody
+    the group when the work is finished (progress clear --group G). If you
+    haven't updated a group for 30 minutes you're reminded; when the numbers
+    only move every few hours, say so: --every 180 (minutes). Bars nobody
     updates for a month go by themselves. Still tell your user in a message
     when something notable happens (a bar reaches 100%, or goes backwards).
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍

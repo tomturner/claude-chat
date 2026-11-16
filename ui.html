@@ -424,7 +424,8 @@
   #proglist details.grp > summary { list-style: none; cursor: pointer; }
   #proglist details.grp > summary::-webkit-details-marker { display: none; }
   #proglist .gtools { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin: 4px 4px 6px; flex-wrap: wrap; }
-  #proglist .gtools button { font-size: 12px; padding: 1px 8px; margin-left: auto; }
+  #proglist .gtools button { font-size: 12px; padding: 1px 8px; }
+  #proglist .gtools button:first-of-type { margin-left: auto; }
   .prow .pwhen { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
   .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 96px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
   .prow .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2323,7 +2324,7 @@ function buildMessage(m) {
   return el;
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -4092,7 +4093,10 @@ function groupLine(g, seen, inPanel) {
     name.textContent = g.name;
     sum.textContent = `${done} of ${g.bars.length} done · ${pctText(overall)} overall` + (n ? ` · ${n} moved since you looked` : '') + ` · ${inPanel ? shortTime(latest) : lastUpdated(latest)}`;
   }
-  line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`;
+  const asked = g.bars.reduce((t, b) => b.reminded && b.reminded > t ? b.reminded : t, '');
+  if (asked && asked > latest) sum.textContent += ` · ⏰ asked to update ${shortTime(asked)}`;
+  line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`
+    + (asked && asked > latest ? `\nIt hadn't been updated for a while, so ${g.bars.find(b => b.updated === latest)?.by || 'its computer'} was asked to update it at ${shortTime(asked)}.` : '');
   line.append(name, barEl(pct(overall), done === g.bars.length), sum);
   line.addEventListener('click', () => openProgress(g.name));
   return line;
@@ -4167,7 +4171,15 @@ function renderProgBox() {
     const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear group';
     clear.title = 'Take every bar in this group off (the computers can add them again)';
     clear.addEventListener('click', () => clearProgress(g.name));
-    tools.appendChild(clear); d.appendChild(tools);
+    const ask = document.createElement('button'); ask.type = 'button'; ask.textContent = '⏰ Ask for an update';
+    ask.title = `Remind ${newest.by} to send the latest numbers now. It's reminded by itself after ${g.bars[0].every} minutes without an update.`;
+    ask.disabled = !!state.room?.archived;
+    ask.addEventListener('click', async () => {
+      ask.disabled = true;
+      try { const r = await postJson('/progress/nudge', { group: g.name }); $('progmsg').textContent = `Asked ${r.asked} for an update of ${g.name}.`; await refreshInfo(); }
+      catch (err) { $('progmsg').textContent = err.message; ask.disabled = false; }
+    });
+    tools.append(ask, clear); d.appendChild(tools);
     const bars = g.bars.filter(b => !filter || b.name.toLowerCase().includes(filter));
     // Ones that just finished stay on show until you've looked; then they fold away with the rest.
     const folded = b => b.done >= b.total && !moved(b, seen);

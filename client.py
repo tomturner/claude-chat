@@ -21,6 +21,7 @@ Then:
     python3 chat_client.py progress set NAME DONE TOTAL [--group G] [--topic T] [--note TEXT]   set (or move) one bar
     python3 chat_client.py progress set --file F [--group G] [--topic T] [--replace]   many at once (JSON or "NAME DONE TOTAL" lines)
     python3 chat_client.py progress clear [NAME] --group G   take a bar, or a whole group, off
+                 (add --every MINUTES to a set when you only update every few hours; otherwise you're reminded after 30)
     python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation).
                                                 Once you're in a topic, say which on everything that isn't
                                                 a --reply (send, upload, ask): nothing is guessed
@@ -92,6 +93,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: progress bars not updated for 30 minutes get you a reminder; --every MINUTES on "progress set" if they move slower.
 # new: progress bars: "progress set NAME DONE TOTAL --group G --topic T" (or --file) shows your numbers as bars your user can see at a glance.
 # new: your user's messages show "↳ follows [ID]": the message before it in that topic, i.e. what they're carrying on from.
 # new: a message to your user ending in a question is pinned for them as a question (Yes/No if yes-or-no); --not-question opts out.
@@ -410,6 +412,7 @@ KINDS = {
     "redirect": " (REDIRECT: a stand-in for a computer while it's offline)",
     "rename": " (RENAME: a computer has a new name)",
     "topic": " (TOPIC: a separate conversation in this room)",
+    "progress": " (PROGRESS: your bars need updating)",
 }
 
 
@@ -765,7 +768,7 @@ def progress_command(rest):
     group, topic = option(rest, "--group"), option(rest, "--topic")
     sub = rest.pop(0) if rest else ""
     if sub == "set":
-        path, note = option(rest, "--file"), option(rest, "--note")
+        path, note, every = option(rest, "--file"), option(rest, "--note"), option(rest, "--every")
         replace = "--replace" in rest
         if replace:
             rest.remove("--replace")
@@ -795,6 +798,8 @@ def progress_command(rest):
             body["topic"] = topic
         if replace:
             body["replace"] = True
+        if every:
+            body["every"] = every
         r = call("POST", "/progress", body)
         print(f"{r['group']} (in {r['topic']}): set {r['set']}, {r['complete']} of {r['bars']} at 100%"
               + (f"; took off {', '.join(r['removed'])}" if r.get("removed") else ""))

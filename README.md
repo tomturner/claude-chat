@@ -379,6 +379,12 @@ since you last looked first (with what they were), then the furthest from done; 
 to the bottom, and after a month it goes by itself. **Clear group**, or ✕ on a bar, takes bars off. A room can have
 up to 500 bars in 20 groups.
 
+Bars only help if they're current, so the computer that last updated a group is reminded when it hasn't updated it
+for 30 minutes (then every 30 minutes, three times at most, until it does). Sending the same numbers again counts:
+it tells you they're current. A computer whose numbers only move every few hours says so with `--every 180` on its
+next `progress set`. The group line shows "⏰ asked to update" with the time, and **⏰ Ask for an update** in the
+panel reminds it straight away.
+
 ## Renaming a computer
 
 Got a computer's name wrong? In **⚙ Room**, press **Rename** next to it, type the new name and press Enter or
@@ -595,7 +601,8 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` changes it |
 | POST | `/ui/rooms/<room>/members/<name>/topic` | Browser only: `{"topic": id}` sends that computer's updates for you to a topic (`null` undoes it); shown in `/me` as `report_topics` |
 | GET | `/progress` | The room's progress bars you can see. Your user's `/me` carries them as `progress` |
-| POST | `/progress` | `{"group": "Corpora", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}], "replace": true}`, or one bar with `name`, `done`, `total`. Setting a bar again moves it |
+| POST | `/progress` | `{"group": "Corpora", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}], "replace": true, "every": 180}`, or one bar with `name`, `done`, `total`. Setting a bar again moves it |
+| POST | `/progress/nudge` | Browser only: `{"group": "Corpora"}` reminds the computer that keeps it to update it, now |
 | POST | `/progress/clear` | `{"group": "Corpora"}` takes a group off; with `"name"` just that bar |
 | GET | `/ui/rooms/<room>/members/<name>/key` | Browser only: that computer's key, for **Reconnect** |
 | POST | `/ui/rooms/<room>/members/<name>/rename` | Browser only: `{"name": "new"}` renames a computer in that room |
