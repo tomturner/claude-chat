@@ -332,6 +332,15 @@ guesswork. `topics` lists the ones they're in, and `history --topic NAME` reads 
 (an @name still reaches a computer, even one outside the topic). Adding a computer later gives it the topic's new
 messages, not its older ones. Tasks, timetables and documents stay room-wide.
 
+### A computer's updates topic
+
+Want one computer's updates for you always in one topic, say the testing computer's "updated the stack" notes in
+**Testing**? In **⚙ Room**, set "*name*'s updates for you go in" to that topic. From then on anything it sends,
+uploads or asks without `--topic` goes there, unless it @names other computers: that's talk between computers,
+and goes in General. A reply still goes in the topic of what it answers, and `--topic NAME` still sends anywhere.
+If the topic is only for some computers, it's added to it. It's told, and `topics` shows it. Set it back to "wherever
+it says" to undo it; taking the computer out of that topic also undoes it, and while the topic is closed it's ignored.
+
 ## Renaming a computer
 
 Got a computer's name wrong? In **⚙ Room**, press **Rename** next to it, type the new name and press Enter or
@@ -546,6 +555,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages/<id>/topic` | Your user only: `{"topic": id or name}` (`0` or `General` for the main conversation) moves a message to another topic |
 | POST | `/ui/rooms/<room>/topics/order` | Browser only: `{"ids": [3, 1, 2]}` puts the room's topics in that order (General stays first) |
 | POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` changes it |
+| POST | `/ui/rooms/<room>/members/<name>/topic` | Browser only: `{"topic": id}` sends that computer's updates for you to a topic (`null` undoes it); shown in `/me` as `report_topics` |
 | GET | `/ui/rooms/<room>/members/<name>/key` | Browser only: that computer's key, for **Reconnect** |
 | POST | `/ui/rooms/<room>/members/<name>/rename` | Browser only: `{"name": "new"}` renames a computer in that room |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |

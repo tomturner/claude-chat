@@ -3217,7 +3217,28 @@ function renderRoomBox() {
       body: JSON.stringify({ name: n, to: rsel.value }) }),
       rsel.value ? `While ${n} is offline, its messages also go to ${rsel.value}. Both have been told.` : `${n}'s redirect is off.`));
     redir.append(`If ${n} is offline, also send its messages to`, rsel);
-    row.append(who, ren, rec, pause, rm, goal, redir); box.appendChild(row);
+    row.append(who, ren, rec, pause, rm, goal, redir);
+    // Where its updates for you go: one topic, so they don't end up in General with the computers' chatter.
+    const open = roomTopics().filter(t => t.id && !t.closed);
+    const home = (me.report_topics || {})[n];
+    if (open.length || home) {
+      const rep = document.createElement('label'); rep.className = 'redirect';
+      const tsel = document.createElement('select'); tsel.disabled = !!room.archived;
+      for (const t of [{ id: '', name: 'wherever it says (as usual)' }, ...open]) {
+        const opt = document.createElement('option'); opt.value = t.id; opt.textContent = t.id ? '# ' + t.name : t.name; tsel.appendChild(opt);
+      }
+      tsel.value = home && open.some(t => t.id === home) ? home : '';
+      tsel.title = `Anything ${n} sends without naming a topic goes here, unless it @names other computers (that goes in General). Replies still follow what they answer.`;
+      tsel.addEventListener('change', () => {
+        const t = open.find(x => String(x.id) === tsel.value);
+        roomAction(() => roomApi('/members/' + encodeURIComponent(n) + '/topic', { method: 'POST', body: JSON.stringify({ topic: t ? t.id : null }) }),
+          t ? `${n}'s updates for you now go in # ${t.name}${t.members && !t.members.includes(n) ? ` (it's been added to that topic)` : ''}. It has been told.`
+            : `${n} is back to naming its topics itself. It has been told.`);
+      });
+      rep.append(`${n}'s updates for you go in`, tsel);
+      row.append(rep);
+    }
+    box.appendChild(row);
     if (state.renaming?.name === n) { const i = startRename(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
     if (focused && focused.name === n) { input.focus(); input.setSelectionRange(focused.at, focused.at); }
   }

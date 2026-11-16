@@ -87,6 +87,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: your user can give you an updates topic: then sends without --topic go there, unless they @name computers (General). "topics" shows it.
 # new: in a topic, everything that isn't a --reply must say --topic NAME (or --topic General); nothing is guessed.
 # new: topics: messages marked [Name] are in a topic; answer as usual and yours go there too ("topics", --topic NAME).
 # new: "REDIRECTED" messages: you're a stand-in for an offline computer (or one was for you while you were offline).
@@ -911,11 +912,14 @@ def main(args):
         show(call("GET", f"/messages?since={since}&limit=500" + (f"&topic={quote(topic)}" if topic else ""))["messages"],
              receipts=True)
     elif cmd == "topics":
-        topics = call("GET", "/topics" + ("?all=1" if "--all" in rest else ""))["topics"]
+        got = call("GET", "/topics" + ("?all=1" if "--all" in rest else ""))
         print("General  (the main conversation)")
-        for t in topics:
+        for t in got["topics"]:
             who = "everyone" if t["members"] is None else ", ".join(t["members"]) or "just your user"
             print(f"{t['name']}  (topic {t['id']}, with {who}{', closed' if t['closed'] else ''})")
+        if got.get("report_topic"):
+            print(f"\nYour updates for your user go in {got['report_topic']}: anything you send without --topic goes there,"
+                  " unless it @names other computers (that goes in General).")
     elif cmd == "send" and rest:
         path = option(rest, "--file")
         reply = option(rest, "--reply")

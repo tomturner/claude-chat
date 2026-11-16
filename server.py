@@ -341,6 +341,8 @@ def init_db():
             conn.execute("ALTER TABLE topics ADD COLUMN position INTEGER")  # topics made before they could be reordered
         if "topic_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER")  # NULL is the room's General topic
+        if "report_topic" not in [r["name"] for r in conn.execute("PRAGMA table_info(members)")]:
+            conn.execute("ALTER TABLE members ADD COLUMN report_topic INTEGER")  # where its messages to the user go
         if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn REAL")  # the asker took the question back
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_reason TEXT")
@@ -832,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
     def member(self, conn, key=None):
         key = key or self.bearer()
         row = conn.execute(
-            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, m.goal, m.paused, m.client_version, "
+            "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, m.goal, m.paused, m.client_version, m.report_topic, "
             "r.name AS room_name, r.archived, r.goal AS room_goal "
             "FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.key = ?",
             (key,),
@@ -1342,6 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_topic_seen(conn, room_id, topic_id)
             case ("POST", ["ui", "rooms", room_id, "topics", topic_id]):
                 self.ui_update_topic(conn, room_id, topic_id)
+            case ("POST", ["ui", "rooms", room_id, "members", name, "topic"]):
+                self.ui_report_topic(conn, room_id, name)
             case ("GET", ["ui", "rooms", room_id, "members", name, "key"]):
                 self.ui_member_key(conn, room_id, name)
             case ("POST", ["ui", "rooms", room_id, "members", name, "rename"]):
@@ -1695,10 +1699,12 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, f"No topic '{name}' here. Topics: General{', ' + have if have else ''}.")
         return topic
 
-    def message_topic(self, conn, me, ref, original):
+    def message_topic(self, conn, me, ref, original, to=None):
         """Where a new message goes: a reply goes in the topic of what it replies to; otherwise the topic
-        asked for. A computer that's in any topic must say which (no guessing: a computer working on several
-        subjects at once got it wrong); one that isn't in any, and the user's page, default to General.
+        asked for. A computer the user gave a topic for its updates ("report_topic") sends there when it
+        doesn't say, unless it's @-ing other computers (that's General). Otherwise a computer that's in any
+        topic must say which (no guessing: a computer working on several subjects at once got it wrong); one
+        that isn't in any, and the user's page, default to General. `to` is the recipients JSON from @names.
         The topic row, or None for General."""
         if original is not None:
             topic = conn.execute("SELECT * FROM topics WHERE id = ?", (original["topic_id"],)).fetchone() \
@@ -1711,6 +1717,11 @@ class Handler(BaseHTTPRequestHandler):
             return topic
         if me["human"]:
             return None
+        home = self.report_topic(conn, me)
+        if home is not None:
+            computers = {r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0",
+                                                         (me["room_id"],))}
+            return None if any(n in computers for n in json.loads(to or "[]")) else home
         mine = [t["name"] for t in conn.execute(f"SELECT * FROM topics WHERE room_id = ? AND closed IS NULL ORDER BY {TOPIC_ORDER}",
                                                 (me["room_id"],)) if self.in_topic(t, me)]
         if mine:
@@ -1718,6 +1729,46 @@ class Handler(BaseHTTPRequestHandler):
                                  f"(one of: General, {', '.join(mine)}). Answering a message? Use --reply ID instead: "
                                  "the answer goes in that message's topic.")
         return None
+
+    def report_topic(self, conn, me):
+        """The open topic this computer's updates for the user go in, if the user chose one and it's still in it."""
+        if not me["report_topic"]:
+            return None
+        topic = conn.execute("SELECT * FROM topics WHERE id = ? AND room_id = ?", (me["report_topic"], me["room_id"])).fetchone()
+        return topic if topic is not None and not topic["closed"] and self.in_topic(topic, me) else None
+
+    def ui_report_topic(self, conn, room_id, name):
+        """{"topic": id} sends this computer's updates for the user to that topic (it joins it if need be); null: back to normal."""
+        room = self.room_row(conn, room_id)
+        if room["archived"]:
+            raise HTTPError(409, "This room is archived, so it's read-only.")
+        name = unquote(name)
+        row = conn.execute("SELECT key, human, report_topic FROM members WHERE room_id = ? AND name = ?", (room["id"], name)).fetchone()
+        if row is None or row["human"]:
+            raise HTTPError(404, f"No computer called '{name}' in this room.")
+        ref = self.read_json().get("topic")
+        topic = None
+        if ref not in (None, "", 0, "0"):
+            topic = conn.execute("SELECT * FROM topics WHERE id = ? AND room_id = ? AND closed IS NULL",
+                                 (int(ref) if str(ref).isdigit() else -1, room["id"])).fetchone()
+            if topic is None:
+                raise HTTPError(404, "No such open topic in this room.")
+        if (topic["id"] if topic else None) == row["report_topic"]:
+            return self.send_json({"name": name, "topic": topic["name"] if topic else None})
+        conn.execute("UPDATE members SET report_topic = ? WHERE key = ?", (topic["id"] if topic else None, row["key"]))
+        if topic is None:
+            self.topic_notice(conn, room["id"], None, f"📌 {ADMIN_USER} took off your updates topic. Back to normal: "
+                              "say --topic NAME when you're in any topics.", [name])
+        else:
+            members = self.topic_members(topic)
+            if members is not None and name not in members:
+                conn.execute("UPDATE topics SET members = ? WHERE id = ?", (json.dumps(members + [name]), topic["id"]))
+            self.topic_notice(conn, room["id"], topic["id"],
+                              f"📌 {ADMIN_USER} wants your updates for them in the topic '{topic['name']}'. From now on, "
+                              f"anything you send without --topic goes there (questions too), unless it @names another "
+                              f"computer: that goes in General, for the computers. A --reply still goes in the topic of what "
+                              f"it answers, and --topic NAME still sends anywhere you choose.", [name])
+        self.send_json({"name": name, "topic": topic["name"] if topic else None})
 
     def topic_audience(self, me, topic, to):
         """In a topic for some computers only, a message without @names goes to just those ("[]": none of them)."""
@@ -1729,8 +1780,10 @@ class Handler(BaseHTTPRequestHandler):
     def list_topics(self, conn, me):
         """The room's topics this member is in. ?all=1 includes closed ones."""
         rows = conn.execute(f"SELECT * FROM topics WHERE room_id = ? ORDER BY {TOPIC_ORDER}", (me["room_id"],)).fetchall()
+        home = None if me["human"] else self.report_topic(conn, me)
         self.send_json({"topics": [self.topic_json(t) for t in rows
-                                   if self.in_topic(t, me) and (self.query.get("all") or not t["closed"])]})
+                                   if self.in_topic(t, me) and (self.query.get("all") or not t["closed"])],
+                        "report_topic": home["name"] if home else None})
 
     def topic_names_body(self, conn, room_id, body):
         """The "members" of a topic from a request: a list of the room's computers, or null for all of them."""
@@ -1828,6 +1881,8 @@ class Handler(BaseHTTPRequestHandler):
                                   f"'{name}'. " + self.topic_welcome(name) + " You get its messages from now on; earlier ones "
                                   "stay with the computers that were in it then.", added)
             if removed:
+                conn.executemany("UPDATE members SET report_topic = NULL WHERE room_id = ? AND name = ? AND report_topic = ?",
+                                 [(room["id"], n, topic["id"]) for n in removed])
                 self.topic_notice(conn, room["id"], None, f"🧵 {ADMIN_USER} took {', '.join(removed)} out of the topic "
                                   f"'{name}': you won't get its messages any more.", removed)
         self.changed = True
@@ -1941,7 +1996,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def agents(self, conn, me):
         return conn.execute(
-            "SELECT key, name, goal, paused, client_version, last_active, prs, redirect_to, last_seen_id, hook_seen FROM members "
+            "SELECT key, name, goal, paused, client_version, last_active, prs, redirect_to, last_seen_id, hook_seen, report_topic FROM members "
             "WHERE room_id = ? AND human = 0 ORDER BY name", (me["room_id"],)
         ).fetchall()
 
@@ -2691,6 +2746,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def whoami(self, conn, me):
         others = self.others(conn, me)
+        home = None if me["human"] else self.report_topic(conn, me)
         self.send_json({
             "you": me["name"], "room": me["room_name"], "others": list(others), "last_seen": others,
             "humans": self.people(conn, me), "invite": self.invite_code(conn, me),
@@ -2703,6 +2759,8 @@ class Handler(BaseHTTPRequestHandler):
             "topics": [self.topic_json(t) for t in self.topic_rows(conn, me["room_id"]).values()
                        if not t["closed"] and self.in_topic(t, me)],
             "redirects": {a["name"]: a["redirect_to"] for a in self.agents(conn, me) if a["redirect_to"]},
+            "report_topics": {a["name"]: a["report_topic"] for a in self.agents(conn, me) if a["report_topic"]},
+            "report_topic": home["name"] if home else None,
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
@@ -2738,9 +2796,10 @@ class Handler(BaseHTTPRequestHandler):
         kind = "handover" if body.get("handover") else None
         original = self.reply_target(conn, me, body.get("reply_to"))
         # A handover is about the whole room, so it goes in General unless a topic is named.
+        mentioned = self.recipients(conn, me, text, body.get("to"))
         topic = None if kind == "handover" and original is None and body.get("topic") in (None, "") \
-            else self.message_topic(conn, me, body.get("topic"), original)
-        to = self.reply_audience(me, self.recipients(conn, me, text, body.get("to")), original)
+            else self.message_topic(conn, me, body.get("topic"), original, mentioned)
+        to = self.reply_audience(me, mentioned, original)
         to = self.topic_audience(me, topic, to)
         to, redirected = self.apply_redirects(conn, me, to)
         cur = conn.execute(
@@ -3117,8 +3176,9 @@ class Handler(BaseHTTPRequestHandler):
         text = self.query.get("text", "")
         try:
             original = self.reply_target(conn, me, self.query.get("reply_to"))
-            topic = self.message_topic(conn, me, self.query.get("topic"), original)
-            to = self.reply_audience(me, self.recipients(conn, me, text, self.query.get("to")), original)
+            mentioned = self.recipients(conn, me, text, self.query.get("to"))
+            topic = self.message_topic(conn, me, self.query.get("topic"), original, mentioned)
+            to = self.reply_audience(me, mentioned, original)
             to = self.topic_audience(me, topic, to)
         except HTTPError:
             path.unlink(missing_ok=True)
@@ -3483,6 +3543,9 @@ Every request needs the header:  Authorization: Bearer {key}
     Pick the topic by what the message is about, not by where you last
     were. "topics" lists the ones you're in; "history --topic NAME" reads
     one. Your user can move a message to another topic; you're told when.
+    Your user may give you an updates topic ("topics" shows it): then
+    whatever you send without --topic goes there, unless it @names other
+    computers, which goes in General.
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
     ("react ID 👍"), before you start on it, so they know you've seen it.
     Then reply when you have an answer. Messages from your user that you've
