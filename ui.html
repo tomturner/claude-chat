@@ -425,7 +425,8 @@
   #proglist details.grp > summary::-webkit-details-marker { display: none; }
   #proglist .gtools { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin: 4px 4px 6px; flex-wrap: wrap; }
   #proglist .gtools button { font-size: 12px; padding: 1px 8px; margin-left: auto; }
-  .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
+  .prow .pwhen { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+  .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 96px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
   .prow .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .prow .ppct { text-align: right; font-variant-numeric: tabular-nums; }
   .prow .pleft { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -436,7 +437,7 @@
   #proglist details.done > summary { font-size: 13px; color: #2e9e5b; padding: 4px; cursor: pointer; }
   @media (max-width: 640px) {
     .prow { grid-template-columns: minmax(50px, 90px) 1fr 60px 22px; }
-    .prow .pleft { display: none; }
+    .prow .pleft, .prow .pwhen { display: none; }
     .pgroup { grid-template-columns: minmax(60px, 110px) 1fr; }
     .pgroup .gsum { grid-column: 1 / -1; }
   }
@@ -4057,6 +4058,8 @@ function pctText(b) {
   return (p >= 99 ? Math.min(99.99, Math.floor(p * 100) / 100).toFixed(2) : p < 1 ? p.toFixed(2) : p.toFixed(1)) + '%';
 }
 const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+// "Last updated 3:42 PM (5m ago)": the clock time, with a date when it wasn't today.
+const lastUpdated = iso => `Last updated ${shortTime(iso)} (${ago(iso)})`;
 const moved = (b, seen) => b.changed && new Date(b.changed).getTime() > seen && b.was;
 
 function progGroups(bars) {
@@ -4072,7 +4075,7 @@ function barEl(p, full) {
 }
 
 // One line for a whole group, however many bars it has.
-function groupLine(g, seen) {
+function groupLine(g, seen, inPanel) {
   const line = document.createElement('div'); line.className = 'pgroup';
   const name = document.createElement('span'); name.className = 'gname';
   const sum = document.createElement('span'); sum.className = 'gsum';
@@ -4084,10 +4087,10 @@ function groupLine(g, seen) {
   if (g.bars.length === 1) {
     const b = g.bars[0];
     name.textContent = g.name === b.name ? b.name : `${g.name}: ${b.name}`;
-    sum.textContent = `${fmtNum(b.done)} of ${fmtNum(b.total)} · ${pctText(b)}` + (n ? ' · moved' : '') + ` · ${ago(latest)}`;
+    sum.textContent = `${fmtNum(b.done)} of ${fmtNum(b.total)} · ${pctText(b)}` + (n ? ' · moved' : '') + ` · ${inPanel ? shortTime(latest) : lastUpdated(latest)}`;
   } else {
     name.textContent = g.name;
-    sum.textContent = `${done} of ${g.bars.length} done · ${pctText(overall)} overall` + (n ? ` · ${n} moved since you looked` : '') + ` · ${ago(latest)}`;
+    sum.textContent = `${done} of ${g.bars.length} done · ${pctText(overall)} overall` + (n ? ` · ${n} moved since you looked` : '') + ` · ${inPanel ? shortTime(latest) : lastUpdated(latest)}`;
   }
   line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`;
   line.append(name, barEl(pct(overall), done === g.bars.length), sum);
@@ -4130,7 +4133,8 @@ function progRow(b, seen) {
     + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Take this bar off';
   x.addEventListener('click', () => clearProgress(b.group, b.name));
-  row.append(name, barEl(pct(b), b.done >= b.total), p, left, x);
+  const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.updated);
+  row.append(name, barEl(pct(b), b.done >= b.total), p, left, when, x);
   return row;
 }
 
@@ -4154,10 +4158,12 @@ function renderProgBox() {
   for (const g of groups) {
     const d = document.createElement('details'); d.className = 'grp'; d.dataset.group = g.name;
     d.open = open.has(g.name) || !!filter;
-    const sum = document.createElement('summary'); sum.appendChild(groupLine(g, seen)); d.appendChild(sum);
+    const sum = document.createElement('summary'); sum.appendChild(groupLine(g, seen, true)); d.appendChild(sum);
     sum.querySelector('.pgroup').replaceWith(sum.querySelector('.pgroup').cloneNode(true));  // no click-to-open inside the box
     const tools = document.createElement('div'); tools.className = 'gtools';
-    tools.textContent = (g.topic ? `In # ${g.topic.name}` : 'In General') + ` · ${g.bars.length} bar${g.bars.length === 1 ? '' : 's'}`;
+    const newest = g.bars.reduce((t, b) => b.updated > t.updated ? b : t);
+    tools.textContent = (g.topic ? `In # ${g.topic.name}` : 'In General') + ` · ${g.bars.length} bar${g.bars.length === 1 ? '' : 's'}`
+      + ` · ${lastUpdated(newest.updated)} by ${newest.by}`;
     const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear group';
     clear.title = 'Take every bar in this group off (the computers can add them again)';
     clear.addEventListener('click', () => clearProgress(g.name));

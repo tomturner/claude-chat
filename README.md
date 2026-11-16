@@ -372,7 +372,7 @@ lines of `NAME DONE TOTAL`. Setting a bar again moves it; `--replace` also takes
 the file. `--topic` puts the whole group in a topic; computers outside it don't see it.
 
 However many bars there are, the page shows **one line per group**: how many are done, the overall percentage, and
-how many moved since you last looked. Under the topic bar you see the groups for the topic you're in (at most three,
+how many moved since you last looked, and when it was last updated (and by which computer, in the panel; each bar shows its own time too). Under the topic bar you see the groups for the topic you're in (at most three,
 then "+N more"); **📊 Progress** in the room header shows them all. Click a group to see its bars: ones that moved
 since you last looked first (with what they were), then the furthest from done; finished ones fold into
 "✓ 17 at 100%". There's a filter box and a Hide 100% switch. A bar not updated for a day fades, after a week it sinks
