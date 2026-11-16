@@ -435,6 +435,7 @@
   .prow.stale { opacity: .5; }
   .prow .x { border: 0; background: none; padding: 0; color: var(--muted); visibility: hidden; }
   .prow:hover .x { visibility: visible; }
+  .pwhy { font-size: 13px; margin: 0 4px 6px; padding: 4px 8px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 0 6px 6px 0; }
   .phist { margin: 2px 4px 10px; display: grid; gap: 6px; }
   .pcompare { border-collapse: collapse; font-size: 12px; width: 100%; font-variant-numeric: tabular-nums; }
   .pcompare th { font-weight: 500; color: var(--muted); text-align: left; padding: 0 8px 2px 0; }
@@ -4078,6 +4079,23 @@ function pctText(b) {
   return (p >= 99 ? Math.min(99.99, Math.floor(p * 100) / 100).toFixed(2) : p < 1 ? p.toFixed(2) : p.toFixed(1)) + '%';
 }
 const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+// When a group's numbers last moved and when its computer last sent them (they differ when it re-sent the same
+// numbers), its reason for no change, and how often it said it updates.
+function groupInfo(g) {
+  const newest = g.bars.reduce((t, b) => b.updated > t.updated ? b : t);
+  const changed = g.bars.reduce((t, b) => b.changed && b.changed > t ? b.changed : t, '');
+  const checkedLater = changed && new Date(newest.updated) - new Date(changed) > 60000;
+  const mins = newest.every || 30;
+  return {
+    by: newest.by, latest: newest.updated, changed,
+    whenText: checkedLater ? `Numbers last changed ${shortTime(changed)} (${ago(changed)}) · checked ${shortTime(newest.updated)}`
+      : lastUpdated(newest.updated),
+    why: g.bars[0].why || '', whyAt: g.bars[0].why_at,
+    every: mins !== 30 && g.bars[0].every_by ? (mins < 60 ? `${mins} min` : `${+(mins / 60).toFixed(1)}h`) : '',
+    everyBy: g.bars[0].every_by,
+  };
+}
+
 // "Last updated 3:42 PM (5m ago)": the clock time, with a date when it wasn't today.
 const lastUpdated = iso => `Last updated ${shortTime(iso)} (${ago(iso)})`;
 // "↑ 0.42% (+2 done) in 2h", against the group as it was then.
@@ -4123,12 +4141,17 @@ function groupLine(g, seen, inPanel) {
     parts.push(`${done} of ${g.bars.length} done`, `${pctText(overall)} overall`);
     if (n) parts.push(`${n} moved since you looked`);
   }
-  if (tr && !inPanel) parts.push(trendText(overall, done, tr));  // the panel has the full then-vs-now table  // how far it went in the last couple of hours
-  parts.push(inPanel ? shortTime(latest) : lastUpdated(latest));
+  const info = groupInfo(g);
+  if (info.why) parts.push(`⏳ ${info.why}`);  // why the numbers haven't moved, in the computer's words
+  if (tr && !inPanel) parts.push(trendText(overall, done, tr));  // how far it went in the last couple of hours (the panel has a table)
+  parts.push(inPanel ? shortTime(info.changed || latest) : info.whenText);
+  if (info.every && !inPanel) parts.push(`updates every ${info.every}`);
   sum.textContent = parts.join(' · ');
   const asked = g.bars.reduce((t, b) => b.reminded && b.reminded > t ? b.reminded : t, '');
   if (asked && asked > latest) sum.textContent += ` · ⏰ asked to update ${shortTime(asked)}`;
   line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`
+    + `\n${info.whenText}` + (info.why ? `\nNot moved because: ${info.why} (${info.by}, ${shortTime(info.whyAt)})` : '')
+    + (info.every ? `\n${info.by} updates it every ${info.every} (set by ${info.everyBy}), so it isn't reminded sooner.` : '')
     + (asked && asked > latest ? `\nIt hadn't been updated for a while, so ${g.bars.find(b => b.updated === latest)?.by || 'its computer'} was asked to update it at ${shortTime(asked)}.` : '');
   line.append(name, barEl(pct(overall), done === g.bars.length), sum);
   line.addEventListener('click', () => openProgress(g.name));
@@ -4171,7 +4194,8 @@ function progRow(b, seen) {
     + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '') + (past ? `\n${past}` : '');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Take this bar off';
   x.addEventListener('click', () => clearProgress(b.group, b.name));
-  const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.updated);
+  const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.changed || b.updated);
+  when.title = `Numbers last changed ${shortTime(b.changed || b.updated)}; last sent ${shortTime(b.updated)}`;
   row.append(name, barEl(pct(b), b.done >= b.total), p, left, when, x);
   return row;
 }
@@ -4199,9 +4223,15 @@ function renderProgBox() {
     const sum = document.createElement('summary'); sum.appendChild(groupLine(g, seen, true)); d.appendChild(sum);
     sum.querySelector('.pgroup').replaceWith(sum.querySelector('.pgroup').cloneNode(true));  // no click-to-open inside the box
     const tools = document.createElement('div'); tools.className = 'gtools';
-    const newest = g.bars.reduce((t, b) => b.updated > t.updated ? b : t);
+    const newest = g.bars.reduce((t, b) => b.updated > t.updated ? b : t), info = groupInfo(g);
     tools.textContent = (g.topic ? `In # ${g.topic.name}` : 'In General') + ` · ${g.bars.length} bar${g.bars.length === 1 ? '' : 's'}`
-      + ` · ${lastUpdated(newest.updated)} by ${newest.by}`;
+      + ` · ${info.whenText} by ${newest.by}` + (info.every ? ` · updates every ${info.every} (set by ${info.everyBy})` : '');
+    let why = null;
+    if (info.why) {
+      why = document.createElement('div'); why.className = 'pwhy';
+      why.textContent = `⏳ Not moved because: ${info.why}`;
+      why.title = `${info.by} said this at ${shortTime(info.whyAt)}. It stays until the numbers move.`;
+    }
     const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear group';
     clear.title = 'Take every bar in this group off (the computers can add them again)';
     clear.addEventListener('click', () => clearProgress(g.name));
@@ -4214,6 +4244,7 @@ function renderProgBox() {
       catch (err) { $('progmsg').textContent = err.message; ask.disabled = false; }
     });
     tools.append(ask, clear); d.appendChild(tools);
+    if (why) d.appendChild(why);
     d.appendChild(historyBlock(g));
     d.addEventListener('toggle', () => { if (d.open) loadHistory(g.name); });
     if (d.open) loadHistory(g.name);

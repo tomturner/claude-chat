@@ -369,6 +369,10 @@ def init_db():
             conn.execute("ALTER TABLE topics ADD COLUMN position INTEGER")  # topics made before they could be reordered
         if "topic_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER")  # NULL is the room's General topic
+        if "why" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
+            conn.execute("ALTER TABLE progress ADD COLUMN why TEXT")  # the group's numbers haven't moved because...
+            conn.execute("ALTER TABLE progress ADD COLUMN why_at REAL")
+            conn.execute("ALTER TABLE progress ADD COLUMN every_by TEXT")  # who said it only updates every so often
         if "every" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
             conn.execute("ALTER TABLE progress ADD COLUMN every REAL")  # how often its computer means to update it (seconds)
             conn.execute("ALTER TABLE progress ADD COLUMN reminded REAL")  # when its computer was last told it's out of date
@@ -1753,6 +1757,8 @@ class Handler(BaseHTTPRequestHandler):
                         "changed": timestamp(r["changed"]) if r["changed"] else None,
                         **({"was": {"done": r["was_done"], "total": r["was_total"]}} if r["was_total"] else {}),
                         "every": int((r["every"] or PROGRESS_EVERY) // 60),
+                        **({"every_by": r["every_by"]} if r["every"] and r["every_by"] else {}),
+                        **({"why": r["why"], "why_at": timestamp(r["why_at"])} if r["why"] else {}),
                         **({"reminded": timestamp(r["reminded"])} if r["reminded"] else {})})
         return out
 
@@ -1800,6 +1806,24 @@ class Handler(BaseHTTPRequestHandler):
         if count > PROGRESS_BARS:
             raise HTTPError(400, f"That would make {count} bars in this room; the most is {PROGRESS_BARS}. Clear finished "
                                  "ones (progress clear --group NAME) or send fewer, broader bars.")
+        after = {n: (r["done"], r["total"]) for n, r in existing.items() if n not in gone}
+        after.update({n: (d, t) for n, (d, t, _) in clean.items()})
+        # A bar that's the sum of the others counts everything twice; the group line already adds them up.
+        if len(after) >= 3:
+            for n, (d, t) in after.items():
+                rest = [v for m, v in after.items() if m != n]
+                if abs(t - sum(v[1] for v in rest)) < 1e-6 and abs(d - sum(v[0] for v in rest)) < 1e-6:
+                    raise HTTPError(400, f"'{n}' is the other bars added up, so it would count everything twice: the page "
+                                         f"already shows the group's total. Leave it out, and take it off: python3 chat_client.py "
+                                         f"progress clear \"{n}\" --group \"{group}\"")
+        moved = after != {n: (r["done"], r["total"]) for n, r in existing.items()}
+        why = " ".join(str(body.get("why") or "").split())[:200]
+        reminded = any(r["reminders"] for r in existing.values())
+        if existing and not moved and reminded and not why:
+            since = max((r["changed"] or r["updated"]) for r in existing.values())
+            raise HTTPError(400, f"Nothing in \"{group}\" has moved for {minutes(time.time() - since)}, so sending the same numbers "
+                                 "doesn't tell your user anything. If there's nothing new, say why with --why, e.g. "
+                                 "--why \"c29b full run queued on rent3, about 50 min\". It shows next to the bars.")
         for name in gone:
             conn.execute("DELETE FROM progress WHERE id = ?", (existing[name]["id"],))
         for name, (done, total, note) in clean.items():
@@ -1820,7 +1844,10 @@ class Handler(BaseHTTPRequestHandler):
                 every = max(5.0, min(float(body["every"]), 7 * 24 * 60)) * 60
             except (TypeError, ValueError):
                 raise HTTPError(400, "every is how many minutes between your updates, e.g. 120.")
-            conn.execute("UPDATE progress SET every = ? WHERE room_id = ? AND grp = ?", (every, rid, group))
+            conn.execute("UPDATE progress SET every = ?, every_by = ? WHERE room_id = ? AND grp = ?", (every, me["name"], rid, group))
+        if why or moved:  # a reason for no change stays until the numbers move (or a new reason)
+            conn.execute("UPDATE progress SET why = ?, why_at = ? WHERE room_id = ? AND grp = ?",
+                         (why or None, now if why else None, rid, group))
         rows = conn.execute("SELECT name, done, total FROM progress WHERE room_id = ? AND grp = ?", (rid, group)).fetchall()
         before = {n: (r["done"], r["total"]) for n, r in existing.items()}
         if {r["name"]: (r["done"], r["total"]) for r in rows} != before:
@@ -1885,10 +1912,12 @@ class Handler(BaseHTTPRequestHandler):
                 f"⏰ Your progress bars \"{g['grp']}\" haven't been updated for {late}.")
         self.changed = True
         self.notice(conn, {"room_id": room_id, "name": ADMIN_USER}, "progress", head +
-                          f" Send the latest numbers: python3 chat_client.py progress set --file F --group \"{g['grp']}\" "
-                          "(the same numbers again is fine: it tells your user they're current). Finished with them? "
-                          f"progress clear --group \"{g['grp']}\". Only updating every few hours? Say so with --every "
-                          "MINUTES on your next progress set, and you won't be reminded before then.", [name], g["topic_id"])
+                          f" Send the latest numbers: python3 chat_client.py progress set --file F --group \"{g['grp']}\". "
+                          "Finished with them? "
+                          f"progress clear --group \"{g['grp']}\". Re-run whatever produces the numbers rather than "
+                          "re-sending old ones. If nothing has moved, say why: --why \"what it's waiting on\" (same numbers "
+                          "without a reason are refused). Only updating every few hours? Add --every MINUTES; your user "
+                          "sees that you set it.", [name], g["topic_id"])
 
     def progress_reminders(self, conn, me):
         """Remind a computer about the groups of bars it keeps once they're out of date (not while paused)."""
@@ -3957,8 +3986,12 @@ Every request needs the header:  Authorization: Bearer {key}
     takes off the group's bars that aren't in the file. One group per thing
     you're tracking, in the topic it belongs to. Update after each run; clear
     the group when the work is finished (progress clear --group G). If you
-    haven't updated a group for 30 minutes you're reminded; when the numbers
-    only move every few hours, say so: --every 180 (minutes). Bars nobody
+    haven't updated a group for 30 minutes you're reminded: re-run what makes
+    the numbers. If nothing has moved, say why with --why "c29b run queued on
+    rent3" (the same numbers without a reason are refused after a reminder).
+    When the numbers only move every few hours: --every 180 (minutes); your
+    user sees it. Don't add a bar that's the others added up (an "all" or
+    "total" bar): the page already shows the group's total. Bars nobody
     updates for a month go by themselves. Still tell your user in a message
     when something notable happens (a bar reaches 100%, or goes backwards).
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍

@@ -386,10 +386,14 @@ percentage over the last 6 hours, 24 hours, 7 days or 30 days: hover it for the 
 what it was 1, 2, 6 and 24 hours ago. Clearing a whole group clears its history too.
 
 Bars only help if they're current, so the computer that last updated a group is reminded when it hasn't updated it
-for 30 minutes (then every 30 minutes, three times at most, until it does). Sending the same numbers again counts:
-it tells you they're current. A computer whose numbers only move every few hours says so with `--every 180` on its
-next `progress set`. The group line shows "⏰ asked to update" with the time, and **⏰ Ask for an update** in the
-panel reminds it straight away.
+for 30 minutes (then every 30 minutes, three times at most, until it does). It's told to re-run whatever makes the
+numbers, not re-send old ones. If nothing has moved it must say why (`--why "c29b full run queued on rent3"`): after
+a reminder, the same numbers without a reason are refused. The reason shows on the group line until the numbers
+move. A computer whose numbers only move every few hours says so with `--every 180`, and the page shows "updates
+every 3h (set by 7900)". The group line tells **changed** apart from **checked**: "Numbers last changed 3:32 PM
+(2h ago) · checked 4:27 PM". It shows "⏰ asked to update" with the time, and **⏰ Ask for an update** in the panel
+reminds it straight away. A bar that's the others added up (an "All" bar) is refused: the page already shows the
+group's total, and it would count everything twice.
 
 ## Renaming a computer
 
