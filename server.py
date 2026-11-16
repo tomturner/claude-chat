@@ -258,6 +258,18 @@ CREATE TABLE IF NOT EXISTS progress (    -- progress bars a room's computers kee
     was_total REAL,
     UNIQUE (room_id, grp, name)
 );
+CREATE TABLE IF NOT EXISTS progress_snaps (  -- a group's totals each time its numbers moved: its history
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL,
+    grp TEXT NOT NULL,
+    at REAL NOT NULL,
+    done REAL NOT NULL,                 -- the group's bars added up (each counted up to its total)
+    total REAL NOT NULL,
+    complete INTEGER NOT NULL,          -- bars at 100%
+    bars INTEGER NOT NULL,
+    detail TEXT                         -- {"c23": [done, total], ...} at that moment
+);
+CREATE INDEX IF NOT EXISTS progress_snaps_grp ON progress_snaps(room_id, grp, at);
 CREATE TABLE IF NOT EXISTS topic_seen (
     member_key TEXT NOT NULL REFERENCES members(key),
     topic_id INTEGER NOT NULL,          -- 0 is General
@@ -1257,6 +1269,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM topic_seen WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM topics WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM progress WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM progress_snaps WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
@@ -1430,6 +1443,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_progress(conn, self.member(conn))
             case ("POST", ["progress"]):
                 self.set_progress(conn, self.member(conn))
+            case ("GET", ["progress", "history"]):
+                self.progress_history(conn, self.member(conn))
             case ("POST", ["progress", "nudge"]):
                 self.nudge_progress(conn, self.member(conn))
             case ("POST", ["progress", "clear"]):
@@ -1720,6 +1735,8 @@ class Handler(BaseHTTPRequestHandler):
     def progress_rows(self, conn, me):
         """The room's bars me can see (bars in a topic only for its computers), dropping ones nobody's touched in a month."""
         conn.execute("DELETE FROM progress WHERE room_id = ? AND updated < ?", (me["room_id"], time.time() - PROGRESS_EXPIRE))
+        conn.execute("DELETE FROM progress_snaps WHERE room_id = ? AND (at < ? OR grp NOT IN (SELECT grp FROM progress WHERE room_id = ?))",
+                     (me["room_id"], time.time() - PROGRESS_EXPIRE, me["room_id"]))
         topics = self.topic_rows(conn, me["room_id"])
         return [r for r in conn.execute("SELECT * FROM progress WHERE room_id = ? ORDER BY grp, name", (me["room_id"],))
                 if r["topic_id"] is None or (r["topic_id"] in topics and self.in_topic(topics[r["topic_id"]], me))]
@@ -1804,10 +1821,51 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 raise HTTPError(400, "every is how many minutes between your updates, e.g. 120.")
             conn.execute("UPDATE progress SET every = ? WHERE room_id = ? AND grp = ?", (every, rid, group))
-        rows = conn.execute("SELECT done, total FROM progress WHERE room_id = ? AND grp = ?", (rid, group)).fetchall()
+        rows = conn.execute("SELECT name, done, total FROM progress WHERE room_id = ? AND grp = ?", (rid, group)).fetchall()
+        before = {n: (r["done"], r["total"]) for n, r in existing.items()}
+        if {r["name"]: (r["done"], r["total"]) for r in rows} != before:
+            self.progress_snapshot(conn, rid, group, rows, now)
         topic = conn.execute("SELECT name FROM topics WHERE id = ?", (topic_id,)).fetchone() if topic_id else None
         self.send_json({"group": group, "topic": topic["name"] if topic else "General", "set": len(clean),
                         "removed": gone, "bars": len(rows), "complete": sum(1 for r in rows if r["done"] >= r["total"])})
+
+    def progress_snapshot(self, conn, room_id, group, rows, now):
+        """Remember the group as it is now, for its history (only when its numbers moved)."""
+        conn.execute("INSERT INTO progress_snaps (room_id, grp, at, done, total, complete, bars, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (room_id, group, now, sum(min(r["done"], r["total"]) for r in rows), sum(r["total"] for r in rows),
+                      sum(1 for r in rows if r["done"] >= r["total"]), len(rows),
+                      json.dumps({r["name"]: [r["done"], r["total"]] for r in rows})))
+        conn.execute("DELETE FROM progress_snaps WHERE room_id = ? AND grp = ? AND (at < ? OR id NOT IN (SELECT id FROM "
+                     "progress_snaps WHERE room_id = ? AND grp = ? ORDER BY at DESC LIMIT ?))",
+                     (room_id, group, now - PROGRESS_EXPIRE, room_id, group, PROGRESS_HISTORY))
+
+    def progress_trends(self, conn, me, bars):
+        """For each group you can see: its totals about TREND_HOURS ago (the last snapshot by then), for "↑ 0.4% in 2h"."""
+        out, since = {}, time.time() - TREND_HOURS * 3600
+        for group in {b["group"] for b in bars}:
+            r = conn.execute("SELECT * FROM progress_snaps WHERE room_id = ? AND grp = ? AND at <= ? ORDER BY at DESC LIMIT 1",
+                             (me["room_id"], group, since)).fetchone()
+            if r is not None:
+                out[group] = {"hours": TREND_HOURS, "done": r["done"], "total": r["total"], "complete": r["complete"]}
+        return out
+
+    def progress_history(self, conn, me):
+        """?group=NAME&hours=24: the group's snapshots in that window, plus the one before it (where it started)."""
+        group = " ".join(self.query.get("group", "").split())
+        if not any(b["grp"] == group for b in self.progress_rows(conn, me)):
+            raise HTTPError(404, f"No bars called '{group}' that you can see.")
+        try:
+            hours = min(max(float(self.query.get("hours") or 24), 1), PROGRESS_EXPIRE / 3600)
+        except ValueError:
+            raise HTTPError(400, "hours must be a number.")
+        since = time.time() - hours * 3600
+        rows = conn.execute("SELECT * FROM progress_snaps WHERE room_id = ? AND grp = ? AND at >= ? ORDER BY at",
+                            (me["room_id"], group, since)).fetchall()
+        start = conn.execute("SELECT * FROM progress_snaps WHERE room_id = ? AND grp = ? AND at < ? ORDER BY at DESC LIMIT 1",
+                             (me["room_id"], group, since)).fetchone()
+        self.send_json({"group": group, "hours": hours, "points": [
+            {"at": timestamp(r["at"]), "done": r["done"], "total": r["total"], "complete": r["complete"], "bars": r["bars"],
+             "detail": json.loads(r["detail"] or "{}")} for r in ([start] if start else []) + list(rows)]})
 
     def progress_owners(self, conn, room_id):
         """Each group: who updated it last, when, how often it should be, and its reminders so far."""
@@ -1870,6 +1928,11 @@ class Handler(BaseHTTPRequestHandler):
         if not rows:
             raise HTTPError(404, f"No bars like that in '{group}'.")
         conn.executemany("DELETE FROM progress WHERE id = ?", [(r["id"],) for r in rows])
+        left = conn.execute("SELECT name, done, total FROM progress WHERE room_id = ? AND grp = ?", (me["room_id"], group)).fetchall()
+        if left:
+            self.progress_snapshot(conn, me["room_id"], group, left, time.time())
+        else:  # the whole group went: so does its history
+            conn.execute("DELETE FROM progress_snaps WHERE room_id = ? AND grp = ?", (me["room_id"], group))
         self.send_json({"cleared": len(rows), "group": group})
 
     def find_topic(self, conn, me, ref):
@@ -2977,7 +3040,8 @@ class Handler(BaseHTTPRequestHandler):
             "redirects": {a["name"]: a["redirect_to"] for a in self.agents(conn, me) if a["redirect_to"]},
             "report_topics": {a["name"]: a["report_topic"] for a in self.agents(conn, me) if a["report_topic"]},
             "report_topic": home["name"] if home else None,
-            **({"progress": self.progress_json(conn, me)} if me["human"] else {}),
+            **({"progress": (bars := self.progress_json(conn, me)), "progress_trends": self.progress_trends(conn, me, bars)}
+               if me["human"] else {}),
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
@@ -3643,6 +3707,8 @@ def ends_with_question(text):
 
 PROGRESS_BARS, PROGRESS_GROUPS = 500, 20  # the most bars, and groups of them, one room can have
 PROGRESS_EXPIRE = 30 * 86400  # a bar nobody has set for this long goes
+TREND_HOURS = 2  # the group line says how far it moved in this long
+PROGRESS_HISTORY = 2000  # snapshots kept per group (as well as only PROGRESS_EXPIRE of them)
 PROGRESS_EVERY = 1800  # a group not updated for this long (unless its computer said otherwise): remind that computer
 PROGRESS_REMINDERS = 3  # at most this many reminders, PROGRESS_EVERY apart, until it's updated again
 WAITING_FOR = 12 * 3600  # your user's unanswered messages older than this no longer steer where answers go

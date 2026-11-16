@@ -379,6 +379,12 @@ since you last looked first (with what they were), then the furthest from done; 
 to the bottom, and after a month it goes by itself. **Clear group**, or ✕ on a bar, takes bars off. A room can have
 up to 500 bars in 20 groups.
 
+Each group keeps its history (every time its numbers moved, for 30 days), so you can see how it's going. The group
+line says how far it moved in the last two hours ("↑ 0.34% (+2 done) in 2h"). Open a group in the panel for a
+then-vs-now table (now, 1h, 2h, 6h, 24h and 7 days ago, with the difference each time) and a line of its overall
+percentage over the last 6 hours, 24 hours, 7 days or 30 days: hover it for the value at any moment. Hover a bar for
+what it was 1, 2, 6 and 24 hours ago. Clearing a whole group clears its history too.
+
 Bars only help if they're current, so the computer that last updated a group is reminded when it hasn't updated it
 for 30 minutes (then every 30 minutes, three times at most, until it does). Sending the same numbers again counts:
 it tells you they're current. A computer whose numbers only move every few hours says so with `--every 180` on its
@@ -602,6 +608,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/ui/rooms/<room>/members/<name>/topic` | Browser only: `{"topic": id}` sends that computer's updates for you to a topic (`null` undoes it); shown in `/me` as `report_topics` |
 | GET | `/progress` | The room's progress bars you can see. Your user's `/me` carries them as `progress` |
 | POST | `/progress` | `{"group": "Corpora", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}], "replace": true, "every": 180}`, or one bar with `name`, `done`, `total`. Setting a bar again moves it |
+| GET | `/progress/history?group=G&hours=24` | The group's snapshots in that window (and the one before it), each with its totals and every bar's numbers. Your user's `/me` has `progress_trends`: each group 2 hours ago |
 | POST | `/progress/nudge` | Browser only: `{"group": "Corpora"}` reminds the computer that keeps it to update it, now |
 | POST | `/progress/clear` | `{"group": "Corpora"}` takes a group off; with `"name"` just that bar |
 | GET | `/ui/rooms/<room>/members/<name>/key` | Browser only: that computer's key, for **Reconnect** |

@@ -435,6 +435,25 @@
   .prow.stale { opacity: .5; }
   .prow .x { border: 0; background: none; padding: 0; color: var(--muted); visibility: hidden; }
   .prow:hover .x { visibility: visible; }
+  .phist { margin: 2px 4px 10px; display: grid; gap: 6px; }
+  .pcompare { border-collapse: collapse; font-size: 12px; width: 100%; font-variant-numeric: tabular-nums; }
+  .pcompare th { font-weight: 500; color: var(--muted); text-align: left; padding: 0 8px 2px 0; }
+  .pcompare td { padding: 0 8px 0 0; white-space: nowrap; }
+  .pcompare td.v { font-size: 14px; font-weight: 600; }
+  .prange { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .prange button { font-size: 12px; padding: 0 8px; border-radius: 999px; }
+  .prange button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pchart { position: relative; }
+  .pchart svg { width: 100%; height: auto; display: block; touch-action: none; }
+  .pchart .grid { stroke: var(--line); stroke-width: 1; }
+  .pchart .axis { fill: var(--muted); font-size: 11px; }
+  .pchart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .pchart .end, .pchart .dotc { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+  .pchart .cross { stroke: var(--muted); stroke-width: 1; }
+  .pchart .hidden { display: none; }
+  .ptip { position: absolute; top: 0; width: 150px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; pointer-events: none; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+  .ptip b { font-size: 14px; }
+  @media (max-width: 640px) { .pcompare th:nth-child(n+5), .pcompare td:nth-child(n+5) { display: none; } }
   #proglist details.done > summary { font-size: 13px; color: #2e9e5b; padding: 4px; cursor: pointer; }
   @media (max-width: 640px) {
     .prow { grid-template-columns: minmax(50px, 90px) 1fr 60px 22px; }
@@ -4061,6 +4080,13 @@ function pctText(b) {
 const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
 // "Last updated 3:42 PM (5m ago)": the clock time, with a date when it wasn't today.
 const lastUpdated = iso => `Last updated ${shortTime(iso)} (${ago(iso)})`;
+// "↑ 0.42% (+2 done) in 2h", against the group as it was then.
+function trendText(now, doneNow, then) {
+  const d = pct(now) - pct(then), more = doneNow - then.complete, h = then.hours;
+  if (Math.abs(d) < 0.005 && !more) return `no change in ${h}h`;
+  const arrow = d > 0 ? '↑' : d < 0 ? '↓' : '';
+  return `${arrow} ${Math.abs(d).toFixed(2)}%` + (more ? ` (${more > 0 ? '+' : ''}${more} done)` : '') + ` in ${h}h`;
+}
 const moved = (b, seen) => b.changed && new Date(b.changed).getTime() > seen && b.was;
 
 function progGroups(bars) {
@@ -4085,14 +4111,21 @@ function groupLine(g, seen, inPanel) {
   const overall = { done: got, total };
   const n = g.bars.filter(b => moved(b, seen)).length;
   const latest = g.bars.reduce((t, b) => b.updated > t ? b.updated : t, '');
+  const tr = (state.me?.progress_trends || {})[g.name];
+  const parts = [];
   if (g.bars.length === 1) {
     const b = g.bars[0];
     name.textContent = g.name === b.name ? b.name : `${g.name}: ${b.name}`;
-    sum.textContent = `${fmtNum(b.done)} of ${fmtNum(b.total)} · ${pctText(b)}` + (n ? ' · moved' : '') + ` · ${inPanel ? shortTime(latest) : lastUpdated(latest)}`;
+    parts.push(`${fmtNum(b.done)} of ${fmtNum(b.total)}`, pctText(b));
+    if (n) parts.push('moved');
   } else {
     name.textContent = g.name;
-    sum.textContent = `${done} of ${g.bars.length} done · ${pctText(overall)} overall` + (n ? ` · ${n} moved since you looked` : '') + ` · ${inPanel ? shortTime(latest) : lastUpdated(latest)}`;
+    parts.push(`${done} of ${g.bars.length} done`, `${pctText(overall)} overall`);
+    if (n) parts.push(`${n} moved since you looked`);
   }
+  if (tr && !inPanel) parts.push(trendText(overall, done, tr));  // the panel has the full then-vs-now table  // how far it went in the last couple of hours
+  parts.push(inPanel ? shortTime(latest) : lastUpdated(latest));
+  sum.textContent = parts.join(' · ');
   const asked = g.bars.reduce((t, b) => b.reminded && b.reminded > t ? b.reminded : t, '');
   if (asked && asked > latest) sum.textContent += ` · ⏰ asked to update ${shortTime(asked)}`;
   line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`
@@ -4133,8 +4166,9 @@ function progRow(b, seen) {
     const was = document.createElement('b'); was.textContent = `${pctText(b.was)} → ${pctText(b)}`; left.append(was, ' ');
   }
   left.append(short > 0 ? `${fmtNum(short)} left` : '✓');
+  const past = barPast(b);
   row.title = `${b.name}: ${fmtNum(b.done)} of ${fmtNum(b.total)}. Set by ${b.by} ${ago(b.updated)}`
-    + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '');
+    + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '') + (past ? `\n${past}` : '');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Take this bar off';
   x.addEventListener('click', () => clearProgress(b.group, b.name));
   const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.updated);
@@ -4180,6 +4214,9 @@ function renderProgBox() {
       catch (err) { $('progmsg').textContent = err.message; ask.disabled = false; }
     });
     tools.append(ask, clear); d.appendChild(tools);
+    d.appendChild(historyBlock(g));
+    d.addEventListener('toggle', () => { if (d.open) loadHistory(g.name); });
+    if (d.open) loadHistory(g.name);
     const bars = g.bars.filter(b => !filter || b.name.toLowerCase().includes(filter));
     // Ones that just finished stay on show until you've looked; then they fold away with the rest.
     const folded = b => b.done >= b.total && !moved(b, seen);
@@ -4195,6 +4232,127 @@ function renderProgBox() {
     if (filter && !bars.length) continue;
     list.appendChild(d);
   }
+}
+
+// ---- a group's history: how it stood 1h, 2h, 6h... ago, and its overall % over time ----
+
+state.progHist = {};  // group -> {points, at, hours, loading}
+const RANGES = [[6, '6h'], [24, '24h'], [168, '7 days'], [720, '30 days']];
+const COMPARE = [[1, '1h ago'], [2, '2h ago'], [6, '6h ago'], [24, '24h ago'], [168, '7 days ago']];
+
+async function loadHistory(group, force) {
+  const h = state.progHist[group] || (state.progHist[group] = { range: 24 });
+  const want = Math.max(168, h.range);
+  if (h.loading || (!force && h.points && h.hours >= want && Date.now() - h.at < 60000)) return;
+  h.loading = true;
+  try {
+    const r = await keyed('/progress/history?' + new URLSearchParams({ group, hours: String(want) }));
+    Object.assign(h, { points: r.points, hours: want, at: Date.now() });
+  } catch (e) { h.error = e.message; }
+  h.loading = false;
+  if ($('progbox').open) renderProgBox();
+}
+
+// The group as it stood at time t (ms): the last snapshot by then, or null if the history doesn't go back that far.
+function standing(points, t) {
+  let at = null;
+  for (const p of points) { if (new Date(p.at).getTime() <= t) at = p; else break; }
+  return at;
+}
+
+function barPast(b) {
+  const pts = state.progHist[b.group]?.points;
+  if (!pts) return '';
+  const out = [];
+  for (const [h, label] of COMPARE.slice(0, 4)) {
+    const p = standing(pts, Date.now() - h * 3600000);
+    const v = p?.detail?.[b.name];
+    if (v) out.push(`${label}: ${pctText({ done: v[0], total: v[1] })}`);
+  }
+  return out.join(' · ');
+}
+
+function historyBlock(g) {
+  const box = document.createElement('div'); box.className = 'phist';
+  const h = state.progHist[g.name];
+  if (!h?.points) { box.textContent = h?.error ? 'History: ' + h.error : 'Loading history…'; box.classList.add('muted'); return box; }
+  const done = g.bars.filter(b => b.done >= b.total).length;
+  const total = g.bars.reduce((t, b) => t + b.total, 0), got = g.bars.reduce((t, b) => t + Math.min(b.done, b.total), 0);
+  const now = { done: got, total, complete: done, bars: g.bars.length, at: new Date().toISOString() };
+  // Then vs now: the table view of the chart, and the quick answer to "what was it an hour ago?"
+  const table = document.createElement('table'); table.className = 'pcompare';
+  const head = table.insertRow(), vals = table.insertRow(), diffs = table.insertRow();
+  const cell = (row, text, cls) => { const c = row.insertCell(); c.textContent = text; if (cls) c.className = cls; return c; };
+  cell(head, 'Now'); cell(vals, pctText(now), 'v'); cell(diffs, `${done} of ${g.bars.length} done`, 'muted');
+  for (const [hours, label] of COMPARE) {
+    const p = standing(h.points, Date.now() - hours * 3600000);
+    cell(head, label);
+    if (!p) { cell(vals, '—', 'muted'); cell(diffs, 'no history yet', 'muted'); continue; }
+    cell(vals, pctText(p), 'v');
+    const d = pct(now) - pct(p), more = done - p.complete;
+    cell(diffs, (Math.abs(d) < 0.005 ? 'same' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}%`) + (more ? `, ${more > 0 ? '+' : ''}${more} done` : ''), 'muted');
+  }
+  for (const c of head.cells) c.outerHTML = `<th>${c.textContent}</th>`;
+  // Range picker and the line.
+  const bar = document.createElement('div'); bar.className = 'prange';
+  bar.append('Overall % over the last');
+  for (const [hours, label] of RANGES) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+    b.className = h.range === hours ? 'on' : '';
+    b.addEventListener('click', e => { e.preventDefault(); h.range = hours; if (hours > (h.hours || 0)) loadHistory(g.name, true); else renderProgBox(); });
+    bar.appendChild(b);
+  }
+  box.append(table, bar, historyChart(h.points, now, h.range));
+  return box;
+}
+
+function historyChart(points, now, rangeHours) {
+  const W = 640, H = 130, L = 46, R = 10, T = 8, B = 20;
+  const end = Date.now(), start = end - rangeHours * 3600000;
+  // Steps: the value holds until the next change. Start from where it stood at the window's start.
+  const first = standing(points, start);
+  const pts = [...(first ? [{ ...first, at: new Date(start).toISOString() }] : []),
+    ...points.filter(p => new Date(p.at).getTime() > start), now].map(p => ({ t: new Date(p.at).getTime(), v: pct(p), p }));
+  const wrap = document.createElement('div'); wrap.className = 'pchart';
+  if (pts.length < 2) { wrap.innerHTML = '<div class="muted">Not enough history yet: it builds up as the numbers change.</div>'; return wrap; }
+  let lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v));
+  if (hi - lo < 0.1) { lo = Math.max(0, hi - 0.1); }  // a flat line still gets a sensible scale
+  const pad = (hi - lo) * 0.1; lo = Math.max(0, lo - pad); hi = Math.min(100, hi + pad);
+  const x = t => L + (t - start) / (end - start) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  let d = '';
+  pts.forEach((p, i) => { d += i ? ` H${x(p.t).toFixed(1)} V${y(p.v).toFixed(1)}` : `M${x(Math.max(p.t, start)).toFixed(1)} ${y(p.v).toFixed(1)}`; });
+  const fmtAxis = v => (hi - lo < 2 ? v.toFixed(2) : v.toFixed(1)) + '%';
+  const tick = t => new Date(t).toLocaleString([], rangeHours > 24 ? { day: 'numeric', month: 'short' } : { hour: '2-digit', minute: '2-digit' });
+  const last = pts[pts.length - 1];
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Overall percentage over the last ${rangeHours} hours">
+    <line class="grid" x1="${L}" x2="${W - R}" y1="${y(hi)}" y2="${y(hi)}"/><line class="grid" x1="${L}" x2="${W - R}" y1="${y(lo)}" y2="${y(lo)}"/>
+    <text class="axis" x="${L - 6}" y="${y(hi) + 4}" text-anchor="end">${fmtAxis(hi)}</text>
+    <text class="axis" x="${L - 6}" y="${y(lo) + 4}" text-anchor="end">${fmtAxis(lo)}</text>
+    <text class="axis" x="${L}" y="${H - 4}">${tick(start)}</text><text class="axis" x="${W - R}" y="${H - 4}" text-anchor="end">now</text>
+    <path class="line" d="${d}"/>
+    <circle class="end" cx="${x(last.t)}" cy="${y(last.v)}" r="4"/>
+    <line class="cross hidden" y1="${T}" y2="${H - B}"/><circle class="dotc hidden" r="4"/>
+  </svg><div class="ptip hidden"></div>`;
+  const svg = wrap.querySelector('svg'), cross = svg.querySelector('.cross'), dot = svg.querySelector('.dotc'), tip = wrap.querySelector('.ptip');
+  const show = ev => {
+    const r = svg.getBoundingClientRect();
+    const vx = (ev.clientX - r.left) / r.width * W;
+    if (vx < L || vx > W - R) return hide();
+    const t = start + (vx - L) / (W - L - R) * (end - start);
+    let at = pts[0]; for (const p of pts) { if (p.t <= t) at = p; else break; }
+    cross.setAttribute('x1', vx); cross.setAttribute('x2', vx); dot.setAttribute('cx', vx); dot.setAttribute('cy', y(at.v));
+    cross.classList.remove('hidden'); dot.classList.remove('hidden');
+    tip.replaceChildren();
+    const v = document.createElement('b'); v.textContent = pctText(at.p);
+    tip.append(v, ` · ${at.p.complete} of ${at.p.bars} done`, document.createElement('br'),
+      new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }));
+    tip.classList.remove('hidden');
+    const px = (vx / W) * r.width;
+    tip.style.left = Math.min(Math.max(px - 70, 0), r.width - 150) + 'px';
+  };
+  const hide = () => { cross.classList.add('hidden'); dot.classList.add('hidden'); tip.classList.add('hidden'); };
+  svg.addEventListener('pointermove', show); svg.addEventListener('pointerleave', hide);
+  return wrap;
 }
 
 function openProgress(group) {
