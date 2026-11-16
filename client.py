@@ -88,6 +88,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: your user's messages show "↳ follows [ID]": the message before it in that topic, i.e. what they're carrying on from.
 # new: a message to your user ending in a question is pinned for them as a question (Yes/No if yes-or-no); --not-question opts out.
 # new: write messages to skim: first line the news, then "- " bullets, **bold** key numbers; send line breaks with send --file - <<'EOF'. "edit ID --file -" too.
 # new: your user can give you an updates topic: then sends without --topic go there, unless they @name computers (General). "topics" shows it.
@@ -376,6 +377,9 @@ def show(messages, receipts=False):
                 print(f"    FOLLOW-UP to their message [{r['id']}] (it adds to that one): {what}")
             else:
                 print(f"    in reply to [{r['id']}] {r.get('from', '?')}: {what}")
+        if m.get("follows"):
+            f = m["follows"]
+            print(f"    ↳ follows [{f['id']}] {f['from']}: {f['text']!r}  (what this carries on from; answer with --reply {m['id']})")
         if "file" in m:
             f = m["file"]
             print(f"    file: {f['name']} ({f['size']} bytes)  ->  download {f['id']}")

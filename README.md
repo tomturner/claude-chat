@@ -340,13 +340,18 @@ guesswork. `topics` lists the ones they're in, and `history --topic NAME` reads 
 (an @name still reaches a computer, even one outside the topic). Adding a computer later gives it the topic's new
 messages, not its older ones. Tasks, timetables and documents stay room-wide.
 
+You don't have to reply to a particular message to carry on in a topic. When you just type, the computer gets your
+message with the one before it in that topic (`↳ follows [55] pc: "Shall I store it per user?"`), so "yes, do
+that" means the right thing even if it's been busy in other topics.
+
 ### A computer's updates topic
 
 Want one computer's updates for you always in one topic, say the testing computer's "updated the stack" notes in
 **Testing**? In **⚙ Room**, set "*name*'s updates for you go in" to that topic. From then on anything it sends,
 uploads or asks without `--topic` goes there, unless it @names other computers: that's talk between computers,
 and goes in General. A reply still goes in the topic of what it answers, and `--topic NAME` still sends anywhere.
-If the topic is only for some computers, it's added to it. It's told, and `topics` shows it. Set it back to "wherever
+An answer to a message of yours it hasn't answered yet goes where you said it, not in the updates topic (if you're
+waiting on it in two topics, it has to say which). If the topic is only for some computers, it's added to it. It's told, and `topics` shows it. Set it back to "wherever
 it says" to undo it; taking the computer out of that topic also undoes it, and while the topic is closed it's ignored.
 
 ## Renaming a computer

@@ -789,6 +789,7 @@ class ClientGone(Exception):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ClaudeChat/1.0"
+    topic_note = None  # set by message_topic when it routed a message somewhere the sender should hear about
 
     # ---- plumbing ----
 
@@ -1706,6 +1707,7 @@ class Handler(BaseHTTPRequestHandler):
         topic must say which (no guessing: a computer working on several subjects at once got it wrong); one
         that isn't in any, and the user's page, default to General. `to` is the recipients JSON from @names.
         The topic row, or None for General."""
+        self.topic_note = None
         if original is not None:
             topic = conn.execute("SELECT * FROM topics WHERE id = ?", (original["topic_id"],)).fetchone() \
                 if original["topic_id"] else None
@@ -1718,17 +1720,38 @@ class Handler(BaseHTTPRequestHandler):
         if me["human"]:
             return None
         home = self.report_topic(conn, me)
+        waiting = self.waiting_answers(conn, me)
         if home is not None:
-            computers = {r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0",
-                                                         (me["room_id"],))}
-            return None if any(n in computers for n in json.loads(to or "[]")) else home
+            if self.for_computers(conn, me, to):
+                return None
+            places = {m["topic_id"] for m in waiting}
+            if len(places) > 1:
+                raise HTTPError(400, "Your user is waiting for answers in more than one topic, so say which this is for: "
+                                     + self.waiting_list(conn, me, waiting) + ". Answer with --reply ID (or name the topic: "
+                                     "--topic NAME).")
+            if places:  # an answer to what your user just said goes where they said it, not in the updates topic
+                m = waiting[-1]
+                topic = conn.execute("SELECT * FROM topics WHERE id = ?", (m["topic_id"],)).fetchone() if m["topic_id"] else None
+                if topic is None or not topic["closed"]:
+                    self.topic_note = (f"It went in {self.topic_label(topic)}, where your user's message [{m['id']}] is "
+                                       f"waiting for an answer. Next time answer with --reply {m['id']}.")
+                    return topic
+            return home
         mine = [t["name"] for t in conn.execute(f"SELECT * FROM topics WHERE room_id = ? AND closed IS NULL ORDER BY {TOPIC_ORDER}",
                                                 (me["room_id"],)) if self.in_topic(t, me)]
         if mine:
             raise HTTPError(400, "Say which topic this is for, so it goes in the right conversation: add --topic NAME "
                                  f"(one of: General, {', '.join(mine)}). Answering a message? Use --reply ID instead: "
-                                 "the answer goes in that message's topic.")
+                                 "the answer goes in that message's topic."
+                                 + (" Waiting for your answer: " + self.waiting_list(conn, me, waiting) + "." if waiting else ""))
         return None
+
+    def topic_label(self, topic):
+        return f"the topic '{topic['name']}'" if topic is not None else "General"
+
+    def waiting_list(self, conn, me, waiting):
+        topics = self.topic_rows(conn, me["room_id"])
+        return "; ".join(f"[{m['id']}] in {self.topic_label(topics.get(m['topic_id']))}: {gist(m, 80)!r}" for m in waiting[-5:])
 
     def report_topic(self, conn, me):
         """The open topic this computer's updates for the user go in, if the user chose one and it's still in it."""
@@ -2791,6 +2814,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.dumps(wanted) if wanted else None
 
     def post_message(self, conn, me):
+        self.topic_note = None
         self.writable(me)
         body = self.read_json()
         text = str(body.get("text", "")).strip()
@@ -2825,7 +2849,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"hint": WALL_OF_TEXT} if not me["human"] and wall_of_text(text, fmt) else {}),
-                        **({"question": True, "note": MADE_A_QUESTION.format(id=cur.lastrowid)} if question else {}),
+                        **({"question": True, "note": MADE_A_QUESTION.format(id=cur.lastrowid)} if question else
+                           {"note": self.topic_note} if self.topic_note else {}),
                         **({"reply_to": original["id"]} if original else {}),
                         **({"kind": kind} if kind else {}), **({"format": fmt} if fmt else {})}, 201)
 
@@ -2921,6 +2946,15 @@ class Handler(BaseHTTPRequestHandler):
                 reactions.setdefault(x["message_id"], {}).setdefault(x["emoji"], []).append(x["name"])
         topics = self.topic_rows(conn, me["room_id"])
         out = [message_dict(r, readers, times, answers, questions, quoted, me, reactions, topics) for r in rows]
+        if not me["human"]:
+            # Your user often carries on without replying to anything ("yes, do that"): say what came before
+            # in that topic, so the computer knows what it's continuing without having to remember.
+            humans = {r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 1", (me["room_id"],))}
+            for row, msg in zip(rows, out):
+                if row["sender"] in humans and needs_ack(row) and not row["in_reply_to"]:
+                    prev = self.previous_in_topic(conn, me, row)
+                    if prev is not None:
+                        msg["follows"] = {"id": prev["id"], "from": prev["sender"], "text": gist(prev)}
         acks = ack_states(conn, me["room_id"], rows)
         for msg in out:
             st = acks.get(msg["id"])
@@ -2931,6 +2965,30 @@ class Handler(BaseHTTPRequestHandler):
             elif me["name"] in st and st[me["name"]]["state"] in ("unseen", "seen"):
                 msg["ack"] = True  # from your user: react 👍 when you've read it
         return {"messages": out}
+
+    def previous_in_topic(self, conn, me, row):
+        """The message before this one in its topic (General too) that me could see: what it carries on from."""
+        for prev in conn.execute("SELECT * FROM messages WHERE room_id = ? AND id < ? AND topic_id IS ? AND deleted IS NULL "
+                                 "AND (kind IS NULL OR kind IN ('handover', 'handoff')) ORDER BY id DESC LIMIT 40",
+                                 (row["room_id"], row["id"], row["topic_id"])):
+            if can_see(prev, me):
+                return prev
+        return None
+
+    def waiting_answers(self, conn, me):
+        """Your user's messages to me that I've read and haven't said anything since (in any topic), oldest
+        first: what my next message is most likely answering. Once I've spoken, older ones count as dealt with,
+        since "go" or "thanks" often needs no answer. A 👍 doesn't count as saying anything."""
+        humans = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 1", (me["room_id"],))]
+        if not humans:
+            return []
+        mine = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_id = ? AND sender = ? AND deleted IS NULL "
+                            "AND (kind IS NULL OR kind IN ('handover', 'handoff'))", (me["room_id"], me["name"])).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM messages WHERE room_id = ? AND sender IN ({','.join('?' * len(humans))}) AND id > ? AND id <= ? "
+            "AND created > ? ORDER BY id", (me["room_id"], *humans, mine, me["last_seen_id"], time.time() - WAITING_FOR)).fetchall()
+        closed = {t["id"] for t in self.topic_rows(conn, me["room_id"]).values() if t["closed"]}
+        return [m for m in rows if needs_ack(m) and can_see(m, me) and m["topic_id"] not in closed]
 
     def reply_target(self, conn, me, reply_to):
         """The message being replied to, checked: in this room, visible to the replier, not deleted."""
@@ -3395,6 +3453,25 @@ def ends_with_question(text):
     return bool(lines) and lines[-1].strip().rstrip("*_`)\"' ").endswith("?")
 
 
+WAITING_FOR = 12 * 3600  # your user's unanswered messages older than this no longer steer where answers go
+
+
+def gist(row, limit=200):
+    """A message in a line: all of it if short, else its first and last lines (where the point and the ask usually are)."""
+    if row["file_id"] and not row["text"]:
+        return f"[file: {row['filename']}]"
+    lines = [l.strip() for l in (row["text"] or "").splitlines() if l.strip()]
+    if not lines:
+        return ""
+    one = " / ".join(lines)
+    if len(one) <= limit:
+        return one
+    first, last = lines[0], lines[-1]
+    if len(lines) == 1 or len(first) >= limit // 2:
+        return one[:limit - 1] + "…"
+    return first + " … " + (last if len(first) + len(last) + 3 <= limit else "…" + last[-(limit - len(first) - 4):])
+
+
 def wall_of_text(text, fmt):
     """A long markdown message with no line breaks: one block your user has to wade through."""
     return fmt is None and len(text) > 350 and "\n" not in text.strip()
@@ -3606,7 +3683,12 @@ Every request needs the header:  Authorization: Bearer {key}
     one. Your user can move a message to another topic; you're told when.
     Your user may give you an updates topic ("topics" shows it): then
     whatever you send without --topic goes there, unless it @names other
-    computers, which goes in General.
+    computers, which goes in General, or answers a message of theirs you
+    haven't answered yet, which goes where they said it.
+    Your user often carries on without replying to anything ("yes, do
+    that"). Their message then shows "↳ follows [ID] ...": the message
+    before it in that topic. That's what "that" means, whatever else you
+    were last doing. Answer it with --reply ID.
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
     ("react ID 👍"), before you start on it, so they know you've seen it.
     Then reply when you have an answer. Messages from your user that you've
