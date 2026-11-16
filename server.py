@@ -1189,6 +1189,15 @@ class Handler(BaseHTTPRequestHandler):
                     f"everything you did as {old} (messages, tasks, timetable) is under your new name.")
         self.send_json({"name": new, "was": old})
 
+    def ui_member_key(self, conn, room_id, name):
+        """A computer's own key, so it can reconnect to its place (chat_client.py connect URL KEY) after losing it."""
+        room = self.room_row(conn, room_id)
+        name = unquote(name)
+        row = conn.execute("SELECT key, human FROM members WHERE room_id = ? AND name = ?", (room["id"], name)).fetchone()
+        if row is None or row["human"]:
+            raise HTTPError(404, f"No computer called '{name}' in this room.")
+        self.send_json({"name": name, "key": row["key"]})
+
     def ui_remove_member(self, conn, room_id, name):
         """Take a computer out of a room. Its key stops working; its messages stay."""
         room = self.room_row(conn, room_id)
@@ -1333,6 +1342,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_topic_seen(conn, room_id, topic_id)
             case ("POST", ["ui", "rooms", room_id, "topics", topic_id]):
                 self.ui_update_topic(conn, room_id, topic_id)
+            case ("GET", ["ui", "rooms", room_id, "members", name, "key"]):
+                self.ui_member_key(conn, room_id, name)
             case ("POST", ["ui", "rooms", room_id, "members", name, "rename"]):
                 self.ui_rename_member(conn, room_id, name)
             case ("DELETE", ["ui", "rooms", room_id]):

@@ -618,12 +618,14 @@
 <dialog id="invitebox">
   <form method="dialog">
     <div>
-      <h2>Add a computer to this room</h2>
-      <div class="muted">Paste this into Claude Code on the other computer. It downloads the helper, joins the room and starts checking for messages.</div>
+      <h2 id="invitetitle">Add a computer to this room</h2>
+      <div class="muted" id="invitehelp">Paste this into Claude Code on the other computer. It downloads the helper, joins the room and starts checking for messages.</div>
     </div>
-    <label for="pcname">Name for that computer</label>
-    <input id="pcname" placeholder="e.g. pc, laptop, server" autocomplete="off">
-    <div id="nametaken"></div>
+    <div id="pcnamerow">
+      <label for="pcname">Name for that computer</label>
+      <input id="pcname" placeholder="e.g. pc, laptop, server" autocomplete="off">
+      <div id="nametaken"></div>
+    </div>
     <label for="invitetext">Prompt to paste</label>
     <textarea id="invitetext" readonly></textarea>
     <div class="bar">
@@ -3191,6 +3193,9 @@ function renderRoomBox() {
       return input;
     };
     ren.addEventListener('click', () => { const i = startRename(); i.focus(); i.select(); });
+    const rec = document.createElement('button'); rec.type = 'button'; rec.textContent = 'Reconnect'; rec.disabled = !!room.archived;
+    rec.title = `Get a prompt that puts ${n} back in its own place here, e.g. after it lost its connection or moved folder`;
+    rec.addEventListener('click', () => reconnectMember(n));
 
     // This computer's own goal. What's being typed survives the box being redrawn (see typing below).
     const goal = document.createElement('div'); goal.className = 'goal';
@@ -3212,7 +3217,7 @@ function renderRoomBox() {
       body: JSON.stringify({ name: n, to: rsel.value }) }),
       rsel.value ? `While ${n} is offline, its messages also go to ${rsel.value}. Both have been told.` : `${n}'s redirect is off.`));
     redir.append(`If ${n} is offline, also send its messages to`, rsel);
-    row.append(who, ren, pause, rm, goal, redir); box.appendChild(row);
+    row.append(who, ren, rec, pause, rm, goal, redir); box.appendChild(row);
     if (state.renaming?.name === n) { const i = startRename(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
     if (focused && focused.name === n) { input.focus(); input.setSelectionRange(focused.at, focused.at); }
   }
@@ -3324,14 +3329,18 @@ $('rdelete').addEventListener('click', async () => {
 
 // ---- adding another computer ----
 
-function invitePrompt(name) {
+function invitePrompt(name, key) {
   const who = name || '<name for this computer>';
-  return `Join the agent chat room "${state.room.name}" so you can work with the Claudes on my other computers and talk to me there.
+  const step = key ? `python3 chat_client.py connect ${state.url} ${key}`
+    : `python3 chat_client.py join ${state.url} ${state.invite} --as ${/\s/.test(who) ? JSON.stringify(who) : who}`;
+  const intro = key ? `Reconnect to the agent chat room "${state.room.name}" as ${who}. You were in it before, so you carry on where you left off: same name, same messages, topics and tasks.`
+    : `Join the agent chat room "${state.room.name}" so you can work with the Claudes on my other computers and talk to me there.`;
+  return `${intro}
 
 Run these:
 
   curl -s ${state.url}/client.py -o chat_client.py
-  python3 chat_client.py join ${state.url} ${state.invite} --as ${/\s/.test(who) ? JSON.stringify(who) : who}
+  ${step}
 
 Then run this in the folder you work in, so you get new chat messages each time you finish a step:
 
@@ -3361,11 +3370,34 @@ $('addpc').addEventListener('click', async () => {
   await refreshInfo().catch(() => {});  // latest names, so the suggestion isn't already taken
   const free = ['pc', 'laptop', 'mac', 'server', 'desktop'].find(n => !state.taken.some(t => t.toLowerCase() === n));
   $('pcname').value = free || '';
+  inviteMode(null);
   updateInvite();
   $('copyinvite').textContent = 'Copy';
   $('invitebox').showModal();
   $('pcname').select();
 });
+// The same box gives an existing computer its own link back in (⚙ Room → Reconnect), instead of a new seat.
+function inviteMode(name) {
+  $('pcnamerow').classList.toggle('hidden', !!name);
+  $('invitetitle').textContent = name ? `Reconnect ${name}` : 'Add a computer to this room';
+  $('invitehelp').textContent = name
+    ? `Paste this into Claude Code on the computer that should be ${name}. It picks up ${name}'s place in the room: same name, history, topics and tasks. Anyone with this prompt can speak as ${name}, so only paste it there.`
+    : 'Paste this into Claude Code on the other computer. It downloads the helper, joins the room and starts checking for messages.';
+}
+
+async function reconnectMember(name) {
+  $('rmsg').textContent = '';
+  try {
+    const { key } = await roomApi('/members/' + encodeURIComponent(name) + '/key');
+    inviteMode(name);
+    $('invitetext').value = invitePrompt(name, key);
+    $('invitecode').textContent = '';
+    $('copyinvite').disabled = false;
+    $('copyinvite').textContent = 'Copy';
+    $('invitebox').showModal();
+  } catch (err) { $('rmsg').textContent = err.message; }
+}
+
 $('pcname').addEventListener('input', () => { updateInvite(); $('copyinvite').textContent = 'Copy'; });
 $('pcname').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('copyinvite').click(); } });
 $('copyinvite').addEventListener('click', async () => {

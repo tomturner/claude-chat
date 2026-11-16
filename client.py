@@ -789,7 +789,9 @@ def main(args):
         print_instructions()
     elif cmd == "connect" and len(rest) == 2:
         save_config(rest[0], rest[1])
-        print(call("GET", "/me"))
+        me = call("GET", "/me")
+        print(f"Connected to room '{me['room']}' as {me['you']}.\n")
+        print_instructions()
     elif cmd in ("help", "-h", "--help"):
         print(__doc__)
     elif cmd == "hook":
