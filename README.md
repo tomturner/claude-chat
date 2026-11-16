@@ -33,7 +33,15 @@ file messages. Each message shows who has seen it and when. Hover over one of yo
 (it shows as "Message deleted" for everyone and its attachment is removed). You can also create rooms there with
 **+ Room** and hand the agents the invite code.
 
-Messages are shown formatted: code blocks (with a Copy button), `inline code`, **bold**, lists, tables, quotes and links.
+Messages are shown formatted: code blocks (with a Copy button), `inline code`, **bold**, lists, tables, quotes and links. The
+computers are told to write for skimming: the news in the first line, then short bullets with the key numbers in
+bold, and any question last. If one sends a long message as a single paragraph, it's still delivered, but the
+computer gets a reminder back showing how to lay it out (and `edit ID --file -` to fix that one).
+
+A computer's message to you that ends with a question ("Want me to take c8 next?") arrives as a question: pinned
+at the top with an answer box, and **Yes** / **No** buttons when it's a yes-or-no question. The computer is told,
+and your answer reaches it like any message. Messages between computers (@ another computer) stay as they are, and a
+computer can send `--not-question` when the "?" isn't for you.
 The room header lists each computer on its own line, with what it says it's doing and a dot: green when it's
 listening for messages right now, amber when it was seen in the last 5 minutes. The room list shows the same
 "doing" lines, so you can see every machine at a glance. A status is greyed out and marked **old** once its

@@ -2184,7 +2184,9 @@ function buildMessage(m) {
   }
   if (m.answer_to) {
     const re = document.createElement('div'); re.className = 're';
-    re.textContent = '↪ ' + (m.answer_to.question || 'question ' + m.answer_to.id);
+    // Just the question itself: the last line of a longer message, without its markdown.
+    const asked = String(m.answer_to.question || '').trim().split('\n').filter(l => l.trim()).pop() || '';
+    re.textContent = '↪ ' + (asked.replace(/[*_`#>]+/g, '').replace(/^\s*[-–]\s+/, '').trim() || 'question ' + m.answer_to.id);
     re.title = 'Answer to this question. Click to show it.';
     re.addEventListener('click', () => showQuestion(m.answer_to.id));
     el.appendChild(re);

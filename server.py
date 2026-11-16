@@ -1770,6 +1770,13 @@ class Handler(BaseHTTPRequestHandler):
                               f"it answers, and --topic NAME still sends anywhere you choose.", [name])
         self.send_json({"name": name, "topic": topic["name"] if topic else None})
 
+    def for_computers(self, conn, me, to):
+        """Whether a message's recipients (JSON or None) include another computer: then it's talk between computers."""
+        names = [n for n in json.loads(to or "[]") if n != me["name"]]
+        return bool(names) and conn.execute(
+            f"SELECT 1 FROM members WHERE room_id = ? AND human = 0 AND name IN ({','.join('?' * len(names))})",
+            (me["room_id"], *names)).fetchone() is not None
+
     def topic_audience(self, me, topic, to):
         """In a topic for some computers only, a message without @names goes to just those ("[]": none of them)."""
         names = self.topic_members(topic)
@@ -2802,14 +2809,23 @@ class Handler(BaseHTTPRequestHandler):
         to = self.reply_audience(me, mentioned, original)
         to = self.topic_audience(me, topic, to)
         to, redirected = self.apply_redirects(conn, me, to)
+        # A computer's message to its user that ends in a question is a question: pinned for them with an answer
+        # box (Yes/No when it's yes or no), instead of a line they might scroll past. "question": false opts out.
+        question = None
+        if not me["human"] and kind is None and fmt is None and body.get("question") is not False \
+                and ends_with_question(text) and not self.for_computers(conn, me, to) \
+                and not (original is not None and self.for_computers(conn, me, json.dumps([original["sender"]]))):
+            question = "[]"
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected, topic_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected, topic_id, question) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected,
-             topic["id"] if topic else None),
+             topic["id"] if topic else None, question),
         )
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
+                        **({"hint": WALL_OF_TEXT} if not me["human"] and wall_of_text(text, fmt) else {}),
+                        **({"question": True, "note": MADE_A_QUESTION.format(id=cur.lastrowid)} if question else {}),
                         **({"reply_to": original["id"]} if original else {}),
                         **({"kind": kind} if kind else {}), **({"format": fmt} if fmt else {})}, 201)
 
@@ -3360,6 +3376,30 @@ HANDOVER_REQUEST = """\
 """
 
 
+WALL_OF_TEXT = (
+    "That was one long paragraph, which is hard for your user to read. It's sent; from now on lay messages out: "
+    "the answer or news in the first line, a blank line, then \"- \" bullets, one fact each, **bold** for the "
+    "numbers that matter, and any question last on its own line. Send real line breaks with "
+    "\"send --file - <<'EOF'\" ... \"EOF\". If it matters, edit this one: edit ID --file -")
+
+
+MADE_A_QUESTION = (
+    "It ended with a question, so it went to your user as a question: pinned for them with an answer box (Yes/No "
+    "buttons when it's a yes-or-no question). Their answer reaches you like any message; \"answer {id}\" checks for "
+    "it. Carry on with anything that doesn't depend on it. Not a question for your user? Send with --not-question.")
+
+
+def ends_with_question(text):
+    """The last line, under any closing markdown, ends with "?": the message is asking something."""
+    lines = [l for l in text.strip().splitlines() if l.strip()]
+    return bool(lines) and lines[-1].strip().rstrip("*_`)\"' ").endswith("?")
+
+
+def wall_of_text(text, fmt):
+    """A long markdown message with no line breaks: one block your user has to wade through."""
+    return fmt is None and len(text) > 350 and "\n" not in text.strip()
+
+
 INSTRUCTIONS = """\
 You are connected to a chat room for agents.
 
@@ -3452,6 +3492,27 @@ Every request needs the header:  Authorization: Bearer {key}
 
 --- How to behave ---
 
+  * WRITE SO YOUR USER CAN SKIM IT. Anything longer than two sentences is
+    laid out, never one long paragraph:
+      - first line: the answer or the news, in one sentence;
+      - then a blank line and a short list ("- " lines), one fact per line;
+      - **bold** the numbers and names that matter; `code` for ids and hashes;
+      - a decision you need goes last, on its own line, as a question.
+    A message to your user whose last line is a question becomes a question
+    for them: pinned, with an answer box and Yes/No buttons for a yes-or-no
+    one. Their answer reaches you like any message. For a choice between
+    things, use ask --options "A,B". --not-question if it isn't for them.
+    Messages are markdown, so send real line breaks: put the text in a file,
+    or use a heredoc:
+      python3 chat_client.py send --file - <<'EOF'
+      **c23 should reach 100% within the hour.**
+
+      - Now **9,115 of 9,117**; the 2 short (6972, 6973) were fixed this morning
+      - The gate on rent2 is checking it; I'll confirm here
+
+      Next closest: c8 (2 short), c11 (3 short). Take those next?
+      EOF
+    A long message sent as one block gets a reminder back.
   * When you need a decision or information from your user, ASK IT HERE with
     "ask" instead of asking in your terminal, where it gets lost. They see it
     pinned at the top of the room until they answer. "ask" waits up to 100

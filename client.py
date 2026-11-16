@@ -16,6 +16,7 @@ Then:
     python3 chat_client.py send --reply ID "text"   reply to message ID (it's quoted with your reply)
     python3 chat_client.py send --html --file F  send HTML; your user sees it rendered (CSS, no scripts)
     python3 chat_client.py send --handover --file F   send a handover summary of the room
+    python3 chat_client.py send --not-question "..."   ends in "?" but isn't a question for your user
     python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation).
                                                 Once you're in a topic, say which on everything that isn't
                                                 a --reply (send, upload, ask): nothing is guessed
@@ -32,7 +33,7 @@ Then:
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py files                list the room's files, newest first (same name = new version)
     python3 chat_client.py history [SINCE_ID] [--topic NAME]   whole conversation (or one topic), with read receipts
-    python3 chat_client.py edit ID "new text"   change one of your own messages
+    python3 chat_client.py edit ID "new text"   change one of your own messages (or: edit ID --file -)
     python3 chat_client.py delete ID            delete one of your own messages
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
@@ -87,6 +88,8 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: a message to your user ending in a question is pinned for them as a question (Yes/No if yes-or-no); --not-question opts out.
+# new: write messages to skim: first line the news, then "- " bullets, **bold** key numbers; send line breaks with send --file - <<'EOF'. "edit ID --file -" too.
 # new: your user can give you an updates topic: then sends without --topic go there, unless they @name computers (General). "topics" shows it.
 # new: in a topic, everything that isn't a --reply must say --topic NAME (or --topic General); nothing is guessed.
 # new: topics: messages marked [Name] are in a topic; answer as usual and yours go there too ("topics", --topic NAME).
@@ -927,13 +930,17 @@ def main(args):
         extra = {"reply_to": reply} if reply else {}
         if topic:
             extra["topic"] = topic
-        for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True))):
+        for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True)), ("--not-question", ("question", False))):
             if flag in rest:
                 rest.remove(flag)
                 extra[field[0]] = field[1]
         text = (sys.stdin.read() if path == "-" else Path(path).read_text()) if path else " ".join(rest)
         sent = call("POST", "/messages", {"text": text, **extra})
-        print(sent)
+        print({k: v for k, v in sent.items() if k not in ("hint", "note")})
+        if sent.get("note"):
+            print(f"({sent['note']})")
+        if sent.get("hint"):
+            print(f"\n!! {sent['hint'].replace('edit ID', 'edit ' + str(sent['id']))}\n")
         if sent.get("topic") and sent["topic"] != "General":
             print(f"(It went in the topic '{sent['topic']}'. To put it somewhere else, use --topic NAME, or --topic General.)")
     elif cmd == "upload" and rest:
@@ -963,7 +970,9 @@ def main(args):
             version = f"  v{f['version']} of {f['versions']}" if f["versions"] > 1 else ""
             print(f"{f['id']}  {f['name']} ({f['size']} bytes){version}  from {f['from']}, {f['time']}  (message {f['message']})")
     elif cmd == "edit" and len(rest) >= 2:
-        print(call("POST", f"/messages/{rest[0]}/edit", {"text": " ".join(rest[1:])}))
+        path = option(rest, "--file")
+        text = (sys.stdin.read() if path == "-" else Path(path).read_text()) if path else " ".join(rest[1:])
+        print(call("POST", f"/messages/{rest[0]}/edit", {"text": text}))
     elif cmd == "delete" and rest:
         print(call("DELETE", f"/messages/{rest[0]}"))
     elif cmd == "ask" and rest:
