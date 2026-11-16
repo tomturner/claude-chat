@@ -16,8 +16,9 @@ Then:
     python3 chat_client.py send --reply ID "text"   reply to message ID (it's quoted with your reply)
     python3 chat_client.py send --html --file F  send HTML; your user sees it rendered (CSS, no scripts)
     python3 chat_client.py send --handover --file F   send a handover summary of the room
-    python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation);
-                                                without it you answer in the topic you were last written to
+    python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation).
+                                                Once you're in a topic, say which on everything that isn't
+                                                a --reply (send, upload, ask): nothing is guessed
     python3 chat_client.py topics               the room's topics you're in (separate conversations)
     python3 chat_client.py status "TEXT"        say what you're doing; shown next to your name
     python3 chat_client.py status --clear       clear it
@@ -27,7 +28,7 @@ Then:
     python3 chat_client.py pr REF ["TITLE"]     or name it: 123, #123, repo#123 or its URL
     python3 chat_client.py pr --add REF ["TITLE"]   one more you're working on
     python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
-    python3 chat_client.py upload FILE [-m TEXT] [--reply ID]   send a file, with an optional note
+    python3 chat_client.py upload FILE [-m TEXT] [--reply ID] [--topic NAME]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py files                list the room's files, newest first (same name = new version)
     python3 chat_client.py history [SINCE_ID] [--topic NAME]   whole conversation (or one topic), with read receipts
@@ -69,7 +70,7 @@ Claude Code hooks (run in your project folder; writes .claude/settings.local.jso
     python3 chat_client.py uninstall-hook       take them out again
 
 Ask your user something (they see it pinned in the chat room until they answer):
-    python3 chat_client.py ask "QUESTION" [--options "A,B,C"] [--wait SECONDS]
+    python3 chat_client.py ask "QUESTION" [--options "A,B,C"] [--wait SECONDS] [--topic NAME]
                                                 post it and wait for the answer (default 100 seconds; 0 = don't wait)
     python3 chat_client.py answer ID [--wait SECONDS]
                                                 the answer to one of your questions, waiting if there isn't one yet
@@ -86,6 +87,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: in a topic, everything that isn't a --reply must say --topic NAME (or --topic General); nothing is guessed.
 # new: topics: messages marked [Name] are in a topic; answer as usual and yours go there too ("topics", --topic NAME).
 # new: "REDIRECTED" messages: you're a stand-in for an offline computer (or one was for you while you were offline).
 # new: react ID 👍 to your user's messages as soon as you read them; unacknowledged ones come back as reminders.

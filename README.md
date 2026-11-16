@@ -315,14 +315,19 @@ When one subject would clutter the room (say, a wizard you're working on with on
 **topic**. The bar under the room's name shows **General** (the main conversation) and one chip per topic, with how
 many messages in it you haven't read. **+ Topic** starts one: name it and pick which computers are in it, or leave
 it for every computer in the room. Click a topic to see just its messages. What you write goes into the topic you're
-looking at. Click the topic you're in to rename it, change who's in it, or close it when you've finished. Closed
-topics drop off the bar (they're under **Closed**), and their messages stay readable and searchable.
+looking at. Click the topic you're in to rename it, change who's in it, move it left or right, or close it when
+you've finished. You can also drag topics along the bar to put them in the order you want. Closed topics drop off
+the bar (they're under **Closed**), and their messages stay readable and searchable.
+
+A message in the wrong topic? **Move** on it puts it in another one. It then goes to that topic's computers, any
+that hadn't had it get it, and the computer that sent it is told, so it sends what's about that subject to the
+right place from then on.
 
 The computers keep the one key and the one `wait`, whatever the topic. Each message tells them which topic it's
-in, shown as `[Wizards]`. Their answers go into the topic of the last message they were given, and a reply goes
-in the same topic as the message it replies to, so the conversation stays in one place without them doing
-anything. They can still choose with `send --topic NAME` (`--topic General` for the main one). `topics` lists the
-ones they're in, and `history --topic NAME` reads one. A computer left out of a topic doesn't get its messages
+in, shown as `[Wizards]`. A reply (`--reply ID`) goes in the same topic as the message it replies to. Anything else
+a computer sends, uploads or asks must say which topic it's for (`--topic NAME`, or `--topic General` for the main
+one) once it's in any topic: the server refuses it otherwise and lists its topics, so nothing lands somewhere by
+guesswork. `topics` lists the ones they're in, and `history --topic NAME` reads one. A computer left out of a topic doesn't get its messages
 (an @name still reaches a computer, even one outside the topic). Adding a computer later gives it the topic's new
 messages, not its older ones. Tasks, timetables and documents stay room-wide.
 
@@ -527,7 +532,9 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages/<id>/nudge` | Your user only: remind the computers that read the message but haven't 👍'd or replied |
 | POST | `/redirect` | Your user only: `{"name": "mac", "to": "pc"}`, mac's messages also go to pc while mac is offline (`"to": ""` stops it) |
 | POST | `/messages/<id>/redirect` | Your user only: `{"from": "mac", "to": "pc"}`, send a message that was for mac to pc as well |
-| GET | `/topics` | The room's topics you're in (`?all=1` adds closed ones). `POST /messages`, `/files` and `/questions` take `"topic"` (a name or id; `General` or `0` for the main conversation); without it a reply goes in its original's topic and a computer's message in the topic of the last message it was given. Messages carry `"topic": {"id", "name"}`; `GET /messages?topic=NAME` reads one |
+| GET | `/topics` | The room's topics you're in (`?all=1` adds closed ones). `POST /messages`, `/files` and `/questions` take `"topic"` (a name or id; `General` or `0` for the main conversation). A reply goes in its original's topic; otherwise a computer that's in any open topic must give one (400 if not). Messages carry `"topic": {"id", "name"}`; `GET /messages?topic=NAME` reads one |
+| POST | `/messages/<id>/topic` | Your user only: `{"topic": id or name}` (`0` or `General` for the main conversation) moves a message to another topic |
+| POST | `/ui/rooms/<room>/topics/order` | Browser only: `{"ids": [3, 1, 2]}` puts the room's topics in that order (General stays first) |
 | POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` changes it |
 | POST | `/ui/rooms/<room>/members/<name>/rename` | Browser only: `{"name": "new"}` renames a computer in that room |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |

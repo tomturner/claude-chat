@@ -413,6 +413,19 @@
   #topicbox select, #topicbox textarea, #topicbox input[type=text] { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #topicbox textarea { resize: vertical; min-height: 60px; }
   #topicbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #movebox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #movebox::backdrop { background: rgba(0,0,0,.5); }
+  #movebox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #movebox h2 { margin: 0; font-size: 18px; }
+  #movebox label, #movebox .label { font-size: 13px; font-weight: 600; }
+  #movebox select, #movebox textarea { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #movebox textarea { resize: vertical; min-height: 60px; }
+  #movebox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #topicbar .topic.dragging { opacity: .4; }
+  #topicbar .topic.drop-before { box-shadow: -3px 0 0 var(--accent); }
+  #topicbar .topic.drop-after { box-shadow: 3px 0 0 var(--accent); }
+  #topicbox .order { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+  #movemsg { font-size: 13px; min-height: 1em; color: var(--accent); }
   #topicwho { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 14px; }
   #topicwho label { font-weight: normal; display: flex; gap: 5px; align-items: center; }
   #topicwho label.all { flex-basis: 100%; }
@@ -713,9 +726,25 @@
     <div class="muted" id="topicnote">Computers left out don't get its messages.</div>
     <div id="topicmsg"></div>
     <div class="bar">
+      <span class="order hidden" id="topicorder"><button type="button" id="topicleft" title="Move this topic one place left in the bar">◀ Move left</button><button type="button" id="topicright" title="Move this topic one place right in the bar">Move right ▶</button></span>
       <button type="button" id="topicclose" class="hidden">Close topic</button>
       <button value="close">Cancel</button>
       <button type="button" class="primary" id="topicsave">Start topic</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="movebox">
+  <form method="dialog">
+    <h2>Move to another topic</h2>
+    <div id="movequote" class="muted"></div>
+    <label for="moveto">Topic</label>
+    <select id="moveto"></select>
+    <div class="muted" id="movenote"></div>
+    <div id="movemsg"></div>
+    <div class="bar">
+      <button value="close">Cancel</button>
+      <button type="button" class="primary" id="movego">Move</button>
     </div>
   </form>
 </dialog>
@@ -1820,7 +1849,7 @@ async function refreshReceipts() {
     const el = box.querySelector(`.msg[data-id="${m.id}"]`);
     if (!el) continue;
     if (el.classList.contains('editing')) continue;  // don't throw away an edit in progress
-    if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '')) {
+    if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '') || topicOf(m) !== Number(el.dataset.topic || 0)) {
       el.replaceWith(buildMessage(m)); continue;
     }
     setReceipt(el.querySelector('.receipt'), m);
@@ -2087,6 +2116,12 @@ function buildMessage(m) {
     react.title = 'React with an emoji. An agent hears about reactions to its messages: ✅ means yes, go ahead.';
     react.addEventListener('click', () => togglePicker(m, el));
     meta.prepend(react);
+  }
+  if (!m.deleted && (!m.kind || m.kind === 'handover' || m.kind === 'handoff') && !state.room?.archived && roomTopics().length) {
+    const mv = document.createElement('button'); mv.type = 'button'; mv.className = 'del'; mv.textContent = 'Move';
+    mv.title = 'Put this message in another topic (if it landed in the wrong one)';
+    mv.addEventListener('click', () => openMove(m));
+    meta.prepend(mv);
   }
   if (!m.deleted && (m.text || m.file)) {
     const fwd = document.createElement('button'); fwd.type = 'button'; fwd.className = 'del'; fwd.textContent = 'Forward';
@@ -3496,6 +3531,7 @@ function rememberTopic() { try { localStorage.setItem('topic-' + state.room.id, 
 function renderTopics() {
   const bar = $('topicbar');
   if (!state.room) { bar.classList.add('hidden'); return; }
+  if (state.topicDrag) { state.topicsStale = true; return; }  // don't redraw under the pointer mid-drag
   const topics = roomTopics();
   const live = (state.rooms || []).find(r => r.id === state.room.id) || state.room;
   bar.replaceChildren();
@@ -3511,8 +3547,9 @@ function renderTopics() {
     if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
     b.title = t.id === 0 ? "The room's main conversation"
       : (t.members ? 'With ' + (t.members.join(', ') || 'no computers') : 'With every computer in the room') + (t.closed ? ' (closed)' : '')
-        + (t.id === state.topic ? '. Click to rename it, change who\'s in it, or close it.' : '');
+        + (t.id === state.topic ? '. Click to rename it, change who\'s in it, move it, or close it.' : '') + '. Drag to move it left or right.';
     b.addEventListener('click', () => t.id && t.id === state.topic ? openTopicBox(t) : switchTopic(t.id));
+    if (t.id && !live.archived) dragTopic(b, t);
     bar.appendChild(b);
   }
   const closed = topics.filter(t => t.closed).length;
@@ -3574,6 +3611,8 @@ function openTopicBox(t) {
   $('topicname').value = t ? t.name : '';
   $('topicsave').textContent = t ? 'Save' : 'Start topic';
   $('topicclose').classList.toggle('hidden', !t);
+  $('topicorder').classList.toggle('hidden', !t || roomTopics().length < 2);
+  orderButtons();
   $('topicclose').textContent = t?.closed ? 'Reopen topic' : 'Close topic';
   $('topicmsg').textContent = '';
   const who = $('topicwho'); who.replaceChildren();
@@ -3614,6 +3653,92 @@ async function saveTopic(extra) {
     await fetchMessages();
   } catch (err) { $('topicmsg').textContent = err.message; }
 }
+
+// ---- arranging the topics: drag a chip, or Move left / Move right in its box ----
+
+function topicIds() { return roomTopics().filter(t => t.id).map(t => t.id); }
+
+async function saveTopicOrder(ids) {
+  const live = (state.rooms || []).find(r => r.id === state.room.id);
+  if (live) live.topics = [live.topics.find(t => t.id === 0), ...ids.map(id => live.topics.find(t => t.id === id))].filter(Boolean);
+  renderTopics(); orderButtons();
+  try { await roomApi('/topics/order', { method: 'POST', body: JSON.stringify({ ids }) }); }
+  catch (err) { window.alert('Could not move the topic: ' + err.message); }
+  loadRooms().catch(() => {});
+}
+
+function shiftTopic(dir) {
+  const t = state.editingTopic; if (!t) return;
+  const ids = topicIds(), i = ids.indexOf(t.id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  saveTopicOrder(ids);
+}
+
+function orderButtons() {
+  const t = state.editingTopic, ids = topicIds(), i = t ? ids.indexOf(t.id) : -1;
+  $('topicleft').disabled = i <= 0; $('topicright').disabled = i < 0 || i >= ids.length - 1;
+}
+
+function dragTopic(b, t) {
+  b.draggable = true;
+  const clear = () => document.querySelectorAll('#topicbar .drop-before, #topicbar .drop-after').forEach(x => x.classList.remove('drop-before', 'drop-after'));
+  b.addEventListener('dragstart', e => { state.topicDrag = t.id; b.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(t.id)); });
+  b.addEventListener('dragend', () => { state.topicDrag = null; b.classList.remove('dragging'); clear(); if (state.topicsStale) { state.topicsStale = false; renderTopics(); } });
+  b.addEventListener('dragover', e => {
+    if (!state.topicDrag || state.topicDrag === t.id) return;
+    e.preventDefault(); clear();
+    const r = b.getBoundingClientRect();
+    b.classList.add(e.clientX < r.left + r.width / 2 ? 'drop-before' : 'drop-after');
+  });
+  b.addEventListener('dragleave', clear);
+  b.addEventListener('drop', e => {
+    e.preventDefault();
+    const moving = state.topicDrag, before = b.classList.contains('drop-before');
+    state.topicDrag = null; clear();
+    if (!moving || moving === t.id) return;
+    const ids = topicIds().filter(id => id !== moving);
+    ids.splice(ids.indexOf(t.id) + (before ? 0 : 1), 0, moving);
+    saveTopicOrder(ids);
+  });
+}
+
+$('topicleft').addEventListener('click', () => shiftTopic(-1));
+$('topicright').addEventListener('click', () => shiftTopic(1));
+
+// ---- moving a message to another topic ----
+
+function openMove(m) {
+  state.moving = m;
+  const sel = $('moveto'); sel.replaceChildren();
+  for (const t of roomTopics().filter(t => !t.closed && t.id !== topicOf(m))) {
+    const o = document.createElement('option'); o.value = t.id;
+    o.textContent = (t.id ? '# ' : '') + t.name + (t.id && t.members ? ` (${t.members.join(', ') || 'just you'})` : '');
+    sel.appendChild(o);
+  }
+  $('movequote').textContent = `${m.from}: ` + (plainText(m) || (m.file ? '📎 ' + m.file.name : '')).replace(/\s+/g, ' ').slice(0, 200);
+  $('movenote').textContent = m.from !== state.user && state.members.includes(m.from)
+    ? `${m.from} is told it was moved, so it sends what's about it to the right place.` : '';
+  $('movemsg').textContent = '';
+  $('movego').disabled = !sel.options.length;
+  if (!sel.options.length) $('movemsg').textContent = 'There is no other open topic to move it to.';
+  $('movebox').showModal();
+}
+
+$('movego').addEventListener('click', async () => {
+  const m = state.moving, id = Number($('moveto').value);
+  if (!m) return;
+  $('movego').disabled = true;
+  try {
+    const res = await keyed(`/messages/${m.id}/topic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: String(id) }) });
+    $('movebox').close();
+    const moved = { ...m, topic: id ? { id, name: res.topic } : undefined, to: res.to === 'everyone' ? undefined : res.to };
+    $('messages').querySelector(`.msg[data-id="${m.id}"]`)?.replaceWith(buildMessage(moved));
+    topicEmpty();
+    await loadRooms(); await fetchMessages();
+  } catch (err) { $('movemsg').textContent = err.message; }
+  finally { $('movego').disabled = false; }
+});
 
 $('topicsave').addEventListener('click', () => saveTopic());
 $('topicclose').addEventListener('click', () => saveTopic({ closed: !state.editingTopic?.closed }));
