@@ -17,6 +17,10 @@ Then:
     python3 chat_client.py send --html --file F  send HTML; your user sees it rendered (CSS, no scripts)
     python3 chat_client.py send --handover --file F   send a handover summary of the room
     python3 chat_client.py send --not-question "..."   ends in "?" but isn't a question for your user
+    python3 chat_client.py progress             the room's progress bars
+    python3 chat_client.py progress set NAME DONE TOTAL [--group G] [--topic T] [--note TEXT]   set (or move) one bar
+    python3 chat_client.py progress set --file F [--group G] [--topic T] [--replace]   many at once (JSON or "NAME DONE TOTAL" lines)
+    python3 chat_client.py progress clear [NAME] --group G   take a bar, or a whole group, off
     python3 chat_client.py send --topic NAME "text"   send in a topic (--topic General: the main conversation).
                                                 Once you're in a topic, say which on everything that isn't
                                                 a --reply (send, upload, ask): nothing is guessed
@@ -88,6 +92,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: progress bars: "progress set NAME DONE TOTAL --group G --topic T" (or --file) shows your numbers as bars your user can see at a glance.
 # new: your user's messages show "↳ follows [ID]": the message before it in that topic, i.e. what they're carrying on from.
 # new: a message to your user ending in a question is pinned for them as a question (Yes/No if yes-or-no); --not-question opts out.
 # new: write messages to skim: first line the news, then "- " bullets, **bold** key numbers; send line breaks with send --file - <<'EOF'. "edit ID --file -" too.
@@ -755,6 +760,68 @@ def install_hook(remove=False):
               "it in the chat room. Claude Code picks them up by itself, also in a session that's already running.")
 
 
+def progress_command(rest):
+    """progress / progress set NAME DONE TOTAL / progress set --file F / progress clear [NAME] --group G."""
+    group, topic = option(rest, "--group"), option(rest, "--topic")
+    sub = rest.pop(0) if rest else ""
+    if sub == "set":
+        path, note = option(rest, "--file"), option(rest, "--note")
+        replace = "--replace" in rest
+        if replace:
+            rest.remove("--replace")
+        body = {}
+        if path:
+            raw = sys.stdin.read() if path == "-" else Path(path).read_text()
+            try:
+                data = json.loads(raw)
+            except ValueError:  # plain lines: NAME DONE TOTAL (spaces, tabs or commas)
+                data = []
+                for line in raw.splitlines():
+                    parts = [p for p in re.split(r"[\s,]+", line.strip()) if p]
+                    if len(parts) >= 3:
+                        data.append({"name": " ".join(parts[:-2]), "done": parts[-2], "total": parts[-1]})
+            if isinstance(data, dict):
+                body = {k: v for k, v in data.items() if k in ("group", "topic", "replace")}
+                data = data.get("items", [])
+            body["items"] = data
+        elif len(rest) == 3:
+            body["items"] = [{"name": rest[0], "done": rest[1], "total": rest[2], **({"note": note} if note else {})}]
+        else:
+            sys.exit('Usage: progress set NAME DONE TOTAL [--group G] [--topic T] [--note TEXT]\n'
+                     '       progress set --file F|- [--group G] [--topic T] [--replace]   (JSON, or lines of NAME DONE TOTAL)')
+        if group:
+            body["group"] = group
+        if topic:
+            body["topic"] = topic
+        if replace:
+            body["replace"] = True
+        r = call("POST", "/progress", body)
+        print(f"{r['group']} (in {r['topic']}): set {r['set']}, {r['complete']} of {r['bars']} at 100%"
+              + (f"; took off {', '.join(r['removed'])}" if r.get("removed") else ""))
+    elif sub == "clear":
+        if not group:
+            sys.exit("Usage: progress clear [NAME] --group GROUP")
+        r = call("POST", "/progress/clear", {"group": group, **({"name": rest[0]} if rest else {})})
+        print(f"Cleared {r['cleared']} bar(s) from {r['group']}.")
+    elif sub in ("", "list"):
+        bars = call("GET", "/progress")["progress"]
+        if not bars:
+            print("No progress bars in this room.")
+        groups = {}
+        for b in bars:
+            groups.setdefault(b["group"], []).append(b)
+        for g, bs in groups.items():
+            where = bs[0]["topic"]["name"] if bs[0].get("topic") else "General"
+            print(f"{g} (in {where}): {sum(1 for b in bs if b['done'] >= b['total'])} of {len(bs)} at 100%")
+            for b in bs:
+                pct = 100 * b["done"] / b["total"]
+                num = lambda x: f"{x:g}"
+                print(f"  {b['name']}: {num(b['done'])}/{num(b['total'])}  {pct:.2f}%  ({b['by']}, {b['updated']})"
+                      + (f"  {b['note']}" if b.get("note") else ""))
+    else:
+        sys.exit("Usage: progress [set ... | clear ...]  (see help)")
+
+
 def option(args, flag):
     """Pull '--flag value' out of args."""
     if flag in args:
@@ -918,6 +985,8 @@ def main(args):
         since = rest[0] if rest else "0"
         show(call("GET", f"/messages?since={since}&limit=500" + (f"&topic={quote(topic)}" if topic else ""))["messages"],
              receipts=True)
+    elif cmd == "progress":
+        progress_command(rest)
     elif cmd == "topics":
         got = call("GET", "/topics" + ("?all=1" if "--all" in rest else ""))
         print("General  (the main conversation)")

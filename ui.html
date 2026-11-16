@@ -396,6 +396,42 @@
   .msg .picker button { font-size: 16px; padding: 0 5px; border: none; background: none; border-radius: 6px; }
   .msg .picker button:hover { background: var(--bg); }
   /* goals, pause, handover */
+  #progstrip { display: grid; gap: 2px; padding: 5px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+  .pgroup { display: grid; grid-template-columns: minmax(80px, 200px) minmax(60px, 1fr) auto; gap: 10px; align-items: center; cursor: pointer; border-radius: 6px; padding: 2px 4px; min-width: 0; }
+  .pgroup:hover { background: var(--bg); }
+  .pgroup .gname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pgroup .gsum { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pbar { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; min-width: 40px; }
+  .pbar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+  .pbar.full > i { background: #2e9e5b; }
+  #progstrip .more { justify-self: start; font-size: 12px; padding: 1px 8px; color: var(--muted); }
+  #progbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 16px 20px; width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+  #progbox::backdrop { background: rgba(0,0,0,.5); }
+  #progbox .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; position: sticky; top: -16px; background: var(--panel); padding: 4px 0 8px; z-index: 1; }
+  #progbox .head h2 { margin: 0; font-size: 18px; flex: 1; }
+  #progbox .head input[type=text], #progfilter { width: 12em; padding: 4px 8px; }
+  #progbox .head label { display: flex; gap: 4px; align-items: center; }
+  #progbox .head label input { width: auto; }
+  #proglist details.grp { border-top: 1px solid var(--line); padding: 6px 0; }
+  #proglist details.grp > summary { list-style: none; cursor: pointer; }
+  #proglist details.grp > summary::-webkit-details-marker { display: none; }
+  #proglist .gtools { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); margin: 4px 4px 6px; flex-wrap: wrap; }
+  #proglist .gtools button { font-size: 12px; padding: 1px 8px; margin-left: auto; }
+  .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
+  .prow .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prow .ppct { text-align: right; font-variant-numeric: tabular-nums; }
+  .prow .pleft { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .prow .pleft b { color: var(--accent); font-weight: 600; }
+  .prow.stale { opacity: .5; }
+  .prow .x { border: 0; background: none; padding: 0; color: var(--muted); visibility: hidden; }
+  .prow:hover .x { visibility: visible; }
+  #proglist details.done > summary { font-size: 13px; color: #2e9e5b; padding: 4px; cursor: pointer; }
+  @media (max-width: 640px) {
+    .prow { grid-template-columns: minmax(50px, 90px) 1fr 60px 22px; }
+    .prow .pleft { display: none; }
+    .pgroup { grid-template-columns: minmax(60px, 110px) 1fr; }
+    .pgroup .gsum { grid-column: 1 / -1; }
+  }
   #topicbar { display: flex; gap: 6px; align-items: center; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-x: auto; scrollbar-width: thin; }
   #topicbar button { flex: none; font-size: 13px; padding: 3px 11px; border-radius: 999px; white-space: nowrap; }
   #topicbar .topic.active { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -566,12 +602,14 @@
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
+        <button type="button" id="progbtn" class="hidden" title="Progress bars the computers keep up to date">📊 Progress</button>
         <button type="button" id="docsbtn" class="hidden" title="Read the documents shared in this room (markdown, HTML, text), with every version">📄 Docs</button>
         <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
       <div class="muted" id="roominfo"></div>
     </div>
     <div id="topicbar" class="hidden" title="Topics: separate conversations in this room"></div>
+    <div id="progstrip" class="hidden"></div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="taskpanel" class="hidden"></div>
     <div id="planpanel" class="hidden"></div>
@@ -733,6 +771,19 @@
       <button value="close">Cancel</button>
       <button type="button" class="primary" id="topicsave">Start topic</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="progbox">
+  <form method="dialog">
+    <div class="head">
+      <h2>📊 Progress</h2>
+      <input id="progfilter" placeholder="Filter, e.g. c2" autocomplete="off">
+      <label class="muted"><input type="checkbox" id="proghide"> Hide 100%</label>
+      <button value="close">Close</button>
+    </div>
+    <div id="proglist"></div>
+    <div class="muted" id="progmsg"></div>
   </form>
 </dialog>
 
@@ -1002,6 +1053,7 @@ function renderRooms() {
 function closeRoom() {
   state.room = null; state.key = null; state.topic = 0;
   $('topicbar').classList.add('hidden'); $('topicbox').open && $('topicbox').close();
+  $('progstrip').classList.add('hidden'); $('progbtn').classList.add('hidden'); $('progbox').open && $('progbox').close();
   $('app').classList.remove('in-room');
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
@@ -1009,7 +1061,7 @@ function closeRoom() {
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear();
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
-  state.me = null; renderRoomExtras(); showColor(null);
+  state.me = null; renderRoomExtras(); renderProgress(); showColor(null);
   state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
   renderRooms();
 }
@@ -1033,7 +1085,7 @@ async function openRoom(id) {
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
-  state.me = null; state.members = []; renderRoomExtras();
+  state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   closeDoc();
   showArchived(room);
@@ -1079,6 +1131,7 @@ async function refreshInfo() {
   const inv = document.createElement('span'); inv.className = 'invite'; inv.textContent = 'invite ' + me.invite; info.appendChild(inv);
   state.invite = me.invite; state.taken = [me.you, ...me.others];
   renderRoomExtras();
+  renderProgress();
   if ($('roombox').open) renderRoomBox();
   const heard = audience($('text').value).names, tpc = currentTopic();
   showDeaf(heard.length || !tpc?.members?.length ? heard : tpc.members);
@@ -3632,7 +3685,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }
@@ -3959,6 +4012,164 @@ function ago(iso) {
   if (s < 86400) return Math.floor(s / 3600) + 'h ago';
   return Math.floor(s / 86400) + 'd ago';
 }
+// ---- progress bars: numbers the computers keep up to date, one summary line per group ----
+
+const DAY = 86400000;
+function progSeenKey() { return 'progress-seen-' + (state.room?.id || ''); }
+function progSeen() { try { return Number(localStorage.getItem(progSeenKey()) || 0); } catch { return 0; } }
+function markProgSeen() { try { localStorage.setItem(progSeenKey(), String(Date.now())); } catch {} }
+const pct = b => Math.min(100, 100 * b.done / b.total);
+function pctText(b) {
+  if (b.done >= b.total) return '100%';
+  const p = 100 * b.done / b.total;
+  return (p >= 99 ? Math.min(99.99, Math.floor(p * 100) / 100).toFixed(2) : p < 1 ? p.toFixed(2) : p.toFixed(1)) + '%';
+}
+const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const moved = (b, seen) => b.changed && new Date(b.changed).getTime() > seen && b.was;
+
+function progGroups(bars) {
+  const groups = new Map();
+  for (const b of bars) { if (!groups.has(b.group)) groups.set(b.group, []); groups.get(b.group).push(b); }
+  return [...groups.entries()].map(([name, bars]) => ({ name, bars, topic: bars[0].topic }));
+}
+
+function barEl(p, full) {
+  const bar = document.createElement('div'); bar.className = 'pbar' + (full ? ' full' : '');
+  const fill = document.createElement('i'); fill.style.width = p + '%'; bar.appendChild(fill);
+  return bar;
+}
+
+// One line for a whole group, however many bars it has.
+function groupLine(g, seen) {
+  const line = document.createElement('div'); line.className = 'pgroup';
+  const name = document.createElement('span'); name.className = 'gname';
+  const sum = document.createElement('span'); sum.className = 'gsum';
+  const done = g.bars.filter(b => b.done >= b.total).length;
+  const total = g.bars.reduce((t, b) => t + b.total, 0), got = g.bars.reduce((t, b) => t + Math.min(b.done, b.total), 0);
+  const overall = { done: got, total };
+  const n = g.bars.filter(b => moved(b, seen)).length;
+  const latest = g.bars.reduce((t, b) => b.updated > t ? b.updated : t, '');
+  if (g.bars.length === 1) {
+    const b = g.bars[0];
+    name.textContent = g.name === b.name ? b.name : `${g.name}: ${b.name}`;
+    sum.textContent = `${fmtNum(b.done)} of ${fmtNum(b.total)} · ${pctText(b)}` + (n ? ' · moved' : '') + ` · ${ago(latest)}`;
+  } else {
+    name.textContent = g.name;
+    sum.textContent = `${done} of ${g.bars.length} done · ${pctText(overall)} overall` + (n ? ` · ${n} moved since you looked` : '') + ` · ${ago(latest)}`;
+  }
+  line.title = `${g.name}${g.topic ? ' (in # ' + g.topic.name + ')' : ''}. Click to see every bar.`;
+  line.append(name, barEl(pct(overall), done === g.bars.length), sum);
+  line.addEventListener('click', () => openProgress(g.name));
+  return line;
+}
+
+// The strip under the topic bar: this topic's groups (General: groups not in a topic), at most three lines.
+function renderProgress() {
+  const bars = state.me?.progress || [];
+  $('progbtn').classList.toggle('hidden', !bars.length);
+  $('progbtn').textContent = '📊 Progress' + (bars.length ? ` (${progGroups(bars).length})` : '');
+  const strip = $('progstrip'); strip.innerHTML = '';
+  const here = progGroups(bars).filter(g => (g.topic?.id || 0) === (state.topic || 0));
+  strip.classList.toggle('hidden', !here.length);
+  const seen = progSeen();
+  for (const g of here.slice(0, 3)) strip.appendChild(groupLine(g, seen));
+  if (here.length > 3) {
+    const more = document.createElement('button'); more.type = 'button'; more.className = 'more';
+    more.textContent = `+${here.length - 3} more group${here.length > 4 ? 's' : ''}`;
+    more.addEventListener('click', () => openProgress());
+    strip.appendChild(more);
+  }
+  if ($('progbox').open) renderProgBox();
+}
+
+function progRow(b, seen) {
+  const row = document.createElement('div');
+  const age = Date.now() - new Date(b.updated).getTime();
+  row.className = 'prow' + (age > DAY ? ' stale' : '');
+  const name = document.createElement('span'); name.className = 'pname'; name.textContent = b.name;
+  const p = document.createElement('span'); p.className = 'ppct'; p.textContent = pctText(b);
+  const left = document.createElement('span'); left.className = 'pleft';
+  const short = b.total - b.done;
+  if (moved(b, seen)) {
+    const was = document.createElement('b'); was.textContent = `${pctText(b.was)} → ${pctText(b)}`; left.append(was, ' ');
+  }
+  left.append(short > 0 ? `${fmtNum(short)} left` : '✓');
+  row.title = `${b.name}: ${fmtNum(b.done)} of ${fmtNum(b.total)}. Set by ${b.by} ${ago(b.updated)}`
+    + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '');
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Take this bar off';
+  x.addEventListener('click', () => clearProgress(b.group, b.name));
+  row.append(name, barEl(pct(b), b.done >= b.total), p, left, x);
+  return row;
+}
+
+// Moved since you looked first, then furthest from done; long-untouched ones sink; finished ones fold away.
+function sortBars(bars, seen) {
+  const week = Date.now() - 7 * DAY;
+  const rank = b => moved(b, seen) ? 0 : new Date(b.updated).getTime() < week ? 2 : 1;
+  return [...bars].sort((a, b) => rank(a) - rank(b) || pct(a) - pct(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+function renderProgBox() {
+  const list = $('proglist'), seen = state.progSeen ?? progSeen();
+  const open = new Set([...list.querySelectorAll('details.grp[open]')].map(d => d.dataset.group));
+  const doneOpen = new Set([...list.querySelectorAll('details.done[open]')].map(d => d.dataset.group));
+  if (state.progFocus) { open.add(state.progFocus); state.progFocus = null; }
+  const filter = $('progfilter').value.trim().toLowerCase(), hide = $('proghide').checked;
+  const groups = progGroups(state.me?.progress || []);
+  if (groups.length === 1) open.add(groups[0].name);
+  list.innerHTML = '';
+  if (!groups.length) list.innerHTML = '<div class="muted">No progress bars in this room. The computers add them with "progress set".</div>';
+  for (const g of groups) {
+    const d = document.createElement('details'); d.className = 'grp'; d.dataset.group = g.name;
+    d.open = open.has(g.name) || !!filter;
+    const sum = document.createElement('summary'); sum.appendChild(groupLine(g, seen)); d.appendChild(sum);
+    sum.querySelector('.pgroup').replaceWith(sum.querySelector('.pgroup').cloneNode(true));  // no click-to-open inside the box
+    const tools = document.createElement('div'); tools.className = 'gtools';
+    tools.textContent = (g.topic ? `In # ${g.topic.name}` : 'In General') + ` · ${g.bars.length} bar${g.bars.length === 1 ? '' : 's'}`;
+    const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear group';
+    clear.title = 'Take every bar in this group off (the computers can add them again)';
+    clear.addEventListener('click', () => clearProgress(g.name));
+    tools.appendChild(clear); d.appendChild(tools);
+    const bars = g.bars.filter(b => !filter || b.name.toLowerCase().includes(filter));
+    // Ones that just finished stay on show until you've looked; then they fold away with the rest.
+    const folded = b => b.done >= b.total && !moved(b, seen);
+    const todo = sortBars(bars.filter(b => !folded(b)), seen), full = sortBars(bars.filter(folded), seen);
+    for (const b of todo) d.appendChild(progRow(b, seen));
+    if (full.length && !hide) {
+      const f = document.createElement('details'); f.className = 'done'; f.dataset.group = g.name;
+      f.open = doneOpen.has(g.name) || (!!filter && !todo.length);
+      const fs = document.createElement('summary'); fs.textContent = `✓ ${full.length} at 100%`; f.appendChild(fs);
+      for (const b of full) f.appendChild(progRow(b, seen));
+      d.appendChild(f);
+    }
+    if (filter && !bars.length) continue;
+    list.appendChild(d);
+  }
+}
+
+function openProgress(group) {
+  state.progSeen = progSeen();  // what "moved" means while the box is open
+  state.progFocus = group || null;
+  $('progmsg').textContent = '';
+  renderProgBox();
+  if (!$('progbox').open) $('progbox').showModal();
+  if (group) $('proglist').querySelector(`details.grp[data-group="${CSS.escape(group)}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function clearProgress(group, name) {
+  if (!confirmClear(group, name)) return;
+  try {
+    await postJson('/progress/clear', { group, ...(name ? { name } : {}) });
+    await refreshInfo();
+  } catch (err) { $('progmsg').textContent = err.message; }
+}
+const confirmClear = (group, name) => window.confirm(name ? `Take the bar "${name}" off ${group}?` : `Take every bar in "${group}" off?`);
+
+$('progbtn').addEventListener('click', () => openProgress());
+$('progfilter').addEventListener('input', renderProgBox);
+$('proghide').addEventListener('change', renderProgBox);
+$('progbox').addEventListener('close', () => { markProgSeen(); state.progSeen = null; renderProgress(); });
+
 function size(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
 
 start();

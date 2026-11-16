@@ -242,6 +242,22 @@ CREATE TABLE IF NOT EXISTS topics (
     position INTEGER                    -- where the user put it in the topic bar; NULL (new) goes last
 );
 CREATE INDEX IF NOT EXISTS topics_room ON topics(room_id);
+CREATE TABLE IF NOT EXISTS progress (    -- progress bars a room's computers keep up to date (e.g. corpora vs gold)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    topic_id INTEGER,                   -- the group's topic; NULL is General
+    grp TEXT NOT NULL,
+    name TEXT NOT NULL,
+    done REAL NOT NULL,
+    total REAL NOT NULL,
+    note TEXT,
+    updated_by TEXT,
+    updated REAL NOT NULL,              -- last time it was set, changed or not
+    changed REAL,                       -- last time its numbers moved
+    was_done REAL,                      -- the numbers before that move
+    was_total REAL,
+    UNIQUE (room_id, grp, name)
+);
 CREATE TABLE IF NOT EXISTS topic_seen (
     member_key TEXT NOT NULL REFERENCES members(key),
     topic_id INTEGER NOT NULL,          -- 0 is General
@@ -1236,6 +1252,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM nudges WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM topic_seen WHERE member_key IN (SELECT key FROM members WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM topics WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM progress WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
@@ -1405,6 +1422,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.post_message(conn, self.member(conn))
             case ("GET", ["messages"]):
                 self.history(conn, self.member(conn))
+            case ("GET", ["progress"]):
+                self.list_progress(conn, self.member(conn))
+            case ("POST", ["progress"]):
+                self.set_progress(conn, self.member(conn))
+            case ("POST", ["progress", "clear"]):
+                self.clear_progress(conn, self.member(conn))
             case ("GET", ["topics"]):
                 self.list_topics(conn, self.member(conn))
             case ("GET", ["messages", "search"]):
@@ -1685,6 +1708,106 @@ class Handler(BaseHTTPRequestHandler):
     def topic_json(self, topic):
         return {"id": topic["id"], "name": topic["name"], "members": self.topic_members(topic),
                 "closed": timestamp(topic["closed"]) if topic["closed"] else None, "created": timestamp(topic["created"])}
+
+    # ---- progress bars: numbers a computer keeps up to date, drawn as bars in the room ----
+
+    def progress_rows(self, conn, me):
+        """The room's bars me can see (bars in a topic only for its computers), dropping ones nobody's touched in a month."""
+        conn.execute("DELETE FROM progress WHERE room_id = ? AND updated < ?", (me["room_id"], time.time() - PROGRESS_EXPIRE))
+        topics = self.topic_rows(conn, me["room_id"])
+        return [r for r in conn.execute("SELECT * FROM progress WHERE room_id = ? ORDER BY grp, name", (me["room_id"],))
+                if r["topic_id"] is None or (r["topic_id"] in topics and self.in_topic(topics[r["topic_id"]], me))]
+
+    def progress_json(self, conn, me):
+        topics = self.topic_rows(conn, me["room_id"])
+        out = []
+        for r in self.progress_rows(conn, me):
+            t = topics.get(r["topic_id"])
+            out.append({"group": r["grp"], "name": r["name"], "done": r["done"], "total": r["total"],
+                        **({"note": r["note"]} if r["note"] else {}),
+                        "topic": {"id": t["id"], "name": t["name"]} if t else None,
+                        "by": r["updated_by"], "updated": timestamp(r["updated"]),
+                        "changed": timestamp(r["changed"]) if r["changed"] else None,
+                        **({"was": {"done": r["was_done"], "total": r["was_total"]}} if r["was_total"] else {})})
+        return out
+
+    def list_progress(self, conn, me):
+        self.send_json({"progress": self.progress_json(conn, me)})
+
+    def set_progress(self, conn, me):
+        """{"group": "Corpora vs gold", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}],
+        "replace": true} (or one bar: "name", "done", "total"). Setting a bar again moves it. "replace" also
+        takes off the group's bars that aren't in items. "topic" puts the whole group in that topic."""
+        self.writable(me)
+        body = self.read_json()
+        group = " ".join(str(body.get("group") or "Progress").split())[:60]
+        items = body.get("items")
+        if items is None:
+            items = [{k: body.get(k) for k in ("name", "done", "total", "note")}]
+        if not isinstance(items, list) or not items:
+            raise HTTPError(400, 'Send JSON like {"group": "Corpora", "items": [{"name": "c23", "done": 9115, "total": 9117}]}.')
+        clean = {}
+        for it in items:
+            if not isinstance(it, dict):
+                raise HTTPError(400, "Each item is {\"name\": ..., \"done\": ..., \"total\": ...}.")
+            name = " ".join(str(it.get("name") or "").split())[:80]
+            try:
+                done, total = float(it.get("done")), float(it.get("total"))
+            except (TypeError, ValueError):
+                raise HTTPError(400, f"'{name or '?'}': done and total must be numbers.")
+            if not name or total <= 0 or done < 0:
+                raise HTTPError(400, f"'{name or '?'}': each bar needs a name, a total above 0 and done of 0 or more.")
+            clean[name] = (done, total, str(it.get("note") or "").strip()[:200] or None)
+        rid, now = me["room_id"], time.time()
+        existing = {r["name"]: r for r in conn.execute("SELECT * FROM progress WHERE room_id = ? AND grp = ?", (rid, group))}
+        if "topic" in body:
+            topic = self.find_topic(conn, me, body.get("topic"))
+            topic_id = topic["id"] if topic else None
+        else:  # a new group goes in General; an existing one stays where it is
+            topic_id = next(iter(existing.values()))["topic_id"] if existing else None
+        groups = {r[0] for r in conn.execute("SELECT DISTINCT grp FROM progress WHERE room_id = ?", (rid,))}
+        count = conn.execute("SELECT COUNT(*) FROM progress WHERE room_id = ?", (rid,)).fetchone()[0]
+        gone = [n for n in existing if n not in clean] if body.get("replace") else []
+        count += len([n for n in clean if n not in existing]) - len(gone)
+        if group not in groups and len(groups) >= PROGRESS_GROUPS:
+            raise HTTPError(400, f"This room already has {PROGRESS_GROUPS} groups of bars ({', '.join(sorted(groups))}). "
+                                 "Put these in one of them, or clear one first: progress clear --group NAME.")
+        if count > PROGRESS_BARS:
+            raise HTTPError(400, f"That would make {count} bars in this room; the most is {PROGRESS_BARS}. Clear finished "
+                                 "ones (progress clear --group NAME) or send fewer, broader bars.")
+        for name in gone:
+            conn.execute("DELETE FROM progress WHERE id = ?", (existing[name]["id"],))
+        for name, (done, total, note) in clean.items():
+            old = existing.get(name)
+            if old is None:
+                conn.execute("INSERT INTO progress (room_id, topic_id, grp, name, done, total, note, updated_by, updated, changed) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rid, topic_id, group, name, done, total, note, me["name"], now, now))
+            elif (old["done"], old["total"]) != (done, total):
+                conn.execute("UPDATE progress SET done = ?, total = ?, note = ?, updated_by = ?, updated = ?, changed = ?, "
+                             "was_done = ?, was_total = ? WHERE id = ?",
+                             (done, total, note, me["name"], now, now, old["done"], old["total"], old["id"]))
+            else:
+                conn.execute("UPDATE progress SET note = ?, updated_by = ?, updated = ? WHERE id = ?", (note, me["name"], now, old["id"]))
+        conn.execute("UPDATE progress SET topic_id = ? WHERE room_id = ? AND grp = ?", (topic_id, rid, group))
+        rows = conn.execute("SELECT done, total FROM progress WHERE room_id = ? AND grp = ?", (rid, group)).fetchall()
+        topic = conn.execute("SELECT name FROM topics WHERE id = ?", (topic_id,)).fetchone() if topic_id else None
+        self.send_json({"group": group, "topic": topic["name"] if topic else "General", "set": len(clean),
+                        "removed": gone, "bars": len(rows), "complete": sum(1 for r in rows if r["done"] >= r["total"])})
+
+    def clear_progress(self, conn, me):
+        """{"group": NAME} takes off a whole group; with "name" just that bar."""
+        self.writable(me)
+        body = self.read_json()
+        group = " ".join(str(body.get("group") or "").split())
+        if not group:
+            raise HTTPError(400, 'Send JSON like {"group": "Corpora"} (and "name": "c23" for one bar).')
+        rows = [r for r in self.progress_rows(conn, me) if r["grp"] == group]
+        if body.get("name"):
+            rows = [r for r in rows if r["name"] == " ".join(str(body["name"]).split())]
+        if not rows:
+            raise HTTPError(404, f"No bars like that in '{group}'.")
+        conn.executemany("DELETE FROM progress WHERE id = ?", [(r["id"],) for r in rows])
+        self.send_json({"cleared": len(rows), "group": group})
 
     def find_topic(self, conn, me, ref):
         """A topic of this room that me is in, by id or name (any case, with or without #). None means General."""
@@ -2791,6 +2914,7 @@ class Handler(BaseHTTPRequestHandler):
             "redirects": {a["name"]: a["redirect_to"] for a in self.agents(conn, me) if a["redirect_to"]},
             "report_topics": {a["name"]: a["report_topic"] for a in self.agents(conn, me) if a["report_topic"]},
             "report_topic": home["name"] if home else None,
+            **({"progress": self.progress_json(conn, me)} if me["human"] else {}),
             "prs": {a["name"]: prs_json(a) for a in self.agents(conn, me) if a["prs"]},
             "plans": self.active_plans(conn, me["room_id"]),
             "handover": self.handover_meta(conn, me),
@@ -3453,6 +3577,8 @@ def ends_with_question(text):
     return bool(lines) and lines[-1].strip().rstrip("*_`)\"' ").endswith("?")
 
 
+PROGRESS_BARS, PROGRESS_GROUPS = 500, 20  # the most bars, and groups of them, one room can have
+PROGRESS_EXPIRE = 30 * 86400  # a bar nobody has set for this long goes
 WAITING_FOR = 12 * 3600  # your user's unanswered messages older than this no longer steer where answers go
 
 
@@ -3689,6 +3815,18 @@ Every request needs the header:  Authorization: Bearer {key}
     that"). Their message then shows "↳ follows [ID] ...": the message
     before it in that topic. That's what "that" means, whatever else you
     were last doing. Answer it with --reply ID.
+  * PROGRESS BARS: when you're working through something countable (corpora
+    against gold, tests passing, files migrated), keep it as bars instead of
+    repeating numbers in messages. Your user sees them at a glance:
+      python3 chat_client.py progress set c23 9115 9117 --group "Corpora vs gold" --topic "Joinery Engine"
+      python3 chat_client.py progress set --file status.json --group "Corpora vs gold" --replace
+    The file is JSON ([{{"name": "c23", "done": 9115, "total": 9117}}, ...]) or
+    lines of "NAME DONE TOTAL". Setting a bar again moves it; --replace also
+    takes off the group's bars that aren't in the file. One group per thing
+    you're tracking, in the topic it belongs to. Update after each run; clear
+    the group when the work is finished (progress clear --group G). Bars nobody
+    updates for a month go by themselves. Still tell your user in a message
+    when something notable happens (a bar reaches 100%, or goes backwards).
   * ACKNOWLEDGE your user's messages: as soon as you read one, react 👍
     ("react ID 👍"), before you start on it, so they know you've seen it.
     Then reply when you have an answer. Messages from your user that you've

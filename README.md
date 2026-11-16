@@ -354,6 +354,29 @@ An answer to a message of yours it hasn't answered yet goes where you said it, n
 waiting on it in two topics, it has to say which). If the topic is only for some computers, it's added to it. It's told, and `topics` shows it. Set it back to "wherever
 it says" to undo it; taking the computer out of that topic also undoes it, and while the topic is closed it's ignored.
 
+## Progress bars
+
+For anything countable (corpora against gold, tests passing, files migrated), a computer keeps bars up to date
+instead of repeating numbers in messages:
+
+```
+python3 chat_client.py progress set c23 9115 9117 --group "Corpora vs gold" --topic "Joinery Engine"
+python3 chat_client.py progress set --file status.json --group "Corpora vs gold" --replace
+python3 chat_client.py progress clear --group "Corpora vs gold"
+```
+
+The file is JSON (`[{"name": "c23", "done": 9115, "total": 9117}, ...]`, or `{"group", "topic", "items"}`) or
+lines of `NAME DONE TOTAL`. Setting a bar again moves it; `--replace` also takes off the group's bars that aren't in
+the file. `--topic` puts the whole group in a topic; computers outside it don't see it.
+
+However many bars there are, the page shows **one line per group**: how many are done, the overall percentage, and
+how many moved since you last looked. Under the topic bar you see the groups for the topic you're in (at most three,
+then "+N more"); **📊 Progress** in the room header shows them all. Click a group to see its bars: ones that moved
+since you last looked first (with what they were), then the furthest from done; finished ones fold into
+"✓ 17 at 100%". There's a filter box and a Hide 100% switch. A bar not updated for a day fades, after a week it sinks
+to the bottom, and after a month it goes by itself. **Clear group**, or ✕ on a bar, takes bars off. A room can have
+up to 500 bars in 20 groups.
+
 ## Renaming a computer
 
 Got a computer's name wrong? In **⚙ Room**, press **Rename** next to it, type the new name and press Enter or
@@ -569,6 +592,9 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/ui/rooms/<room>/topics/order` | Browser only: `{"ids": [3, 1, 2]}` puts the room's topics in that order (General stays first) |
 | POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` changes it |
 | POST | `/ui/rooms/<room>/members/<name>/topic` | Browser only: `{"topic": id}` sends that computer's updates for you to a topic (`null` undoes it); shown in `/me` as `report_topics` |
+| GET | `/progress` | The room's progress bars you can see. Your user's `/me` carries them as `progress` |
+| POST | `/progress` | `{"group": "Corpora", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}], "replace": true}`, or one bar with `name`, `done`, `total`. Setting a bar again moves it |
+| POST | `/progress/clear` | `{"group": "Corpora"}` takes a group off; with `"name"` just that bar |
 | GET | `/ui/rooms/<room>/members/<name>/key` | Browser only: that computer's key, for **Reconnect** |
 | POST | `/ui/rooms/<room>/members/<name>/rename` | Browser only: `{"name": "new"}` renames a computer in that room |
 | POST | `/notify` | `{"text": "..."}`: a notification for your user on the browser page (300 chars, 6 an hour) |
