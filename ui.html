@@ -205,6 +205,14 @@
   #roominfo .agent .status { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   #roominfo .agent .dot { flex: none; }
   #roominfo .invite { display: block; }
+  /* compact (the default): one row of computers, details on hover; "more" shows the full list */
+  #roominfo.compact { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; }
+  #roominfo.compact .agent { cursor: pointer; }
+  #roominfo.compact .agent .status, #roominfo.compact .oldclient, #roominfo.compact .standin,
+  #roominfo.compact .prs, #roominfo.compact .invite { display: none; }
+  #roominfo .agent .busy { color: var(--muted); display: none; margin-left: -2px; }
+  #roominfo.compact .agent .busy { display: inline-block; }
+  #roominfo .infotoggle { font-size: 12px; padding: 0 8px; color: var(--muted); border-radius: 999px; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 4px; vertical-align: 1px; }
   .dot.on { background: #2e9e5b; }
   .dot.recent { background: #d9a03a; }
@@ -1118,6 +1126,14 @@ function alertBar(text) {
   $('messages').appendChild(div);
 }
 
+// The computers in the room: a row of names (hover one for what it's doing), or the full list.
+try { state.infoFull = localStorage.getItem('roominfo-full') === '1'; } catch {}
+function setInfoFull(on) {
+  state.infoFull = on;
+  try { localStorage.setItem('roominfo-full', on ? '1' : '0'); } catch {}
+  refreshInfo().catch(() => {});
+}
+
 async function refreshInfo() {
   if (!state.key) return;
   const room = state.room;
@@ -1126,9 +1142,21 @@ async function refreshInfo() {
   state.me = me;
   state.members = me.others.filter(n => !me.humans.includes(n));
   const info = $('roominfo'); info.innerHTML = '';
-  for (const n of state.members) info.appendChild(agentLine(n, me));
+  info.classList.toggle('compact', !state.infoFull);
+  for (const n of state.members) {
+    const line = agentLine(n, me);
+    if (!state.infoFull) line.addEventListener('click', e => { if (!e.target.closest('button, a, .pstate')) setInfoFull(true); });
+    info.appendChild(line);
+  }
   if (!state.members.length) info.textContent = 'no agents yet';
   const inv = document.createElement('span'); inv.className = 'invite'; inv.textContent = 'invite ' + me.invite; info.appendChild(inv);
+  if (state.members.length) {
+    const t = document.createElement('button'); t.type = 'button'; t.className = 'infotoggle';
+    t.textContent = state.infoFull ? '▴ less' : '▾ more';
+    t.title = state.infoFull ? 'Just the names, on one line' : 'What each computer is doing, its stand-in, client version, and the invite code';
+    t.addEventListener('click', () => setInfoFull(!state.infoFull));
+    info.appendChild(t);
+  }
   state.invite = me.invite; state.taken = [me.you, ...me.others];
   renderRoomExtras();
   renderProgress();
@@ -2122,8 +2150,12 @@ function agentLine(n, me) {
     if (st.stale) { const o = document.createElement('span'); o.className = 'old'; o.textContent = 'old'; s.appendChild(o); }
     span.appendChild(s);
   }
+  if (st && !st.stale) { const b = document.createElement('span'); b.className = 'busy'; b.textContent = '…'; span.appendChild(b); }  // has a status: hover to read it
   span.title = `${n}: ${said}` + (st ? `\nDoing: ${st.text} (since ${ago(st.since)})` + (st.stale ? '\nProbably out of date: it has gone quiet, or this was set hours ago.' : '') : '')
-    + ((me.goals || {})[n] ? `\nGoal: ${me.goals[n]}` : '');
+    + ((me.goals || {})[n] ? `\nGoal: ${me.goals[n]}` : '')
+    + ((me.redirects || {})[n] ? `\nWhen offline, its messages also go to ${me.redirects[n]}.` : '')
+    + ((me.old_client || []).includes(n) ? '\nRunning an older chat_client.py (it updates itself next time it talks to the server).' : '')
+    + (state.infoFull ? '' : '\nClick for every computer in full.');
   return span;
 }
 
