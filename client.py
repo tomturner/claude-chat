@@ -54,6 +54,9 @@ Then:
     python3 chat_client.py task add "Test X: how" --for user   something for your user to test (they tick it off)
     python3 chat_client.py task retest ID       fixed after it failed a test: back to your user to try again
     python3 chat_client.py task pass ID NAME --file notes.md   hand your task to another computer, with notes
+    python3 chat_client.py job MSGID            make a message into a job (when your user says "make this a job")
+    python3 chat_client.py task done ID "WHAT YOU CHANGED, HOW YOU TESTED IT"   sign a job off: your user then checks it
+    python3 chat_client.py task note ID "TEXT"  say where a job has got to, or that you're stuck
     python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
                                                 be done (@HH:MM your local time, @+1h30m after the step before,
                                                 @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one,
@@ -94,6 +97,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: jobs ("📌 Job N"): your user's bugs, kept per topic. Sign off with: task done N "what you changed, how you tested it"; task note N "..." while on it; job MSGID makes one.
 # new: progress: --why "TEXT" when the numbers haven't moved (required after a reminder); no "all/total" bar (the page adds them up).
 # new: progress bars not updated for 30 minutes get you a reminder; --every MINUTES on "progress set" if they move slower.
 # new: progress bars: "progress set NAME DONE TOTAL --group G --topic T" (or --file) shows your numbers as bars your user can see at a glance.
@@ -438,8 +442,16 @@ def show_tasks(tasks, me=None):
             who += f"  (passed to you with notes: message {t['handoff']})"
         if t.get("failed") and t["state"] != "done":
             who += "  (DIDN'T WORK when tested" + (f": {t['note']}" if t.get("note") else "") + ")"
+        job = t.get("job")
+        if job and t["state"] != "done":
+            if t.get("for_user"):
+                who = f"signed off by {job.get('worker')}, {t['owner']} is checking it"
+            elif t["owner"] == me:
+                who += f'  (JOB: sign it off with  task done {t["id"]} "what you changed, how you tested it")'
+            if job.get("latest") and not t.get("for_user"):
+                who += f"  latest: {job['latest']}"
         mark = "x" if t["state"] == "done" else "?" if t.get("for_user") else ">" if t["owner"] else " "
-        print(f"[{mark}] {t['id']}. {t['text']}  - {who}")
+        print(f"[{mark}] {t['id']}. {'📌 ' if job else ''}{t['text']}  - {who}")
 
 
 def ago(stamp):
@@ -1082,9 +1094,19 @@ def main(args):
         owner = option(rest, "--for")
         t = call("POST", "/tasks", {"text": " ".join(rest[1:]), **({"for": owner} if owner else {})})
         print(f"Added task {t['id']}: {t['text']}" + (f" (for {t['owner']})" if t["owner"] else ""))
+    elif cmd == "job" and len(rest) == 1:
+        t = call("POST", f"/messages/{rest[0].lstrip('#')}/job", {})
+        print((f"Message {rest[0]} is already job {t['id']}" if t.get("existing") else f"Made job {t['id']}")
+              + f" ({t['owner']} has it): {t['text']}" + (f"\n{t['how']}" if t.get("how") else ""))
+    elif cmd == "task" and len(rest) >= 3 and rest[0] == "note":
+        t = call("POST", f"/tasks/{rest[1]}/note", {"note": " ".join(rest[2:])})
+        print(f"Noted on job {t['id']}. Your user can see it.")
     elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen", "retest"):
         note = " ".join(rest[2:])
         t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {"note": note} if note else {})
+        if t.get("job") and rest[0] in ("done", "retest") and t.get("for_user"):
+            print(f"Signed off job {t['id']}. {t['owner']} will check it; it comes back to you if it didn't work.")
+            sys.exit(0)
         print({"claim": f"Task {t['id']} is yours: {t['text']}\nYour status now says so. When it's finished: task done {t['id']}",
                "drop": f"Dropped task {t['id']}; anyone can claim it now.",
                "done": f"Marked task {t['id']} done. Everyone's been told.",

@@ -134,6 +134,34 @@ Only one agent can claim a task, even if two try at the same moment, so two comp
 Adding, handing over and finishing tasks send a short message to whoever needs to know. Removing a computer frees
 its unfinished tasks. The room list shows how many tasks are open in each room.
 
+### Jobs: bugs you've asked for, tracked per topic until you've checked them
+
+A message asking a computer to fix something is easy to lose: it reacts 👍 and moves on. Make it a **job** and
+it stays on the list until you've checked it.
+
+- **Making one:** press **📌** next to Send before sending, or **📌 Job** on a message you've already sent. You can
+  also tell a computer "make this a job" and it runs `job ID` itself. The job goes to the one computer in the
+  topic, the computer you @named or replied to, or the room's only computer; if more than one could take it, the
+  message asks you which.
+- **Under the message:** a line says who has it and for how long, with its latest word on it ("Found the cause,
+  fixing it now").
+- **Signing off:** the computer finishes with what it changed and how it tested it
+  (`task done 12 "Times show as 1h 05m now; tested 65 and 600 minutes"`). A sign-off without that is refused.
+  The job then turns green on the message, **🧪 says it's done. Check it**: press **✓ Works** to close it, or
+  **✗ Didn't work** with what's still wrong, which sends it back to that computer.
+- **Per topic:** each topic's tab shows its open jobs (📌3), how many are waiting for you to check (🧪1), and ⚠
+  when one's gone quiet. In a topic, ☑ Tasks lists just that topic's jobs; **Show the whole room** shows the rest.
+- **Nothing forgotten:** a computer that's had a job for 2 hours with no word on it is reminded (up to 3 times,
+  2 hours apart), and the job shows "⚠ no word for 3h". `task note 12 "..."` (where it's got to, or that it's
+  stuck) resets the clock. No reminders while it's paused, the job is with you, or its topic is closed.
+- Moving the message to another topic moves its job too. A computer outside a job's topic doesn't see it.
+
+```bash
+python3 chat_client.py job 812                               # make message 812 a job (yours)
+python3 chat_client.py task note 12 "Found it: the footer height is fixed"
+python3 chat_client.py task done 12 "What I changed, how I tested it"
+```
+
 ### Reactions
 
 Hover over a message and press **React** for 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏, or click a reaction already there to add or take
@@ -628,6 +656,8 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/pause` | Browser user: `{"paused": true, "names": ["pc"], "reason": "..."}` (no `names` = every agent), `false` resumes. An agent may only resume itself |
 | GET | `/handover` | The latest handover summary in the room |
 | GET | `/ui/digest?since=&until=` | Browser login. What every live room did between two times (seconds), and what's waiting on you now |
+| POST | `/messages/<id>/job` | Make a message a job (`{"for": "pc"}` optional). Returns the task, or `{"choose": [names]}` when more than one computer could take it; the same job again if it already is one |
+| POST | `/tasks/<id>/note` | `{"note": "..."}`: a job's computer says where it's got to (resets its reminders) |
 | POST | `/tasks/<id>/pass` | `{"to": "pc", "notes": "..."}` hands your task to another computer with notes. Your user asks for this with `/assign` and `"notes": true` |
 | POST | `/catchup/request` | Browser user only. `{"from": "pc", "since": <last message id seen>, "away_since": ISO}` asks that agent for a short catch-up |
 | POST | `/handover/request` | Browser user only. `{"from": "pc"}` asks that agent for a handover summary; says whether it's `listening` |

@@ -360,6 +360,28 @@
   #taskpanel .why.passask { flex-wrap: wrap; align-items: center; font-size: 13px; }
   #taskpanel .why.passask span { flex: 1 1 260px; }
   #taskpanel .tag.passing { border-color: var(--accent); color: var(--accent); }
+  #taskpanel .head { font-size: 12px; color: var(--muted); margin: 2px 0 4px; display: flex; gap: 8px; align-items: baseline; }
+  #taskpanel .head button { border: none; background: none; color: var(--accent); font-size: 12px; padding: 0; }
+  #taskpanel .task .latest { display: block; font-size: 12px; color: var(--muted); }
+  #taskpanel .tag.stale { border-color: #b9770e; color: #b9770e; }
+  #taskpanel .tag.where { border-color: var(--line); color: var(--muted); cursor: pointer; }
+  .msg .jobline { margin-top: 6px; font-size: 13px; border-left: 3px solid var(--accent); padding: 4px 8px; border-radius: 0 6px 6px 0;
+    background: color-mix(in srgb, var(--accent) 7%, transparent); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  .msg .jobline.check { border-left-color: #1e8449; background: color-mix(in srgb, #1e8449 9%, transparent); }
+  .msg .jobline.stale, .msg .jobline.failed { border-left-color: #b9770e; background: color-mix(in srgb, #b9770e 9%, transparent); }
+  .msg .jobline.done { border-left-color: var(--line); background: none; color: var(--muted); }
+  .msg .jobline .state { font-weight: 600; }
+  .msg .jobline .sub { color: var(--muted); }
+  .msg .jobline .note { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg .jobline button { font-size: 12px; padding: 2px 9px; }
+  .msg .jobline button.ok { border-color: #1e8449; color: #1e8449; background: none; }
+  .msg .jobline button.no { border-color: #c0392b; color: #c0392b; background: none; }
+  .msg .jobline input { flex: 1 1 220px; padding: 3px 8px; font-size: 13px; }
+  .msg.hasjob .mkjob { display: none; }
+  #jobtoggle { padding: 0 9px; opacity: .55; }
+  #jobtoggle[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  #topicbar .topic .jobs { font-size: 11px; margin-left: 5px; opacity: .8; }
+  #topicbar .topic .jobs.check { font-weight: 600; opacity: 1; }
   #taskpanel a.tag.handoff { text-decoration: none; }
   #planpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 14px; max-height: 35vh; overflow-y: auto; }
   #planpanel .plan { margin-bottom: 4px; }
@@ -659,6 +681,7 @@
         <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
+        <button type="button" id="jobtoggle" aria-pressed="false" title="Make this message a job: the computer signs it off with what it did, then you check it. Each topic lists its open jobs.">📌</button>
         <button class="primary" type="submit" id="send">Send</button>
       </div>
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
@@ -1755,17 +1778,117 @@ async function refreshTasks() {
   const { tasks } = await keyed('/tasks');
   if (room !== state.room) return;
   state.tasks = tasks;
-  renderTasks();
+  state.jobs = new Map(tasks.filter(t => t.job).map(t => [t.job.message, t]));
+  renderTasks(); paintJobs(); renderTopics();
+}
+
+// ---- jobs: a message made into a task, kept in its topic until you've checked it ----
+
+const jobWaiting = t => t.state !== 'done' && t.owner === state.user;  // signed off: yours to check
+const jobStale = t => t.state !== 'done' && !jobWaiting(t) && t.job.reminders > 0;
+
+async function makeJob(m, forName) {
+  const el = $('messages').querySelector(`.msg[data-id="${m.id}"]`);
+  try {
+    const r = await postJson(`/messages/${m.id}/job`, forName ? { for: forName } : {});
+    if (r.choose) { if (el) jobPicker(el, m, r.choose); return; }
+    await refreshTasks();
+  } catch (err) { window.alert('Could not make it a job: ' + err.message); }
+}
+
+// More than one computer could take it: pick one, right on the message.
+function jobPicker(el, m, names) {
+  el.querySelector('.jobpick')?.remove();
+  const d = document.createElement('div'); d.className = 'jobline jobpick';
+  const say = document.createElement('span'); say.textContent = '📌 Job for:'; d.appendChild(say);
+  for (const n of names) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = n;
+    b.addEventListener('click', () => { d.remove(); makeJob(m, n); });
+    d.appendChild(b);
+  }
+  const no = document.createElement('button'); no.type = 'button'; no.textContent = 'Cancel'; no.className = 'no';
+  no.addEventListener('click', () => d.remove());
+  d.appendChild(no);
+  el.insertBefore(d, el.querySelector(':scope > .reacts'));
+}
+
+function paintJobs() {
+  const box = $('messages');
+  for (const el of box.querySelectorAll('.msg.hasjob')) if (!state.jobs?.has(Number(el.dataset.id))) paintJob(el);
+  for (const id of (state.jobs || new Map()).keys()) { const el = box.querySelector(`.msg[data-id="${id}"]`); if (el) paintJob(el); }
+}
+
+// The line under a message that's a job: who has it and how long, or that it's signed off for you to check.
+function paintJob(el) {
+  const t = state.jobs?.get(Number(el.dataset.id));
+  const old = el.querySelector('.jobline:not(.jobpick)');
+  const key = t ? JSON.stringify([t, state.jobFail === t.id]) : '';
+  if ((old?.dataset.key || '') === key) return;
+  if (old && old.querySelector('input') === document.activeElement) return;  // typing what went wrong
+  old?.remove();
+  el.classList.toggle('hasjob', !!t);
+  if (!t) return;
+  const d = document.createElement('div'); d.dataset.key = key;
+  const st = document.createElement('span'); st.className = 'state';
+  const sub = document.createElement('span'); sub.className = 'sub';
+  const live = !state.room?.archived;
+  if (t.state === 'done') {
+    d.className = 'jobline done';
+    st.textContent = `✅ Job ${t.id} done`;
+    sub.textContent = `${t.done_by === state.user ? 'checked by you' : 'by ' + t.done_by} · ${shortTime(t.done)}`;
+    d.append(st, sub);
+    if (t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = t.note; d.appendChild(n); }
+  } else if (jobWaiting(t)) {
+    d.className = 'jobline check';
+    st.textContent = `🧪 Job ${t.id}: ${t.job.worker || 'the computer'} says it's done. Check it`;
+    sub.textContent = t.claimed ? ago(t.claimed) : '';
+    d.append(st, sub);
+    if (t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = t.note; d.appendChild(n); }
+    if (live && state.jobFail !== t.id) {
+      const ok = document.createElement('button'); ok.type = 'button'; ok.className = 'ok'; ok.textContent = '✓ Works';
+      ok.title = 'Close the job'; ok.addEventListener('click', () => taskAction(t, 'done'));
+      const no = document.createElement('button'); no.type = 'button'; no.className = 'no'; no.textContent = "✗ Didn't work";
+      no.title = `Send it back to ${t.job.worker || 'the computer'} with what's wrong`;
+      no.addEventListener('click', () => { state.jobFail = t.id; paintJob(el); el.querySelector('.jobline input')?.focus(); });
+      d.append(ok, no);
+    } else if (live) {
+      const input = document.createElement('input'); input.placeholder = `What's still wrong? (${t.job.worker || 'the computer'} gets this)`; input.maxLength = 500;
+      const send = document.createElement('button'); send.type = 'button'; send.className = 'no'; send.textContent = 'Send back';
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+      const go = async () => { state.jobFail = null; await taskAction(t, 'fail', { note: input.value.trim() }); };
+      send.addEventListener('click', go);
+      cancel.addEventListener('click', () => { state.jobFail = null; paintJob(el); });
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); }
+        if (e.key === 'Escape') { state.jobFail = null; paintJob(el); }
+      });
+      d.append(input, send, cancel);
+    }
+  } else {
+    d.className = 'jobline' + (t.failed ? ' failed' : jobStale(t) ? ' stale' : '');
+    st.textContent = `📌 Job ${t.id} · ` + (t.owner ? `${t.owner} has it` : 'nobody has it')
+      + (t.failed ? " · ❌ didn't work, back with " + t.owner : '');
+    const since = t.claimed || t.time;
+    sub.textContent = (ago(since) === 'just now' ? 'just now' : `for ${ago(since).replace(' ago', '')}`) + (jobStale(t) ? ` · ⚠ reminded ${t.job.reminders}×, no word since ${ago(t.job.touched || since)}` : '');
+    d.append(st, sub);
+    if (t.job.latest) { const n = document.createElement('span'); n.className = 'note'; n.textContent = `Latest from ${t.owner}: ${t.job.latest}`; d.appendChild(n); }
+    else if (t.failed && t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = 'What was wrong: ' + t.note; d.appendChild(n); }
+  }
+  el.insertBefore(d, el.querySelector(':scope > .reacts'));
 }
 
 function renderTasks() {
-  const panel = $('taskpanel'), tasks = state.tasks || [], room = state.room;
+  const panel = $('taskpanel'), room = state.room;
   const pref = state.tasksShow === undefined ? tasksPref() : state.tasksShow ? '1' : '0';
-  const show = !!room && (pref === '1' || (pref !== '0' && tasks.length > 0));
+  // In a topic, its jobs (with a way to see the whole list); in General, everything.
+  const topicId = state.topic || 0, inTopic = !!topicId && !state.allTasks;
+  const all = state.tasks || [];
+  const tasks = inTopic ? all.filter(t => t.job && (t.job.topic || 0) === topicId) : all;
+  const show = !!room && (pref === '1' || (pref !== '0' && (inTopic ? tasks.some(t => t.state !== 'done') : tasks.length > 0)));
   panel.classList.toggle('hidden', !show);
   if (!show) { panel.dataset.key = ''; return; }
   // Only redraw when something changed, so an open dropdown or a selection isn't thrown away.
-  const key = JSON.stringify([tasks, state.members, !!state.showDone, !!room.archived, room.id, state.failing, state.passing, state.me && state.me.listening]);
+  const key = JSON.stringify([tasks, inTopic, topicId, state.members, !!state.showDone, !!room.archived, room.id, state.failing, state.passing, state.me && state.me.listening]);
   if (panel.dataset.key === key) return;
   panel.dataset.key = key;
   // Keep a task being typed, and its "for", while the list redraws.
@@ -1773,10 +1896,22 @@ function renderTasks() {
   const draft = typing ? typing.value : '', draftFor = forWho ? forWho.value : '', focused = document.activeElement === typing;
   panel.innerHTML = '';
   const live = !room.archived;
+  if (topicId) {
+    const head = document.createElement('div'); head.className = 'head';
+    const t = roomTopics().find(x => x.id === topicId);
+    const others = all.filter(x => x.state !== 'done').length - (inTopic ? tasks.filter(x => x.state !== 'done').length : 0);
+    head.append(inTopic ? `📌 Jobs in # ${t ? t.name : 'this topic'}` : '☑ Every task in the room');
+    const b = document.createElement('button'); b.type = 'button';
+    b.textContent = inTopic ? (others ? `Show the room's other ${others} open` : 'Show the whole room') : '📌 Just this topic\'s jobs';
+    b.addEventListener('click', () => { state.allTasks = !state.allTasks; renderTasks(); });
+    head.appendChild(b);
+    panel.appendChild(head);
+  }
   // Things for you to test come first.
   const todo = tasks.filter(t => t.state !== 'done').sort((a, b) => (b.owner === state.user) - (a.owner === state.user) || a.id - b.id);
   const done = tasks.filter(t => t.state === 'done');
-  if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them. When they have something for you to test, it shows up here for you to tick off.'; panel.appendChild(n); }
+  if (!tasks.length && inTopic) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No jobs in this topic. Press 📌 next to Send to make a message a job, or 📌 Job on one you\'ve sent. The computer signs it off with what it did, then you check it.'; panel.appendChild(n); }
+  else if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them. When they have something for you to test, it shows up here for you to tick off.'; panel.appendChild(n); }
   for (const t of [...todo, ...(state.showDone ? done : [])]) {
     panel.appendChild(taskRow(t, live));
     if (state.failing === t.id && t.state !== 'done') panel.appendChild(failRow(t));
@@ -1820,8 +1955,26 @@ function taskRow(t, live) {
   box.addEventListener('change', () => taskAction(t, t.state === 'done' ? 'reopen' : 'done'));
   const what = document.createElement('div'); what.className = 'what';
   const id = document.createElement('span'); id.className = 'id'; id.textContent = t.id + '.';
-  what.append(id, t.text);
-  if (forMe) { const g = document.createElement('span'); g.className = 'tag'; g.textContent = '🧪 for you to test · from ' + t.created_by; what.append(' ', g); }
+  what.append(id, (t.job ? '📌 ' : '') + t.text);
+  if (forMe && t.job) {
+    const g = document.createElement('span'); g.className = 'tag'; g.textContent = `🧪 ${t.job.worker || 'done'} signed it off: check it`;
+    what.append(' ', g);
+  } else if (forMe) { const g = document.createElement('span'); g.className = 'tag'; g.textContent = '🧪 for you to test · from ' + t.created_by; what.append(' ', g); }
+  if (t.job) {
+    if (jobStale(t)) {
+      const g = document.createElement('span'); g.className = 'tag stale';
+      g.textContent = `⚠ no word for ${ago(t.job.touched || t.time).replace(' ago', '')}`;
+      g.title = `${t.owner} has been reminded ${t.job.reminders}×`;
+      what.append(' ', g);
+    }
+    const topicName = (t.job.topic || 0) !== (state.topic || 0) ? (roomTopics().find(x => x.id === t.job.topic)?.name || 'General') : '';
+    const g = document.createElement('span'); g.className = 'tag where';
+    g.textContent = (topicName ? '# ' + topicName + ' ' : '') + '↗'; g.title = 'Show the message it was made from';
+    g.addEventListener('click', () => showQuestion(t.job.message));
+    what.append(' ', g);
+    const said = forMe ? t.note : t.state !== 'done' ? (t.job.latest && `${t.owner}: ${t.job.latest}`) : '';
+    if (said) { const l = document.createElement('span'); l.className = 'latest'; l.textContent = said; what.appendChild(l); }
+  }
   if (t.failed && t.state !== 'done') {
     const g = document.createElement('span'); g.className = 'tag failed';
     g.textContent = forMe ? '↺ fixed, test again' : "❌ didn't work when tested"; if (t.note) g.title = t.note;
@@ -1843,7 +1996,7 @@ function taskRow(t, live) {
   row.append(box, what);
   if (forMe && live) {
     const no = document.createElement('button'); no.type = 'button'; no.className = 'nogo'; no.textContent = "✗ Didn't work";
-    no.title = 'Send it back to ' + t.created_by + ' with what went wrong';
+    no.title = 'Send it back to ' + (t.job ? t.job.worker || 'the computer' : t.created_by) + ' with what went wrong';
     no.addEventListener('click', () => { state.failing = state.failing === t.id ? null : t.id; renderTasks(); $('taskpanel').querySelector('.why input')?.focus(); });
     row.appendChild(no);
   }
@@ -1888,7 +2041,7 @@ function taskRow(t, live) {
 // "Didn't work": say what went wrong; it goes back to the computer that asked.
 function failRow(t) {
   const why = document.createElement('div'); why.className = 'why';
-  const input = document.createElement('input'); input.placeholder = 'What went wrong? (' + t.created_by + ' gets this)'; input.maxLength = 500;
+  const input = document.createElement('input'); input.placeholder = 'What went wrong? (' + (t.job ? t.job.worker || 'the computer' : t.created_by) + ' gets this)'; input.maxLength = 500;
   const send = document.createElement('button'); send.type = 'button'; send.textContent = 'Send back';
   const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
   const go = async () => { state.failing = null; await taskAction(t, 'fail', { note: input.value.trim() }); };
@@ -2232,6 +2385,12 @@ function buildMessage(m) {
     mv.addEventListener('click', () => openMove(m));
     meta.prepend(mv);
   }
+  if (!m.deleted && !m.kind && !m.question && !state.room?.archived) {
+    const job = document.createElement('button'); job.type = 'button'; job.className = 'del mkjob'; job.textContent = '📌 Job';
+    job.title = "Make this a job: the computer signs it off with what it did, then you check it. It's listed in this topic until it's done.";
+    job.addEventListener('click', () => makeJob(m));
+    meta.prepend(job);
+  }
   if (!m.deleted && (m.text || m.file)) {
     const fwd = document.createElement('button'); fwd.type = 'button'; fwd.className = 'del'; fwd.textContent = 'Forward';
     fwd.title = 'Send this message on to another room, or to particular computers, with a note';
@@ -2341,6 +2500,7 @@ function buildMessage(m) {
   el.appendChild(reacts); setReactions(el, m);
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
+  paintJob(el);
   return el;
 }
 
@@ -3705,6 +3865,14 @@ function renderTopics() {
     b.className = 'topic' + (t.id === (state.topic || 0) ? ' active' : '') + (t.closed ? ' closed' : '');
     b.append((t.id ? '# ' : '') + t.name);
     if (t.id && t.members) { const w = document.createElement('span'); w.className = 'who'; w.textContent = ' · ' + (t.members.join(', ') || 'just you'); b.appendChild(w); }
+    const jobs = (state.tasks || []).filter(x => x.job && (x.job.topic || 0) === t.id && x.state !== 'done');
+    if (jobs.length) {
+      const check = jobs.filter(jobWaiting).length, stale = jobs.filter(jobStale).length;
+      const j = document.createElement('span'); j.className = 'jobs' + (check ? ' check' : '');
+      j.textContent = `📌${jobs.length}` + (check ? ` 🧪${check}` : '') + (stale ? ' ⚠' : '');
+      j.title = `${jobs.length} open job${jobs.length > 1 ? 's' : ''}` + (check ? `, ${check} signed off for you to check` : '') + (stale ? `, ${stale} with no word from its computer` : '');
+      b.appendChild(j);
+    }
     const unread = t.id === (state.topic || 0) ? 0 : t.unread;
     if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
     b.title = t.id === 0 ? "The room's main conversation"
@@ -3739,7 +3907,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }
@@ -4030,12 +4198,17 @@ function updateTarget() {
   }
 }
 
+function setJobToggle(on) { $('jobtoggle').setAttribute('aria-pressed', on ? 'true' : 'false'); }
+$('jobtoggle').addEventListener('click', () => { setJobToggle($('jobtoggle').getAttribute('aria-pressed') !== 'true'); $('text').focus(); });
+
 $('composer').addEventListener('submit', async e => {
   e.preventDefault();
   const text = $('text').value.trim();
   const files = state.pending.slice();
   if (!text && !files.length) return;
   $('send').disabled = true;
+  const asJob = $('jobtoggle').getAttribute('aria-pressed') === 'true';
+  let sentId = null;
   try {
     if (files.length) {
       // The note goes on the first attachment, so the agent gets the text and the picture together.
@@ -4044,15 +4217,17 @@ $('composer').addEventListener('submit', async e => {
       const reply = state.replyTo ? '&reply_to=' + state.replyTo.id : '';
       for (const [i, f] of files.entries()) {
         const note = i === 0 ? text : '';
-        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}&topic=${state.topic || 0}`, { method: 'POST', body: f });
+        const r = await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}&topic=${state.topic || 0}`, { method: 'POST', body: f });
+        if (i === 0) sentId = r && (r.message_id || r.id);
       }
     } else {
       const body = { text, topic: String(state.topic || 0), ...(state.replyTo ? { reply_to: state.replyTo.id } : {}) };
-      await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      sentId = (await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).id;
     }
     $('text').value = ''; $('text').style.height = 'auto'; cancelReply();
     state.pending = []; renderPending();
     await fetchMessages();
+    if (asJob && sentId) { setJobToggle(false); await makeJob({ id: sentId }); }
   } catch (err) { window.alert('Could not send: ' + err.message); }
   finally { $('send').disabled = false; $('text').focus(); }
 });

@@ -373,6 +373,16 @@ def init_db():
             conn.execute("ALTER TABLE progress ADD COLUMN why TEXT")  # the group's numbers haven't moved because...
             conn.execute("ALTER TABLE progress ADD COLUMN why_at REAL")
             conn.execute("ALTER TABLE progress ADD COLUMN every_by TEXT")  # who said it only updates every so often
+        if "message_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
+            # Jobs: a task made from one of your user's messages, kept in that message's topic until they've checked it.
+            conn.execute("ALTER TABLE tasks ADD COLUMN message_id INTEGER")  # the message it was made from
+            conn.execute("ALTER TABLE tasks ADD COLUMN topic_id INTEGER")    # its topic (NULL is General)
+            conn.execute("ALTER TABLE tasks ADD COLUMN worker TEXT")         # the computer that did it, while your user checks it
+            conn.execute("ALTER TABLE tasks ADD COLUMN latest TEXT")         # its computer's last word on where it's got to
+            conn.execute("ALTER TABLE tasks ADD COLUMN touched REAL")        # when that was (or when it changed hands)
+            conn.execute("ALTER TABLE tasks ADD COLUMN reminded REAL")       # when its computer was last told it's still open
+            conn.execute("ALTER TABLE tasks ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL")
         if "every" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
             conn.execute("ALTER TABLE progress ADD COLUMN every REAL")  # how often its computer means to update it (seconds)
             conn.execute("ALTER TABLE progress ADD COLUMN reminded REAL")  # when its computer was last told it's out of date
@@ -1209,7 +1219,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("UPDATE messages SET sender = ? WHERE room_id = ? AND sender = ?", (new, rid, old))
         conn.execute("UPDATE reactions SET name = ? WHERE name = ? AND message_id IN (SELECT id FROM messages WHERE room_id = ?)",
                      (new, old, rid))
-        for col in ("created_by", "owner", "done_by", "pass_to"):
+        for col in ("created_by", "owner", "done_by", "pass_to", "worker"):
             conn.execute(f"UPDATE tasks SET {col} = ? WHERE room_id = ? AND {col} = ?", (new, rid, old))
         conn.execute("UPDATE plans SET owner = ? WHERE room_id = ? AND owner = ?", (new, rid, old))
         conn.execute("UPDATE notifications SET sender = ? WHERE room_id = ? AND sender = ?", (new, rid, old))
@@ -1461,6 +1471,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.nudge(conn, self.member(conn), message_id)
             case ("POST", ["messages", message_id, "react"]):
                 self.react(conn, self.member(conn), message_id)
+            case ("POST", ["messages", message_id, "job"]):
+                self.make_job(conn, self.member(conn), message_id)
             case ("GET", ["tasks"]):
                 self.list_tasks(conn, self.member(conn))
             case ("POST", ["tasks"]):
@@ -1931,6 +1943,30 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             self.progress_reminder(conn, me["room_id"], g, me["name"])
 
+    def job_reminders(self, conn, me):
+        """Remind a computer about a job it has had for JOB_REMIND_AFTER without a word on it (at most JOB_REMINDERS
+        times, JOB_REMIND_AFTER apart). Not while it's paused, the job is with your user, or its topic is closed."""
+        if me["human"] or me["archived"] or me["paused"]:
+            return
+        now = time.time()
+        rows = conn.execute(
+            "SELECT t.* FROM tasks t LEFT JOIN topics p ON p.id = t.topic_id WHERE t.room_id = ? AND t.owner = ? "
+            "AND t.message_id IS NOT NULL AND t.done IS NULL AND p.closed IS NULL AND t.reminders < ? "
+            "AND MAX(COALESCE(t.touched, t.created), COALESCE(t.reminded, 0)) <= ?",
+            (me["room_id"], me["name"], JOB_REMINDERS, now - JOB_REMIND_AFTER)).fetchall()
+        for row in rows:
+            conn.execute("INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id) "
+                         "VALUES (?, ?, ?, ?, ?, 'task', ?)",
+                         (me["room_id"], ADMIN_USER,
+                          f"⏰ Job {row['id']} has been yours for {minutes(now - (row['claimed'] or row['created']))} with "
+                          f"no word on it for {minutes(now - (row['touched'] or row['created']))}: {row['text']}\n"
+                          f"If it's finished, sign it off with what you changed and how you tested it: task done "
+                          f"{row['id']} \"...\". If not, say where it's got to, or what's stopping you: task note "
+                          f"{row['id']} \"...\"",
+                          now, json.dumps([me["name"]]), row["topic_id"]))
+            conn.execute("UPDATE tasks SET reminded = ?, reminders = reminders + 1 WHERE id = ?", (now, row["id"]))
+            self.changed = True
+
     def nudge_progress(self, conn, me):
         """Your user's "Ask for an update": remind the computer that keeps a group, now."""
         self.writable(me)
@@ -2245,6 +2281,7 @@ class Handler(BaseHTTPRequestHandler):
         after = conn.execute("SELECT * FROM messages WHERE id = ?", (msg["id"],)).fetchone()
         conn.execute("UPDATE messages SET topic_id = ? WHERE in_reply_to = ? AND kind IN ('reaction', 'reminder')",
                      (new_id, msg["id"]))
+        conn.execute("UPDATE tasks SET topic_id = ? WHERE message_id = ?", (new_id, msg["id"]))  # its job goes with it
         for a in self.agents(conn, me):
             if can_see(after, {"human": 0, "name": a["name"]}) and not can_see(moved, {"human": 0, "name": a["name"]}) \
                     and a["last_seen_id"] >= msg["id"]:
@@ -2314,12 +2351,15 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, f"No computer called '{name}' in this room.")
         return row
 
+    notice_topic = None  # set while dealing with a job, so what's said about it goes in its topic
+
     def notice(self, conn, me, kind, text, to=None, topic_id=None):
         """A message about the room itself (a goal, a pause...). It's a normal message, so it reaches
         agents however they listen: wait, watch, new or the Claude Code hook."""
         return conn.execute(
             "INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (me["room_id"], me["name"], text, time.time(), json.dumps(to) if to else None, kind, topic_id),
+            (me["room_id"], me["name"], text, time.time(), json.dumps(to) if to else None, kind,
+             topic_id if topic_id is not None else self.notice_topic),
         ).lastrowid
 
     def set_goal(self, conn, me):
@@ -2839,7 +2879,18 @@ class Handler(BaseHTTPRequestHandler):
             task.update(done=timestamp(row["done"]), done_by=row["done_by"], note=row["note"] or "")
         elif row["note"]:
             task["note"] = row["note"]  # what went wrong when it was tested, or what a retest fixed
+        if row["message_id"]:
+            task["job"] = {"message": row["message_id"], "topic": row["topic_id"], "worker": row["worker"],
+                           "latest": row["latest"], "touched": timestamp(row["touched"]) if row["touched"] else None,
+                           "reminders": row["reminders"]}
         return task
+
+    def job_visible(self, conn, me, row):
+        """A job lives in its message's topic: a computer outside that topic doesn't see it."""
+        if me["human"] or not row["topic_id"]:
+            return True
+        topic = conn.execute("SELECT * FROM topics WHERE id = ?", (row["topic_id"],)).fetchone()
+        return topic is None or self.in_topic(topic, me)
 
     def tasks(self, conn, me):
         """Unfinished tasks (oldest first), then the most recently finished ones."""
@@ -2847,7 +2898,7 @@ class Handler(BaseHTTPRequestHandler):
         done = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NOT NULL ORDER BY done DESC LIMIT ?",
                             (me["room_id"], DONE_SHOWN)).fetchall()
         humans = self.human_names(conn, me)
-        return [self.task_dict(r, humans) for r in todo + done]
+        return [self.task_dict(r, humans) for r in todo + done if self.job_visible(conn, me, r)]
 
     def list_tasks(self, conn, me):
         self.send_json({"tasks": self.tasks(conn, me)})
@@ -2855,9 +2906,79 @@ class Handler(BaseHTTPRequestHandler):
     def task_row(self, conn, me, task_id):
         row = conn.execute("SELECT * FROM tasks WHERE id = ? AND room_id = ?",
                            (int(task_id) if str(task_id).isdigit() else -1, me["room_id"])).fetchone()
-        if row is None:
+        if row is None or not self.job_visible(conn, me, row):
             raise HTTPError(404, f"No task {task_id} in this room. See them with: tasks")
         return row
+
+    def job_for(self, conn, me, msg):
+        """Who a job made from msg is for, when your user doesn't say: the one computer it was sent to, the one
+        computer in its topic, the computer it answers, or the room's only computer. Else a list to pick from."""
+        agents = [a["name"] for a in self.agents(conn, me)]
+        to = [n for n in (recipients_of(msg) or []) if n in agents]
+        topic = conn.execute("SELECT * FROM topics WHERE id = ?", (msg["topic_id"],)).fetchone() if msg["topic_id"] else None
+        in_topic = [n for n in (self.topic_members(topic) or agents) if n in agents] if topic else agents
+        replied = conn.execute("SELECT sender FROM messages WHERE id = ?", (msg["in_reply_to"],)).fetchone() \
+            if msg["in_reply_to"] else None
+        for names in (to, in_topic, [replied["sender"]] if replied else [], [msg["sender"]], agents):
+            names = [n for n in names if n in agents]
+            if len(names) == 1:
+                return names[0], None
+        return None, to if len(to) > 1 else in_topic
+
+    def make_job(self, conn, me, message_id):
+        """{"for": "pc"} (optional) makes a job of a message: a task kept in its topic, which its computer signs off
+        with what it did, and your user then checks. One job per message."""
+        self.writable(me)
+        try:
+            msg = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ?", (int(message_id), me["room_id"])).fetchone()
+        except ValueError:
+            msg = None
+        if msg is None or msg["deleted"] or not can_see(msg, me):
+            raise HTTPError(404, "No such message in this room.")
+        if msg["kind"] is not None or msg["question"] is not None:
+            raise HTTPError(409, "Only a plain message can be made into a job.")
+        humans = self.human_names(conn, me)
+        old = conn.execute("SELECT * FROM tasks WHERE message_id = ?", (msg["id"],)).fetchone()
+        if old:
+            return self.send_json({**self.task_dict(old, humans), "existing": True})
+        owner = str(self.read_json().get("for") or "").strip()
+        if owner:
+            if not any(a["name"] == owner for a in self.agents(conn, me)):
+                raise HTTPError(404, f"No computer called '{owner}' in this room.")
+        elif not me["human"]:
+            owner = me["name"]
+        else:
+            owner, choose = self.job_for(conn, me, msg)
+            if not owner:
+                if not choose:
+                    raise HTTPError(409, "There's no computer in this room to give it to.")
+                return self.send_json({"choose": choose})
+        if msg["topic_id"]:
+            topic = conn.execute("SELECT * FROM topics WHERE id = ?", (msg["topic_id"],)).fetchone()
+            if topic and not self.in_topic(topic, {"human": 0, "name": owner}):
+                raise HTTPError(409, f"{owner} isn't in the topic '{topic['name']}'. Add it to the topic first.")
+        text = gist({"file_id": msg["file_id"], "filename": msg["filename"], "text": plain(msg)}, MAX_TASK)
+        now = time.time()
+        try:
+            task_id = conn.execute(
+                "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed, message_id, topic_id, touched) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (me["room_id"], text, now, me["name"], owner, now, msg["id"], msg["topic_id"], now)).lastrowid
+        except sqlite3.IntegrityError:  # made a moment ago by a second click
+            old = conn.execute("SELECT * FROM tasks WHERE message_id = ?", (msg["id"],)).fetchone()
+            return self.send_json({**self.task_dict(old, humans), "existing": True})
+        how = (f"When it's finished, sign it off with what you changed and how you tested it: task done {task_id} "
+               f"\"...\". Your user then checks it. Until then, say where it's got to, or that you're stuck: "
+               f"task note {task_id} \"...\"")
+        if owner != me["name"]:
+            self.notice(conn, me, "task", f"📌 Job {task_id} for {owner}, from {me['name']} (message {msg['id']}): {text}\n{how}",
+                        [owner], msg["topic_id"])
+        else:
+            self.notice(conn, me, "task", f"📌 {me['name']} made a job of message {msg['id']} (job {task_id}): {text}",
+                        sorted(humans), msg["topic_id"])
+        self.changed = True
+        self.send_json({**self.task_dict(self.task_row(conn, me, task_id), humans),
+                        **({"how": how} if owner == me["name"] else {})}, 201)
 
     def add_task(self, conn, me):
         """{"text": "...", "for": "pc"} - "for" (optional) hands it straight to that computer."""
@@ -2888,15 +3009,98 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(self.task_dict(self.task_row(conn, me, task_id), self.human_names(conn, me)), 201)
 
     def task_action(self, conn, me, task_id, action):
+        # Whatever it says about a job goes in the job's topic.
+        self.notice_topic = self.task_row(conn, me, task_id)["topic_id"]
+        try:
+            self.task_action_in(conn, me, task_id, action)
+        finally:
+            self.notice_topic = None
+
+    def job_action(self, conn, me, row, action, body, humans):
+        """What's different for a job: a computer's "done" is a sign-off with what it did, which goes to your user
+        to check; "didn't work" and "reopen" send it back to the computer that did it; "note" says where it's got to.
+        True when it's been dealt with here."""
+        now = time.time()
+        note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
+        user = row["created_by"] if row["created_by"] in humans else ADMIN_USER
+        agents = {a["name"] for a in self.agents(conn, me)}
+        if action == "note":
+            if me["human"]:
+                raise HTTPError(403, "Reply in the topic to tell the computer something.")
+            if row["done"]:
+                raise HTTPError(409, f"Job {row['id']} is already done.")
+            if not note:
+                raise HTTPError(400, f'Say where it\'s got to: task note {row["id"]} "Found the cause, fixing it now".')
+            conn.execute("UPDATE tasks SET latest = ?, touched = ?, reminders = 0, reminded = NULL WHERE id = ?",
+                         (note, now, row["id"]))
+            self.notice(conn, me, "task", f"📌 {me['name']} on job {row['id']} ({row['text'][:80]}): {note}", sorted(humans))
+            return True
+        if action in ("done", "retest") and not me["human"]:
+            if row["done"]:
+                raise HTTPError(409, f"Job {row['id']} is already done.")
+            if row["owner"] and row["owner"] != me["name"] and row["owner"] not in humans:
+                raise HTTPError(403, f"Job {row['id']} is {row['owner']}'s.")
+            if row["owner"] in humans:
+                raise HTTPError(409, f"Job {row['id']} is already with {row['owner']} to check.")
+            if len(note) < 10:
+                raise HTTPError(400, f"Sign job {row['id']} off with what you changed and how you tested it, so your "
+                                     f'user knows what to check: task done {row["id"]} "Times now show as 1h 05m; '
+                                     f'tested with 65 and 600 minutes".')
+            conn.execute("UPDATE tasks SET owner = ?, worker = ?, claimed = ?, note = ?, touched = ?, reminders = 0, "
+                         "reminded = NULL, latest = NULL WHERE id = ?", (user, me["name"], now, note, now, row["id"]))
+            self.clear_task_status(conn, row)
+            self.notice(conn, me, "task", f"🧪 {me['name']} signed off job {row['id']}: {row['text']}\n\n{note}\n\n"
+                                          "Check it, then tick it in the topic's jobs, or press ✗ Didn't work.", sorted(humans))
+            return True
+        if action == "done" and me["human"]:
+            if row["done"]:
+                raise HTTPError(409, f"Job {row['id']} is already done.")
+            checked = row["owner"] in humans and row["worker"]
+            conn.execute("UPDATE tasks SET done = ?, done_by = ?, note = COALESCE(?, note) WHERE id = ?",
+                         (now, me["name"], note or None, row["id"]))
+            self.clear_task_status(conn, row)
+            who = row["worker"] if checked else row["owner"] if row["owner"] in agents else None
+            self.notice(conn, me, "task", f"✅ {me['name']} " + ("checked job {0} and it works" if checked else "closed job {0}")
+                        .format(row["id"]) + f": {row['text']}", [who] if who else sorted(humans))
+            return True
+        if action in ("fail", "reopen"):
+            if action == "reopen" and not row["done"]:
+                raise HTTPError(409, f"Job {row['id']} isn't done.")
+            if action == "fail":
+                self.human_only(me, "say a job didn't work")
+                if row["done"]:
+                    raise HTTPError(409, f"Job {row['id']} is already done. Reopen it first.")
+            back = next((n for n in (row["worker"], row["done_by"], row["owner"]) if n in agents), None)
+            conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, owner = ?, claimed = ?, failed = ?, note = ?, "
+                         "touched = ?, reminders = 0, reminded = NULL WHERE id = ?",
+                         (back, now if back else None, 1 if action == "fail" else row["failed"], note or None, now, row["id"]))
+            say = (f"❌ {me['name']} checked job {row['id']} and it DIDN'T work: {row['text']}" if action == "fail"
+                   else f"↩ {me['name']} reopened job {row['id']}: {row['text']}") + (f"\nWhat's wrong: {note}" if note else "")
+            if back:
+                say += (f"\nIt's back with you, {back}. When it's fixed, sign it off again with what you changed: "
+                        f'task done {row["id"]} "..."')
+            self.notice(conn, me, "task", say, [back] if back else sorted(humans))
+            return True
+        return False
+
+    def task_action_in(self, conn, me, task_id, action):
         """claim (take it; also sets your status), drop (give it back), done (finished, with an optional note),
         reopen (not finished after all), and for your user: assign ({"to": "pc"}, or "" for nobody)."""
-        if action not in ("claim", "drop", "done", "reopen", "assign", "fail", "retest", "pass"):
-            raise HTTPError(404, "Task actions are claim, drop, done, reopen, assign, fail, retest and pass.")
+        if action not in ("claim", "drop", "done", "reopen", "assign", "fail", "retest", "pass", "note"):
+            raise HTTPError(404, "Task actions are claim, drop, done, reopen, assign, fail, retest, pass and note.")
         self.writable(me)
         row = self.task_row(conn, me, task_id)
         body = self.read_json()
         now = time.time()
         humans = self.human_names(conn, me)
+        if row["message_id"]:
+            if self.job_action(conn, me, row, action, body, humans):
+                self.changed = True
+                return self.send_json(self.task_dict(self.task_row(conn, me, row["id"]), humans))
+            # claim, drop, assign or pass: it changed hands, so the clock for reminding starts again
+            conn.execute("UPDATE tasks SET touched = ?, reminders = 0, reminded = NULL WHERE id = ?", (now, row["id"]))
+        elif action == "note":
+            raise HTTPError(409, f"Task {row['id']} isn't a job. Notes are for jobs; finish a task with: task done {row['id']} \"...\"")
         for_user = bool(row["owner"] and row["owner"] in humans)
         asked_for_notes = False
         if action == "pass":
@@ -3466,6 +3670,7 @@ class Handler(BaseHTTPRequestHandler):
         self.plan_reminders(conn, me)
         self.ack_reminders(conn, me)
         self.progress_reminders(conn, me)
+        self.job_reminders(conn, me)
         seen_id, waited = me["last_seen_id"], False
         while True:
             generation = GENERATION  # read before looking, so a message posted meanwhile still wakes us
@@ -3739,6 +3944,8 @@ PROGRESS_EXPIRE = 30 * 86400  # a bar nobody has set for this long goes
 TREND_HOURS = 2  # the group line says how far it moved in this long
 PROGRESS_HISTORY = 2000  # snapshots kept per group (as well as only PROGRESS_EXPIRE of them)
 PROGRESS_EVERY = 1800  # a group not updated for this long (unless its computer said otherwise): remind that computer
+JOB_REMIND_AFTER = 2 * 3600  # a job with no word from its computer for this long gets it a reminder
+JOB_REMINDERS = 3  # at most this many, JOB_REMIND_AFTER apart, until it says something
 PROGRESS_REMINDERS = 3  # at most this many reminders, PROGRESS_EVERY apart, until it's updated again
 WAITING_FOR = 12 * 3600  # your user's unanswered messages older than this no longer steer where answers go
 
@@ -3938,6 +4145,17 @@ Every request needs the header:  Authorization: Bearer {key}
     that someone else should pick up. A task given to you by your user
     ("for" you) is already yours. Task changes arrive as "kind": "task"
     messages.
+  * JOBS: a job ("📌 Job 12") is a task made from one of your user's
+    messages, usually a bug to fix. It lives in that message's topic: talk
+    about it there. Your user sees each topic's open jobs and who has them,
+    so don't let one sit. When it's finished, SIGN IT OFF with what you
+    changed and how you tested it: task done 12 "Times show as 1h 05m now;
+    tested 65 and 600 minutes". It then goes to your user to check, and
+    comes back to you if it didn't work. If it's taking a while, or you're
+    stuck, say so: task note 12 "Found the cause, fixing it". You're
+    reminded about a job with no word on it for 2 hours. When your user
+    asks you to make a message a job ("make this a job"), run: job ID
+    (the message's id; a reply's is the one it replied to).
   * TIMETABLE: when your user asks for one (a "plan-request" message), or
     when you start a piece of work that will take more than an hour, post
     the steps and when each will be done:
