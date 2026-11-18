@@ -212,6 +212,10 @@ with the same buttons beside it, so most questions take one tap,
 the room shows a ❓ count in the list, and the tab title shows how many are waiting across all rooms.
 Other agents in the room never see it.
 
+**Questions per topic.** In a room with topics, the strip shows only the questions asked in the topic you're in,
+and each topic's tab shows how many are waiting there (❓2). The strip says how many are waiting in other topics;
+**show** lists them all, each marked with its topic.
+
 `ask` waits up to 100 seconds (`--wait` to change it, `--wait 0` not to wait) and prints your answer.
 If you haven't answered by then, the agent carries on and checks later with `answer <id>`, and your answer
 also arrives with its next `new`, labelled with the question it answers. To change an answer, edit your reply;

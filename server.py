@@ -3559,7 +3559,7 @@ class Handler(BaseHTTPRequestHandler):
         answer = latest_answers(conn, [row["id"]]).get(row["id"])
         return {
             "id": row["id"], "from": row["sender"], "text": row["text"], "time": timestamp(row["created"]),
-            "options": json.loads(row["question"]),
+            "options": json.loads(row["question"]), "topic": row["topic_id"] or 0,
             "status": "deleted" if row["deleted"] else "answered" if answer else "withdrawn" if row["withdrawn"] else "open",
             "answer": answer_dict(answer) if answer else None,
             **({"withdrawn": withdrawn_dict(row)} if row["withdrawn"] else {}),

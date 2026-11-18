@@ -105,6 +105,10 @@
   #asks button.qa { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 10px; font-size: 13px; border: 1px solid var(--accent); border-radius: 12px; background: none; color: var(--accent); }
   #asks button.qa:hover:not(:disabled) { background: var(--accent); color: #fff; }
   #asks b { color: var(--accent); }
+  #asks .title { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  #asks .title .others { border: none; background: none; padding: 0; font-size: 12px; font-weight: 400; color: var(--accent); text-decoration: underline; }
+  #asks .where { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
+  #topicbar .topic .qs { font-size: 11px; margin-left: 5px; font-weight: 600; }
   .msg.question { border: 2px solid var(--accent); width: min(720px, 85%); }
   .msg.question.answered { border-color: var(--line); border-width: 1px; }
   .msg .qlabel { font-size: 12px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
@@ -2811,20 +2815,53 @@ async function refreshQuestions() {
   if (!room) return;
   const { questions } = await keyed('/questions');
   if (room !== state.room) return;
-  const open = questions.filter(q => q.status === 'open');
-  state.openQuestions = open.length;
+  state.openQuestions = questions.filter(q => q.status === 'open').length;
+  state.questionList = questions;
+  renderAsks(); renderTopics();
+  // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.
+  for (const q of questions) {
+    const el = $('messages').querySelector(`.msg[data-id="${q.id}"]`);
+    const m = state.msgs.get(q.id);
+    if (!el || !m || !m.question) continue;
+    if (questionKey(q) === el.dataset.answer) continue;
+    // Keep a half-typed answer, unless the agent has withdrawn the question: then there's nothing to answer.
+    const typing = el.querySelector('.answerbox textarea');
+    if (!q.withdrawn && typing && (typing.value || document.activeElement === typing)) continue;
+    el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer, withdrawn: q.withdrawn } }));
+  }
+}
+
+// The strip of unanswered questions: in a topic, just that topic's (with a way to see the rest).
+function renderAsks() {
   const strip = $('asks');
   strip.innerHTML = '';
-  if (open.length) {
-    const t = document.createElement('div'); t.className = 'title';
-    t.textContent = open.length === 1 ? '❓ 1 question waiting for your answer' : `❓ ${open.length} questions waiting for your answer`;
-    strip.appendChild(t);
+  if (!state.room) return;
+  const all = (state.questionList || []).filter(q => q.status === 'open');
+  const here = state.topic || 0, topics = roomTopics();
+  const allShown = !topics.length || state.allAsks;
+  const open = allShown ? all : all.filter(q => (q.topic || 0) === here);
+  const elsewhere = all.length - all.filter(q => (q.topic || 0) === here).length;
+  const topicName = id => id ? (topics.find(t => t.id === id)?.name || 'a topic') : 'General';
+  if (!open.length && !(elsewhere && topics.length)) return;
+  const t = document.createElement('div'); t.className = 'title';
+  t.append(!open.length ? '' : (open.length === 1 ? '❓ 1 question' : `❓ ${open.length} questions`)
+    + (allShown && topics.length ? ' waiting for your answer, in every topic' : topics.length ? ` in ${here ? '# ' : ''}${topicName(here)}` : ' waiting for your answer'));
+  if (topics.length && (elsewhere || state.allAsks)) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'others';
+    b.textContent = state.allAsks ? 'Just this topic\'s' : `${open.length ? '+ ' : '❓ '}${elsewhere} in other topics: show`;
+    b.title = state.allAsks ? 'Only show the questions asked in the topic you\'re in' : 'Show the questions waiting in every topic, each marked with its topic';
+    b.addEventListener('click', () => { state.allAsks = !state.allAsks; renderAsks(); });
+    t.appendChild(b);
+  }
+  strip.appendChild(t);
+  {
     const live = !state.room.archived;
     for (const q of open) {
       // The question (click to go to it), then its one-tap answers.
       const row = document.createElement('div'); row.className = 'ask'; row.dataset.id = q.id;
       const b = document.createElement('button'); b.type = 'button'; b.className = 'q';
       const who = document.createElement('b'); who.textContent = q.from + ': ';
+      if (allShown && topics.length) { const w = document.createElement('span'); w.className = 'where'; w.textContent = (q.topic ? '# ' : '') + topicName(q.topic || 0); b.append(w, ' '); }
       b.append(who, document.createTextNode(q.text.replace(/\s+/g, ' ')));
       b.title = q.text;
       b.addEventListener('click', () => showQuestion(q.id, true));
@@ -2847,17 +2884,6 @@ async function refreshQuestions() {
       }
       strip.appendChild(row);
     }
-  }
-  // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.
-  for (const q of questions) {
-    const el = $('messages').querySelector(`.msg[data-id="${q.id}"]`);
-    const m = state.msgs.get(q.id);
-    if (!el || !m || !m.question) continue;
-    if (questionKey(q) === el.dataset.answer) continue;
-    // Keep a half-typed answer, unless the agent has withdrawn the question: then there's nothing to answer.
-    const typing = el.querySelector('.answerbox textarea');
-    if (!q.withdrawn && typing && (typing.value || document.activeElement === typing)) continue;
-    el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer, withdrawn: q.withdrawn } }));
   }
 }
 
@@ -3873,6 +3899,8 @@ function renderTopics() {
       j.title = `${jobs.length} open job${jobs.length > 1 ? 's' : ''}` + (check ? `, ${check} signed off for you to check` : '') + (stale ? `, ${stale} with no word from its computer` : '');
       b.appendChild(j);
     }
+    const qs = (state.questionList || []).filter(q => q.status === 'open' && (q.topic || 0) === t.id).length;
+    if (qs) { const q = document.createElement('span'); q.className = 'qs'; q.textContent = '❓' + qs; q.title = `${qs} question${qs > 1 ? 's' : ''} waiting for your answer`; b.appendChild(q); }
     const unread = t.id === (state.topic || 0) ? 0 : t.unread;
     if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
     b.title = t.id === 0 ? "The room's main conversation"
@@ -3907,7 +3935,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks(); renderAsks();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }
