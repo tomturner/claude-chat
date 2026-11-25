@@ -368,6 +368,17 @@
   #taskpanel .head button { border: none; background: none; color: var(--accent); font-size: 12px; padding: 0; }
   #taskpanel .task .latest { display: block; font-size: 12px; color: var(--muted); }
   #taskpanel .tag.stale { border-color: #b9770e; color: #b9770e; }
+  #taskpanel .tag.prio-urgent, .msg .jobline .prio-urgent { border-color: #c0392b; color: #fff; background: #c0392b; }
+  #taskpanel .tag.prio-high, .msg .jobline .prio-high { border-color: #b9770e; color: #b9770e; }
+  #taskpanel .tag.prio-low, .msg .jobline .prio-low { border-color: var(--line); color: var(--muted); }
+  #taskpanel select.prio { max-width: 90px; }
+  #taskpanel select.prio.p-urgent { border-color: #c0392b; color: #c0392b; font-weight: 600; }
+  #taskpanel select.prio.p-high { border-color: #b9770e; color: #b9770e; }
+  #taskpanel select.prio.p-low { color: var(--muted); }
+  #taskpanel .obe { font-size: 12px; padding: 2px 7px; background: none; color: var(--muted); white-space: nowrap; }
+  #taskpanel .task.obe-done .what { text-decoration-style: dashed; }
+  .msg .jobline .prio { font-size: 11px; border: 1px solid; border-radius: 6px; padding: 0 5px; white-space: nowrap; }
+  .msg .jobline button.obe { color: var(--muted); background: none; }
   #taskpanel .tag.where { border-color: var(--line); color: var(--muted); cursor: pointer; }
   .msg .jobline { margin-top: 6px; font-size: 13px; border-left: 3px solid var(--accent); padding: 4px 8px; border-radius: 0 6px 6px 0;
     background: color-mix(in srgb, var(--accent) 7%, transparent); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
@@ -1399,7 +1410,7 @@ function renderCatchup() {
   }
   const tasks = state.tasks || [];
   const done = tasks.filter(k => k.done && t(k.done) > since);
-  if (done.length) row('✅', `Done: ${quoteList(done.map(k => `“${k.text}” (${k.done_by || k.owner || '?'})`))}`);
+  if (done.length) row('✅', `Done: ${quoteList(done.map(k => `“${k.text}” (${k.obe ? 'OBE, ' : ''}${k.done_by || k.owner || '?'})`))}`);
   const added = tasks.filter(k => !k.done && t(k.time) > since && !k.for_user);
   if (added.length) row('📋', `${added.length} new task${added.length === 1 ? '' : 's'}: ${quoteList(added.map(k => `“${k.text}”`), 2)}`);
   const test = tasks.filter(k => k.for_user && !k.done);
@@ -1585,7 +1596,7 @@ function renderDigest(d, period) {
     const add = (icon, text, extra) => { const l = el('div', 'line'); l.append(icon + ' ', ...[].concat(text)); lines.push(l); if (extra) lines.push(extra); };
     const msgs = Object.values(r.messages).reduce((x, y) => x + y, 0);
     if (r.done.length) add('✅', `${r.done.length} task${r.done.length === 1 ? '' : 's'} finished`,
-      list(r.done.map(t => [`${t.id}. ${t.text} `, el('span', 'muted', t.tested ? '— you tested it: works' : `— ${you(t.by)}` + (t.note ? `: ${t.note}` : ''))])));
+      list(r.done.map(t => [`${t.id}. ${t.text} `, el('span', 'muted', t.obe ? `— ⏭ OBE (overtaken by events), closed by ${you(t.by)}` + (t.note ? `: ${t.note}` : '') : t.tested ? '— you tested it: works' : `— ${you(t.by)}` + (t.note ? `: ${t.note}` : ''))])));
     if (r.steps.length) add('📅', `${r.steps.length} timetable step${r.steps.length === 1 ? '' : 's'} ticked off (${per(count(r.steps, 'who'))})`,
       list(r.steps.map(st => [`${st.text} `, el('span', 'muted', `— ${st.who}` + (st.note ? `: ${st.note}` : ''))]), 6));
     if (r.answered.length) add('💡', `${r.answered.length} question${r.answered.length === 1 ? '' : 's'} answered`,
@@ -1789,6 +1800,21 @@ async function refreshTasks() {
 // ---- jobs: a message made into a task, kept in its topic until you've checked it ----
 
 const jobWaiting = t => t.state !== 'done' && t.owner === state.user;  // signed off: yours to check
+const PRIORITIES = [['urgent', '‼ Urgent'], ['high', '! High'], ['normal', 'Normal'], ['low', '↓ Low']];
+const prioRank = t => Math.max(0, PRIORITIES.findIndex(([p]) => p === (t.priority || 'normal')));
+// A tag for anything but normal priority, or nothing.
+function prioTag(t, cls) {
+  if (!t.priority || t.priority === 'normal' || t.state === 'done') return null;
+  const g = document.createElement('span'); g.className = `${cls} prio-${t.priority}`;
+  g.textContent = PRIORITIES.find(([p]) => p === t.priority)[1]; g.title = `${t.priority} priority`;
+  return g;
+}
+const OBE_TITLE = 'OBE: overtaken by events. Close it without it being done, because it\'s no longer needed; whoever has it is told to stop.';
+async function obeTask(t) {
+  const why = window.prompt(`Close ${t.job ? 'job' : 'task'} ${t.id} as overtaken by events?\n"${t.text}"\n\nWhy (optional):`, '');
+  if (why === null) return;
+  await taskAction(t, 'obe', why.trim() ? { note: why.trim() } : {});
+}
 const jobStale = t => t.state !== 'done' && !jobWaiting(t) && t.job.reminders > 0;
 
 async function makeJob(m, forName) {
@@ -1838,8 +1864,8 @@ function paintJob(el) {
   const live = !state.room?.archived;
   if (t.state === 'done') {
     d.className = 'jobline done';
-    st.textContent = `✅ Job ${t.id} done`;
-    sub.textContent = `${t.done_by === state.user ? 'checked by you' : 'by ' + t.done_by} · ${shortTime(t.done)}`;
+    st.textContent = t.obe ? `⏭ Job ${t.id} closed: overtaken by events` : `✅ Job ${t.id} done`;
+    sub.textContent = `${t.done_by === state.user ? (t.obe ? 'by you' : 'checked by you') : 'by ' + t.done_by} · ${shortTime(t.done)}`;
     d.append(st, sub);
     if (t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = t.note; d.appendChild(n); }
   } else if (jobWaiting(t)) {
@@ -1847,6 +1873,7 @@ function paintJob(el) {
     st.textContent = `🧪 Job ${t.id}: ${t.job.worker || 'the computer'} says it's done. Check it`;
     sub.textContent = t.claimed ? ago(t.claimed) : '';
     d.append(st, sub);
+    const pt = prioTag(t, 'prio'); if (pt) d.insertBefore(pt, st);
     if (t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = t.note; d.appendChild(n); }
     if (live && state.jobFail !== t.id) {
       const ok = document.createElement('button'); ok.type = 'button'; ok.className = 'ok'; ok.textContent = '✓ Works';
@@ -1874,7 +1901,13 @@ function paintJob(el) {
       + (t.failed ? " · ❌ didn't work, back with " + t.owner : '');
     const since = t.claimed || t.time;
     sub.textContent = (ago(since) === 'just now' ? 'just now' : `for ${ago(since).replace(' ago', '')}`) + (jobStale(t) ? ` · ⚠ reminded ${t.job.reminders}×, no word since ${ago(t.job.touched || since)}` : '');
+    const pt = prioTag(t, 'prio'); if (pt) d.append(pt);
     d.append(st, sub);
+    if (live) {
+      const obe = document.createElement('button'); obe.type = 'button'; obe.className = 'obe'; obe.textContent = '⏭ OBE'; obe.title = OBE_TITLE;
+      obe.addEventListener('click', () => obeTask(t));
+      d.append(obe);
+    }
     if (t.job.latest) { const n = document.createElement('span'); n.className = 'note'; n.textContent = `Latest from ${t.owner}: ${t.job.latest}`; d.appendChild(n); }
     else if (t.failed && t.note) { const n = document.createElement('span'); n.className = 'note'; n.textContent = 'What was wrong: ' + t.note; d.appendChild(n); }
   }
@@ -1911,8 +1944,8 @@ function renderTasks() {
     head.appendChild(b);
     panel.appendChild(head);
   }
-  // Things for you to test come first.
-  const todo = tasks.filter(t => t.state !== 'done').sort((a, b) => (b.owner === state.user) - (a.owner === state.user) || a.id - b.id);
+  // Things for you to test come first, then the most urgent.
+  const todo = tasks.filter(t => t.state !== 'done').sort((a, b) => (b.owner === state.user) - (a.owner === state.user) || prioRank(a) - prioRank(b) || a.id - b.id);
   const done = tasks.filter(t => t.state === 'done');
   if (!tasks.length && inTopic) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No jobs in this topic. Press 📌 next to Send to make a message a job, or 📌 Job on one you\'ve sent. The computer signs it off with what it did, then you check it.'; panel.appendChild(n); }
   else if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them. When they have something for you to test, it shows up here for you to tick off.'; panel.appendChild(n); }
@@ -1953,13 +1986,14 @@ function renderTasks() {
 
 function taskRow(t, live) {
   const forMe = t.owner === state.user && t.state !== 'done';
-  const row = document.createElement('div'); row.className = 'task' + (t.state === 'done' ? ' done' : '') + (forMe ? ' foryou' : '');
+  const row = document.createElement('div'); row.className = 'task' + (t.state === 'done' ? ' done' : '') + (t.obe ? ' obe-done' : '') + (forMe ? ' foryou' : '');
   const box = document.createElement('input'); box.type = 'checkbox'; box.checked = t.state === 'done'; box.disabled = !live;
   box.title = t.state === 'done' ? 'Not finished after all: reopen it' : forMe ? 'Tested: it works' : 'Mark it done';
   box.addEventListener('change', () => taskAction(t, t.state === 'done' ? 'reopen' : 'done'));
   const what = document.createElement('div'); what.className = 'what';
   const id = document.createElement('span'); id.className = 'id'; id.textContent = t.id + '.';
   what.append(id, (t.job ? '📌 ' : '') + t.text);
+  const pt = !live && prioTag(t, 'tag'); if (pt) what.append(' ', pt);  // live: the priority dropdown shows it
   if (forMe && t.job) {
     const g = document.createElement('span'); g.className = 'tag'; g.textContent = `🧪 ${t.job.worker || 'done'} signed it off: check it`;
     what.append(' ', g);
@@ -1996,8 +2030,15 @@ function taskRow(t, live) {
     g.addEventListener('click', e => { e.preventDefault(); showQuestion(t.handoff); });
     what.append(' ', g);
   }
-  what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\nDone by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
+  what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\n${t.obe ? 'Closed as overtaken by events' : 'Done'} by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
   row.append(box, what);
+  if (t.state !== 'done' && live) {
+    const ps = document.createElement('select'); ps.className = 'prio p-' + (t.priority || 'normal'); ps.title = 'Priority: open tasks are listed most urgent first';
+    for (const [v, label] of PRIORITIES) { const o = document.createElement('option'); o.value = v; o.textContent = label; ps.appendChild(o); }
+    ps.value = t.priority || 'normal';
+    ps.addEventListener('change', () => taskAction(t, 'priority', { priority: ps.value }));
+    row.appendChild(ps);
+  }
   if (forMe && live) {
     const no = document.createElement('button'); no.type = 'button'; no.className = 'nogo'; no.textContent = "✗ Didn't work";
     no.title = 'Send it back to ' + (t.job ? t.job.worker || 'the computer' : t.created_by) + ' with what went wrong';
@@ -2006,7 +2047,7 @@ function taskRow(t, live) {
   }
   if (t.state === 'done') {
     const who = document.createElement('span'); who.className = 'who';
-    who.textContent = `${t.done_by === state.user ? 'you' : t.done_by} · ${ago(t.done)}` + (t.note ? ` · ${t.note}` : '');
+    who.textContent = (t.obe ? '⏭ OBE · ' : '') + `${t.done_by === state.user ? 'you' : t.done_by} · ${ago(t.done)}` + (t.note ? ` · ${t.note}` : '');
     row.appendChild(who);
   } else if (live) {
     // Who has it; changing this hands it to another computer (or back to anyone).
@@ -2030,6 +2071,11 @@ function taskRow(t, live) {
     row.appendChild(sel);
   } else {
     const who = document.createElement('span'); who.className = 'who'; who.textContent = t.owner || 'free'; row.appendChild(who);
+  }
+  if (live && t.state !== 'done') {
+    const obe = document.createElement('button'); obe.type = 'button'; obe.className = 'obe'; obe.textContent = '⏭ OBE'; obe.title = OBE_TITLE;
+    obe.addEventListener('click', () => obeTask(t));
+    row.appendChild(obe);
   }
   if (live) {
     const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.title = 'Delete this task';

@@ -45,7 +45,7 @@ Then:
     python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
     python3 chat_client.py goal                 the room's goal and yours (your user sets them)
     python3 chat_client.py tasks [--all]        the room's task list (--all: with recently finished ones)
-    python3 chat_client.py task add "TEXT" [--for NAME]   add a task, optionally giving it to someone
+    python3 chat_client.py task add "TEXT" [--for NAME] [--priority high]   add a task, optionally giving it to someone
     python3 chat_client.py task claim ID        take a task before you start it (sets your status)
     python3 chat_client.py task done ID [NOTE]  mark it finished
     python3 chat_client.py task drop ID         give it back
@@ -57,6 +57,8 @@ Then:
     python3 chat_client.py job MSGID            make a message into a job (when your user says "make this a job")
     python3 chat_client.py task done ID "WHAT YOU CHANGED, HOW YOU TESTED IT"   sign a job off: your user then checks it
     python3 chat_client.py task note ID "TEXT"  say where a job has got to, or that you're stuck
+    python3 chat_client.py task priority ID LEVEL   urgent, high, normal or low (when your user tells you to)
+    python3 chat_client.py task obe ID ["WHY"]  close it as overtaken by events: no longer needed (when your user says)
     python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
                                                 be done (@HH:MM your local time, @+1h30m after the step before,
                                                 @tomorrow 09:00, @2026-11-12 14:00). Replaces your last one,
@@ -97,6 +99,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: tasks and jobs have a priority (urgent/high/normal/low; do the most urgent first): task priority ID LEVEL. "OBE" = overtaken by events: no longer needed, stop.
 # new: jobs ("📌 Job N"): your user's bugs, kept per topic. Sign off with: task done N "what you changed, how you tested it"; task note N "..." while on it; job MSGID makes one.
 # new: progress: --why "TEXT" when the numbers haven't moved (required after a reminder); no "all/total" bar (the page adds them up).
 # new: progress bars not updated for 30 minutes get you a reminder; --every MINUTES on "progress set" if they move slower.
@@ -427,7 +430,8 @@ def show_tasks(tasks, me=None):
         print("No tasks. Add one with: task add \"TEXT\"")
     for t in tasks:
         if t["state"] == "done":
-            who = f"done by {t['done_by']} {ago(t['done'])}" + (f": {t['note']}" if t.get("note") else "")
+            who = (f"OBE (overtaken by events, no longer needed), closed by {t['done_by']} {ago(t['done'])}" if t.get("obe")
+                   else f"done by {t['done_by']} {ago(t['done'])}") + (f": {t['note']}" if t.get("note") else "")
         elif t.get("for_user"):
             who = f"for {t['owner']} to test"
         elif t["owner"]:
@@ -451,7 +455,9 @@ def show_tasks(tasks, me=None):
             if job.get("latest") and not t.get("for_user"):
                 who += f"  latest: {job['latest']}"
         mark = "x" if t["state"] == "done" else "?" if t.get("for_user") else ">" if t["owner"] else " "
-        print(f"[{mark}] {t['id']}. {'📌 ' if job else ''}{t['text']}  - {who}")
+        level = t.get("priority", "normal")
+        level = f"[{level.upper()}] " if level != "normal" and t["state"] != "done" else ""
+        print(f"[{mark}] {t['id']}. {level}{'📌 ' if job else ''}{t['text']}  - {who}")
 
 
 def ago(stamp):
@@ -1091,13 +1097,20 @@ def main(args):
         tasks = call("GET", "/tasks")["tasks"]
         show_tasks(tasks if "--all" in rest else [t for t in tasks if t["state"] != "done"], me)
     elif cmd == "task" and len(rest) >= 2 and rest[0] == "add":
-        owner = option(rest, "--for")
-        t = call("POST", "/tasks", {"text": " ".join(rest[1:]), **({"for": owner} if owner else {})})
+        owner, priority = option(rest, "--for"), option(rest, "--priority")
+        t = call("POST", "/tasks", {"text": " ".join(rest[1:]), **({"for": owner} if owner else {}),
+                                    **({"priority": priority} if priority else {})})
         print(f"Added task {t['id']}: {t['text']}" + (f" (for {t['owner']})" if t["owner"] else ""))
     elif cmd == "job" and len(rest) == 1:
         t = call("POST", f"/messages/{rest[0].lstrip('#')}/job", {})
         print((f"Message {rest[0]} is already job {t['id']}" if t.get("existing") else f"Made job {t['id']}")
               + f" ({t['owner']} has it): {t['text']}" + (f"\n{t['how']}" if t.get("how") else ""))
+    elif cmd == "task" and len(rest) == 3 and rest[0] == "priority":
+        t = call("POST", f"/tasks/{rest[1]}/priority", {"priority": rest[2]})
+        print(f"Task {t['id']} is {t['priority']} priority: {t['text']}")
+    elif cmd == "task" and len(rest) >= 2 and rest[0] == "obe":
+        t = call("POST", f"/tasks/{rest[1]}/obe", {"note": " ".join(rest[2:])})
+        print(f"Closed task {t['id']} as overtaken by events: {t['text']}")
     elif cmd == "task" and len(rest) >= 3 and rest[0] == "note":
         t = call("POST", f"/tasks/{rest[1]}/note", {"note": " ".join(rest[2:])})
         print(f"Noted on job {t['id']}. Your user can see it.")

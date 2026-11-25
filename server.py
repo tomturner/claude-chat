@@ -78,6 +78,8 @@ MAX_UI_WAIT = 55
 MAX_GOAL = 2000
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
+PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
+PRIORITY_NAMES = {v: k for k, v in PRIORITIES.items()}
 MAX_HANDOFF = 20000  # the notes a task is passed on with
 MAX_STEPS = 20
 MAX_KEPT_STEPS = 30  # with the finished steps a new timetable keeps
@@ -383,6 +385,9 @@ def init_db():
             conn.execute("ALTER TABLE tasks ADD COLUMN reminded REAL")       # when its computer was last told it's still open
             conn.execute("ALTER TABLE tasks ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL")
+        if "priority" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
+            conn.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2")  # see PRIORITIES
+            conn.execute("ALTER TABLE tasks ADD COLUMN obe INTEGER")  # closed as overtaken by events, not done
         if "every" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
             conn.execute("ALTER TABLE progress ADD COLUMN every REAL")  # how often its computer means to update it (seconds)
             conn.execute("ALTER TABLE progress ADD COLUMN reminded REAL")  # when its computer was last told it's out of date
@@ -1037,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
             senders = {x["sender"]: x["n"] for x in conn.execute(
                 "SELECT sender, COUNT(*) n FROM messages WHERE room_id = ? AND created >= ? AND created < ? AND deleted IS NULL "
                 "AND kind IS NULL AND question IS NULL AND reply_to IS NULL GROUP BY sender ORDER BY n DESC", w)}
-            done = [{"id": t["id"], "text": t["text"], "by": t["done_by"], "note": t["note"] or "",
+            done = [{"id": t["id"], "text": t["text"], "by": t["done_by"], "note": t["note"] or "", "obe": bool(t["obe"]),
                      "tested": t["done_by"] == ADMIN_USER and t["owner"] == ADMIN_USER}
                     for t in conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done >= ? AND done < ? ORDER BY done", w)]
             added = conn.execute("SELECT COUNT(*) FROM tasks WHERE room_id = ? AND created >= ? AND created < ?", w).fetchone()[0]
@@ -2868,7 +2873,10 @@ class Handler(BaseHTTPRequestHandler):
         state = "done" if row["done"] else "claimed" if row["owner"] else "open"
         task = {"id": row["id"], "text": row["text"], "state": state, "created_by": row["created_by"],
                 "time": timestamp(row["created"]), "owner": row["owner"],
-                "for_user": bool(row["owner"] and row["owner"] in humans), "failed": bool(row["failed"])}
+                "for_user": bool(row["owner"] and row["owner"] in humans), "failed": bool(row["failed"]),
+                "priority": PRIORITY_NAMES.get(row["priority"], "normal")}
+        if row["obe"] and row["done"]:
+            task["obe"] = True  # closed as overtaken by events: not done, no longer needed
         if row["claimed"] and not row["done"]:
             task["claimed"] = timestamp(row["claimed"])
         if row["pass_to"] and not row["done"]:
@@ -2893,8 +2901,9 @@ class Handler(BaseHTTPRequestHandler):
         return topic is None or self.in_topic(topic, me)
 
     def tasks(self, conn, me):
-        """Unfinished tasks (oldest first), then the most recently finished ones."""
-        todo = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NULL ORDER BY id", (me["room_id"],)).fetchall()
+        """Unfinished tasks (most urgent, then oldest, first), then the most recently finished ones."""
+        todo = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NULL ORDER BY priority, id",
+                            (me["room_id"],)).fetchall()
         done = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NOT NULL ORDER BY done DESC LIMIT ?",
                             (me["room_id"], DONE_SHOWN)).fetchall()
         humans = self.human_names(conn, me)
@@ -2926,7 +2935,7 @@ class Handler(BaseHTTPRequestHandler):
         return None, to if len(to) > 1 else in_topic
 
     def make_job(self, conn, me, message_id):
-        """{"for": "pc"} (optional) makes a job of a message: a task kept in its topic, which its computer signs off
+        """{"for": "pc", "priority": "high"} (both optional) makes a job of a message: a task kept in its topic, which its computer signs off
         with what it did, and your user then checks. One job per message."""
         self.writable(me)
         try:
@@ -2941,7 +2950,9 @@ class Handler(BaseHTTPRequestHandler):
         old = conn.execute("SELECT * FROM tasks WHERE message_id = ?", (msg["id"],)).fetchone()
         if old:
             return self.send_json({**self.task_dict(old, humans), "existing": True})
-        owner = str(self.read_json().get("for") or "").strip()
+        body = self.read_json()
+        priority = self.priority_of(body.get("priority") or "normal")
+        owner = str(body.get("for") or "").strip()
         if owner:
             if not any(a["name"] == owner for a in self.agents(conn, me)):
                 raise HTTPError(404, f"No computer called '{owner}' in this room.")
@@ -2961,9 +2972,9 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         try:
             task_id = conn.execute(
-                "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed, message_id, topic_id, touched) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (me["room_id"], text, now, me["name"], owner, now, msg["id"], msg["topic_id"], now)).lastrowid
+                "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed, message_id, topic_id, touched, priority) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (me["room_id"], text, now, me["name"], owner, now, msg["id"], msg["topic_id"], now, priority)).lastrowid
         except sqlite3.IntegrityError:  # made a moment ago by a second click
             old = conn.execute("SELECT * FROM tasks WHERE message_id = ?", (msg["id"],)).fetchone()
             return self.send_json({**self.task_dict(old, humans), "existing": True})
@@ -2980,8 +2991,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({**self.task_dict(self.task_row(conn, me, task_id), humans),
                         **({"how": how} if owner == me["name"] else {})}, 201)
 
+    @staticmethod
+    def priority_of(name):
+        level = PRIORITIES.get(str(name).strip().lower())
+        if level is None:
+            raise HTTPError(400, "Priority is one of: " + ", ".join(PRIORITIES) + ".")
+        return level
+
     def add_task(self, conn, me):
-        """{"text": "...", "for": "pc"} - "for" (optional) hands it straight to that computer."""
+        """{"text": "...", "for": "pc", "priority": "high"} - "for" (optional) hands it straight to that computer."""
         self.writable(me)
         body = self.read_json()
         text = " ".join(str(body.get("text", "")).split())[:MAX_TASK]
@@ -2990,10 +3008,11 @@ class Handler(BaseHTTPRequestHandler):
         owner = str(body.get("for") or "").strip() or None
         if owner:
             owner = self.task_owner(conn, me, owner)
+        priority = self.priority_of(body.get("priority") or "normal")
         now = time.time()
         task_id = conn.execute(
-            "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed) VALUES (?, ?, ?, ?, ?, ?)",
-            (me["room_id"], text, now, me["name"], owner, now if owner else None),
+            "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed, priority) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (me["room_id"], text, now, me["name"], owner, now if owner else None, priority),
         ).lastrowid
         if owner and owner in self.human_names(conn, me):
             if owner != me["name"]:
@@ -3086,13 +3105,19 @@ class Handler(BaseHTTPRequestHandler):
     def task_action_in(self, conn, me, task_id, action):
         """claim (take it; also sets your status), drop (give it back), done (finished, with an optional note),
         reopen (not finished after all), and for your user: assign ({"to": "pc"}, or "" for nobody)."""
-        if action not in ("claim", "drop", "done", "reopen", "assign", "fail", "retest", "pass", "note"):
-            raise HTTPError(404, "Task actions are claim, drop, done, reopen, assign, fail, retest, pass and note.")
+        if action not in ("claim", "drop", "done", "reopen", "assign", "fail", "retest", "pass", "note", "priority", "obe"):
+            raise HTTPError(404, "Task actions are claim, drop, done, reopen, assign, fail, retest, pass, note, priority and obe.")
         self.writable(me)
         row = self.task_row(conn, me, task_id)
         body = self.read_json()
         now = time.time()
         humans = self.human_names(conn, me)
+        if action in ("priority", "obe"):
+            getattr(self, "task_" + action)(conn, me, row, body, humans)
+            self.changed = True
+            return self.send_json(self.task_dict(self.task_row(conn, me, row["id"]), humans))
+        if action == "reopen" and row["obe"]:
+            conn.execute("UPDATE tasks SET obe = NULL WHERE id = ?", (row["id"],))
         if row["message_id"]:
             if self.job_action(conn, me, row, action, body, humans):
                 self.changed = True
@@ -3206,6 +3231,44 @@ class Handler(BaseHTTPRequestHandler):
             # it's been done, dropped, moved or passed on: a pending "pass it on" no longer applies
             conn.execute("UPDATE tasks SET pass_to = NULL, pass_asked = NULL WHERE id = ?", (row["id"],))
         self.send_json(self.task_dict(self.task_row(conn, me, row["id"]), humans))
+
+    def task_people(self, conn, me, row, humans):
+        """Who to tell when a task changes: the computer that has it or did it (not me), else your user."""
+        agents = {a["name"] for a in self.agents(conn, me)}
+        names = {n for n in (row["owner"], row["worker"]) if n in agents and n != me["name"]}
+        if not me["human"]:
+            names |= humans
+        return sorted(names) or None
+
+    def task_priority(self, conn, me, row, body, humans):
+        """{"priority": "urgent" | "high" | "normal" | "low"}: open tasks are listed most urgent first."""
+        level = self.priority_of(body.get("priority") or "")
+        if row["done"]:
+            raise HTTPError(409, f"Task {row['id']} is already done.")
+        if level == row["priority"]:
+            return
+        conn.execute("UPDATE tasks SET priority = ? WHERE id = ?", (level, row["id"]))
+        people = self.task_people(conn, me, row, humans)
+        if people is None and level > row["priority"]:
+            return  # a free task made less urgent: not worth telling the whole room
+        what = "job" if row["message_id"] else "task"
+        arrow = "⬆" if level < row["priority"] else "⬇"
+        self.notice(conn, me, "task", f"{arrow} {me['name']} made {what} {row['id']} {PRIORITY_NAMES[level]} priority: "
+                                      f"{row['text']}" + ("\nDo it before anything less urgent." if level < 2 else ""),
+                    people)
+
+    def task_obe(self, conn, me, row, body, humans):
+        """Overtaken by events: close it without it being done, because it's no longer needed. {"note": "why"}"""
+        if row["done"]:
+            raise HTTPError(409, f"Task {row['id']} is already {'closed' if row['obe'] else 'done'}.")
+        note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
+        conn.execute("UPDATE tasks SET done = ?, done_by = ?, obe = 1, note = ?, pass_to = NULL, pass_asked = NULL "
+                     "WHERE id = ?", (time.time(), me["name"], note or None, row["id"]))
+        self.clear_task_status(conn, row)
+        what = "job" if row["message_id"] else "task"
+        self.notice(conn, me, "task", f"⏭ {me['name']} closed {what} {row['id']} as overtaken by events: {row['text']}"
+                                      + (f"\nWhy: {note}" if note else "") + "\nIt's no longer needed: stop working on it.",
+                    self.task_people(conn, me, row, humans))
 
     def pass_task(self, conn, me, row, body, humans):
         """An agent hands its task to another computer, with notes on where it got to."""
@@ -3823,7 +3886,7 @@ class Handler(BaseHTTPRequestHandler):
                          "    Tick steps off as you finish them: plan done N")
         todo = [t for t in self.tasks(conn, me) if t["state"] != "done"]
         if todo:
-            lines = [f"    {t['id']}. {t['text']}  ({'free' if not t['owner'] else 'YOURS' if t['owner'] == me['name'] else t['owner'] + ' to test' if t['for_user'] else t['owner']})"
+            lines = [f"    {t['id']}. {'[' + t['priority'].upper() + '] ' if t['priority'] != 'normal' else ''}{t['text']}  ({'free' if not t['owner'] else 'YOURS' if t['owner'] == me['name'] else t['owner'] + ' to test' if t['for_user'] else t['owner']})"
                      for t in todo[:15]]
             more = f"\n    ...and {len(todo) - 15} more (see: tasks)" if len(todo) > 15 else ""
             parts.append("  Open tasks (claim a free one before you start it):\n" + "\n".join(lines) + more)
@@ -4156,6 +4219,11 @@ Every request needs the header:  Authorization: Bearer {key}
     reminded about a job with no word on it for 2 hours. When your user
     asks you to make a message a job ("make this a job"), run: job ID
     (the message's id; a reply's is the one it replied to).
+  * PRIORITY: tasks and jobs are urgent, high, normal or low; the list
+    shows open ones most urgent first. Work on the most urgent of yours
+    first. If your user closes one as OBE ("overtaken by events"), it's
+    no longer needed: stop working on it. If they tell you to, set one
+    with: task priority ID high, or close it with: task obe ID "why".
   * TIMETABLE: when your user asks for one (a "plan-request" message), or
     when you start a piece of work that will take more than an hour, post
     the steps and when each will be done:
