@@ -72,6 +72,7 @@ OFFLINE_AFTER = 120  # no wait running, no recent hook call and no contact for t
 HOOK_DAY = 86400  # no hook call for this long (on a client that reports hooks) means it has no hook
 MAX_NOTIFY = 300  # a notification is a nudge; the details go in the room
 NOTIFY_LIMIT = 6  # notifications one computer can send in an hour
+ARCHIVE_QUIET = 5 * 60  # a room can't be archived while a computer has been active in it this recently
 STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been seen for this long...
 STATUS_AGE = 3 * 3600  # ...or it was set this long ago
 MAX_UI_WAIT = 55
@@ -908,6 +909,19 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("UPDATE members SET last_active = ? WHERE key = ?", (time.time(), key))
             if not row["human"] and row["client_version"] is None and not row["archived"]:
                 self.legacy_client(conn, row)
+        if row["archived"] and not row["human"]:
+            # A computer has come back to an archived room: it's in use again, so it isn't archived any more.
+            conn.execute("UPDATE rooms SET archived = NULL WHERE id = ?", (row["room_id"],))
+            humans = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 1",
+                                                      (row["room_id"],))]
+            conn.execute("INSERT INTO messages (room_id, sender, text, created, recipients, kind) VALUES (?, ?, ?, ?, ?, 'room')",
+                         (row["room_id"], row["name"], f"📂 {row['name']} came back online, so the room is no longer archived.",
+                          time.time(), json.dumps(humans) if humans else None))
+            self.changed = True
+            row = conn.execute(
+                "SELECT m.key, m.room_id, m.name, m.last_seen_id, m.human, m.goal, m.paused, m.client_version, m.report_topic, "
+                "r.name AS room_name, r.archived, r.goal AS room_goal "
+                "FROM members m JOIN rooms r ON r.id = m.room_id WHERE m.key = ?", (key,)).fetchone()
         return row
 
     def legacy_client(self, conn, me):
@@ -1187,6 +1201,18 @@ class Handler(BaseHTTPRequestHandler):
             if color and not re.fullmatch(r"#[0-9a-f]{6}", color):
                 raise HTTPError(400, 'color is like "#3a7bd5", or "" for none.')
             conn.execute("UPDATE rooms SET color = ? WHERE id = ?", (color or None, room["id"]))
+        if body.get("archived") and not room["archived"]:
+            # Only when no computer is still using it: one that comes back unarchives it anyway.
+            now, busy = time.time(), []
+            for a in conn.execute("SELECT key, name, last_active FROM members WHERE room_id = ? AND human = 0", (room["id"],)):
+                if LISTENING.get(a["key"]):
+                    busy.append(f"{a['name']} (listening now)")
+                elif a["last_active"] and now - a["last_active"] < ARCHIVE_QUIET:
+                    busy.append(f"{a['name']} (active " + (f"{minutes(now - a['last_active'])} ago)" if now - a["last_active"] >= 60 else "just now)"))
+            if busy:
+                raise HTTPError(409, "Computers are still using this room: " + ", ".join(busy) + ". Stop them first "
+                                     f"(or remove them from the room); it can be archived once none has been active for "
+                                     f"{ARCHIVE_QUIET // 60} minutes.")
         if "archived" in body:
             conn.execute("UPDATE rooms SET archived = ? WHERE id = ?",
                          (time.time() if body["archived"] else None, room["id"]))
