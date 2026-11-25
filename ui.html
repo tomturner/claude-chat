@@ -1157,7 +1157,7 @@ async function openRoom(id) {
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   closeDoc();
   showArchived(room);
-  renderTopics(); topicPlaceholder();
+  renderTopics(); topicPlaceholder(); updateTarget();  // who it'll reach: this room's topic, not the last room's
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
   renderRooms();
