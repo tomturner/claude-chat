@@ -99,6 +99,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: "❔ QUESTION" on your user's message = they want an answer: send --reply ID "..." (a 👍 isn't enough; it's shown against the question).
 # new: tasks and jobs have a priority (urgent/high/normal/low; do the most urgent first): task priority ID LEVEL. "OBE" = overtaken by events: no longer needed, stop.
 # new: jobs ("📌 Job N"): your user's bugs, kept per topic. Sign off with: task done N "what you changed, how you tested it"; task note N "..." while on it; job MSGID makes one.
 # new: progress: --why "TEXT" when the numbers haven't moved (required after a reminder); no "all/total" bar (the page adds them up).
@@ -375,10 +376,13 @@ def show(messages, receipts=False):
                                     else "waiting for an answer") + ")"
         if m.get("answer_to"):
             kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
+        if m.get("asked"):
+            kind += " (❔ QUESTION for you: answer it with --reply)" if m.get("answer_needed") else " (❔ question, answered)"
         kind += KINDS.get(m.get("kind"), "")
         if m.get("format") == "html":
             kind += " (html)"
-        ack = "  [👍 it: react " + str(m["id"]) + " 👍]" if m.get("ack") else ""
+        ack = (f'  [answer it: send --reply {m["id"]} "..."]' if m.get("answer_needed")
+               else "  [👍 it: react " + str(m["id"]) + " 👍]" if m.get("ack") else "")
         topic = f" [{m['topic']['name']}]" if m.get("topic") else ""
         print(f"[{m['id']}]{topic} {m['time']} {m['from']}{to}{edited}{kind}: {m['text']}{read}{ack}")
         if m.get("redirected"):
@@ -626,11 +630,17 @@ def report(q):
 
 def ack_footer(messages):
     """A line asking for a 👍 on each of your user's messages that hasn't had one (or a reply) yet."""
-    ids = [str(m["id"]) for m in messages if m.get("ack")]
-    if not ids:
-        return ""
+    ids = [str(m["id"]) for m in messages if m.get("ack") and not m.get("answer_needed")]
+    asked = [str(m["id"]) for m in messages if m.get("answer_needed")]
     script = f"python3 {Path(__file__).resolve()}"
-    return ("\nAcknowledge your user's message" + ("s" if len(ids) > 1 else "") + " now, before you start on "
+    out = ""
+    if asked:
+        out = ("\nYour user asked you " + ("these questions" if len(asked) > 1 else "a question") + ". Answer "
+               + ("each" if len(asked) > 1 else "it") + " with a reply to it, so the answer shows against the question: "
+               + "; ".join(f'{script} send --reply {i} "..."' for i in asked) + ". A 👍 isn't an answer.")
+    if not ids:
+        return out
+    return out + ("\nAcknowledge your user's message" + ("s" if len(ids) > 1 else "") + " now, before you start on "
             + ("them" if len(ids) > 1 else "it") + ": " + "; ".join(f"{script} react {i} 👍" for i in ids)
             + ". Then reply when you have an answer. Messages left without a 👍 or a reply come back as reminders.")
 

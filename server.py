@@ -386,6 +386,8 @@ def init_db():
             conn.execute("ALTER TABLE tasks ADD COLUMN reminded REAL")       # when its computer was last told it's still open
             conn.execute("ALTER TABLE tasks ADD COLUMN reminders INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL")
+        if "asked" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN asked REAL")  # your user flagged it a question: it needs an answer
         if "priority" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
             conn.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2")  # see PRIORITIES
             conn.execute("ALTER TABLE tasks ADD COLUMN obe INTEGER")  # closed as overtaken by events, not done
@@ -467,6 +469,24 @@ def needs_ack(row):
     """A message the computers should acknowledge (👍 or a reply), if a human sent it: plain chat, not a
     notice, a question or an answer to one."""
     return row["kind"] is None and not row["deleted"] and row["question"] is None and row["reply_to"] is None
+
+
+# A computer's answer to a message your user flagged as a question: a reply to it (--reply), by a computer,
+# that's a message (a reply ending in "?" counts too: it's stored as a question of its own).
+ANSWER_SQL = ("SELECT m.* FROM messages m JOIN members s ON s.room_id = m.room_id AND s.name = m.sender AND s.human = 0 "
+              "WHERE m.in_reply_to IN ({marks}) AND m.deleted IS NULL AND (m.kind IS NULL OR m.kind IN ('handover', 'handoff')) "
+              "ORDER BY m.id")
+
+
+def asked_answers(conn, ids):
+    """Flagged question id -> the computers' answers to it, oldest first."""
+    ids = list(ids)
+    out = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in conn.execute(ANSWER_SQL.format(marks=",".join("?" * len(chunk))), chunk):
+            out.setdefault(r["in_reply_to"], []).append(r)
+    return out
 
 
 def ack_from(conn):
@@ -630,6 +650,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
         }
         if row["withdrawn"]:
             msg["question"]["withdrawn"] = withdrawn_dict(row)
+    if row["asked"] and not row["deleted"]:
+        msg["asked"] = timestamp(row["asked"])  # your user flagged it a question: a computer answers it with --reply
     if row["reply_to"]:
         q = (questions or {}).get(row["reply_to"])
         msg["answer_to"] = {"id": row["reply_to"], "question": q["text"] if q else None}
@@ -1502,6 +1524,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.nudge(conn, self.member(conn), message_id)
             case ("POST", ["messages", message_id, "react"]):
                 self.react(conn, self.member(conn), message_id)
+            case ("POST", ["messages", message_id, "ask"]):
+                self.flag_question(conn, self.member(conn), message_id)
             case ("POST", ["messages", message_id, "job"]):
                 self.make_job(conn, self.member(conn), message_id)
             case ("GET", ["tasks"]):
@@ -2791,6 +2815,16 @@ class Handler(BaseHTTPRequestHandler):
         text = msg["text"] or (f"[file: {msg['filename']}]" if msg["filename"] else "")
         quote = text if len(text) <= 800 else text[:800] + "…"
         script = "python3 chat_client.py"
+        if msg["asked"]:
+            head = (f"{'👋 ' + msg['sender'] + ' is nudging you' if nudge else '⏰ Reminder'}: {msg['sender']}'s QUESTION "
+                    f"{msg['id']} is still waiting for an answer. Answer it with: {script} send --reply {msg['id']} \"...\" "
+                    f"(a 👍 isn't an answer). The question:\n{quote}")
+            conn.execute(
+                "INSERT INTO messages (room_id, sender, text, created, recipients, kind, in_reply_to, topic_id) "
+                "VALUES (?, ?, ?, ?, ?, 'reminder', ?, ?)",
+                (room_id, msg["sender"], head, time.time(), json.dumps([name]), msg["id"], msg["topic_id"]))
+            self.changed = True
+            return True
         head = (f"👋 {msg['sender']} is nudging you about message {msg['id']}: you've read it but haven't acknowledged it."
                 if nudge else
                 f"⏰ Reminder: {msg['sender']}'s message {msg['id']} is still waiting for you (no 👍 or reply yet).")
@@ -2817,9 +2851,17 @@ class Handler(BaseHTTPRequestHandler):
         if not rows:
             return
         now = time.time()
+        flagged = {r["id"] for r in rows if r["asked"]}
+        answered = asked_answers(conn, flagged) if flagged else {}
         for msg_id, states in ack_states(conn, me["room_id"], rows).items():
             st = states.get(me["name"])
-            if not st or st["state"] != "seen" or st["reminded"] >= ACK_REMINDERS:
+            if not st or st["reminded"] >= ACK_REMINDERS:
+                continue
+            # A question your user flagged wants an answer: a 👍 (or chatting about something else) doesn't end it.
+            if msg_id in flagged:
+                if msg_id in answered or st["state"] == "unseen":
+                    continue
+            elif st["state"] != "seen":
                 continue
             since = parse_time(st["reminded_at"] or st["seen"])
             if since is not None and now - since >= ACK_AFTER:
@@ -2837,7 +2879,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, "No message of yours to nudge about.")
         states = ack_states(conn, me["room_id"], [msg]).get(msg["id"], {})
         keys = {r["name"]: r["key"] for r in conn.execute("SELECT key, name FROM members WHERE room_id = ?", (me["room_id"],))}
-        nudged = [n for n, st in states.items() if st["state"] == "seen"
+        waiting = ("seen", "acknowledged", "replied") if msg["asked"] and not asked_answers(conn, [msg["id"]]) else ("seen",)
+        nudged = [n for n, st in states.items() if st["state"] in waiting
                   and self.remind(conn, me["room_id"], n, keys[n], msg, st["reminded"], nudge=True)]
         unseen = [n for n, st in states.items() if st["state"] == "unseen"]
         self.send_json({"nudged": nudged, "unseen": unseen})
@@ -3413,11 +3456,19 @@ class Handler(BaseHTTPRequestHandler):
                 and ends_with_question(text) and not self.for_computers(conn, me, to) \
                 and not (original is not None and self.for_computers(conn, me, json.dumps([original["sender"]]))):
             question = "[]"
+        asked = None
+        if body.get("ask"):
+            self.human_only(me, "flag a message as a question")
+            if kind is not None:
+                raise HTTPError(400, "A handover can't be a question.")
+            asked = time.time()
+        elif not me["human"] and original is None:
+            self.unanswered_note(conn, me)
         cur = conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected, topic_id, question) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (room_id, sender, text, created, recipients, in_reply_to, kind, format, redirected, topic_id, "
+            "question, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected,
-             topic["id"] if topic else None, question),
+             topic["id"] if topic else None, question, asked),
         )
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
@@ -3426,6 +3477,41 @@ class Handler(BaseHTTPRequestHandler):
                            {"note": self.topic_note} if self.topic_note else {}),
                         **({"reply_to": original["id"]} if original else {}),
                         **({"kind": kind} if kind else {}), **({"format": fmt} if fmt else {})}, 201)
+
+    def flag_question(self, conn, me, message_id):
+        """{"ask": true|false}: your user flags one of their messages as a question (or takes the flag off). The
+        computers that already had it get it again, now marked as a question to answer with --reply."""
+        self.writable(me)
+        self.human_only(me, "flag a message as a question")
+        row = self.own_message(conn, me, message_id, "flag")
+        if row["deleted"] or row["kind"] is not None or row["question"] is not None or row["reply_to"]:
+            raise HTTPError(409, "Only a plain message of yours can be a question.")
+        ask = bool(self.read_json().get("ask", True))
+        if ask == bool(row["asked"]):
+            return self.send_json({"id": row["id"], "asked": timestamp(row["asked"]) if row["asked"] else None})
+        now = time.time()
+        conn.execute("UPDATE messages SET asked = ? WHERE id = ?", (now if ask else None, row["id"]))
+        if ask:
+            conn.execute("DELETE FROM nudges WHERE message_id = ?", (row["id"],))  # reminders start again, as for a question
+            for m in conn.execute("SELECT key, name, human, last_seen_id FROM members WHERE room_id = ?", (me["room_id"],)).fetchall():
+                if not m["human"] and m["last_seen_id"] >= row["id"] and can_see(row, m):
+                    conn.execute("INSERT OR IGNORE INTO redeliver (member_key, message_id) VALUES (?, ?)", (m["key"], row["id"]))
+        self.changed = True
+        self.send_json({"id": row["id"], "asked": timestamp(now) if ask else None})
+
+    def unanswered_note(self, conn, me):
+        """A computer saying something without --reply while one of your user's questions to it is unanswered:
+        a note on the reply, so it threads the answer."""
+        rows = [r for r in conn.execute(
+            "SELECT * FROM messages WHERE room_id = ? AND asked IS NOT NULL AND deleted IS NULL AND id <= ? AND created > ? "
+            "ORDER BY id", (me["room_id"], me["last_seen_id"], time.time() - ACK_WINDOW)) if can_see(r, me)]
+        answered = asked_answers(conn, [r["id"] for r in rows]) if rows else {}
+        open_ = [r["id"] for r in rows if r["id"] not in answered]
+        if open_:
+            ids = ", ".join(f"[{i}]" for i in open_[-3:])
+            self.topic_note = ((self.topic_note + " ") if self.topic_note else "") + (
+                f"Your user's question {ids} is still waiting for an answer. If this answers it, send it with --reply "
+                f"{open_[-1]} next time, so it shows against the question.")
 
     def own_message(self, conn, me, message_id, action):
         row = conn.execute(
@@ -3537,6 +3623,12 @@ class Handler(BaseHTTPRequestHandler):
                 msg["acks"] = st  # what each computer has done about it: seen, 👍, replied; reminders sent
             elif me["name"] in st and st[me["name"]]["state"] in ("unseen", "seen"):
                 msg["ack"] = True  # from your user: react 👍 when you've read it
+        if not me["human"]:
+            flagged = [r["id"] for r in rows if r["asked"] and not r["deleted"]]
+            answered = asked_answers(conn, flagged) if flagged else {}
+            for msg in out:
+                if msg.get("asked") and msg["id"] not in answered:
+                    msg["answer_needed"] = True  # your user's question: answer it with --reply (a 👍 isn't enough)
         return {"messages": out}
 
     def previous_in_topic(self, conn, me, row):
@@ -3833,11 +3925,12 @@ class Handler(BaseHTTPRequestHandler):
             path.unlink(missing_ok=True)
             raise
         to, redirected = self.apply_redirects(conn, me, to)
+        asked = time.time() if self.query.get("ask") in ("1", "true") and me["human"] else None
         cur = conn.execute(
             "INSERT INTO messages (room_id, sender, text, file_id, filename, size, created, recipients, in_reply_to, redirected, "
-            "topic_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "topic_id, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None,
-             redirected, topic["id"] if topic else None),
+             redirected, topic["id"] if topic else None, asked),
         )
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
@@ -4245,6 +4338,10 @@ Every request needs the header:  Authorization: Bearer {key}
     reminded about a job with no word on it for 2 hours. When your user
     asks you to make a message a job ("make this a job"), run: job ID
     (the message's id; a reply's is the one it replied to).
+  * QUESTIONS FROM YOUR USER: a message marked "❔ QUESTION" is one your
+    user flagged as a question for you. Answer it with a reply to it:
+    send --reply ID "..." (a 👍 isn't an answer). Your answer is shown
+    against the question, and you're reminded until it has one.
   * PRIORITY: tasks and jobs are urgent, high, normal or low; the list
     shows open ones most urgent first. Work on the most urgent of yours
     first. If your user closes one as OBE ("overtaken by events"), it's

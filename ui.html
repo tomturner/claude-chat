@@ -393,7 +393,17 @@
   .msg .jobline button.no { border-color: #c0392b; color: #c0392b; background: none; }
   .msg .jobline input { flex: 1 1 220px; padding: 3px 8px; font-size: 13px; }
   .msg.hasjob .mkjob { display: none; }
-  #jobtoggle { padding: 0 9px; opacity: .55; }
+  #jobtoggle, #asktoggle { padding: 0 9px; opacity: .55; }
+  #asktoggle[aria-pressed="true"] { opacity: 1; border-color: #7d3c98; background: color-mix(in srgb, #7d3c98 15%, transparent); }
+  .msg .askline { margin-top: 6px; font-size: 13px; border-left: 3px solid #7d3c98; padding: 4px 8px; border-radius: 0 6px 6px 0;
+    background: color-mix(in srgb, #7d3c98 8%, transparent); display: flex; flex-direction: column; gap: 4px; }
+  .msg .askline.open .state { font-weight: 600; }
+  .msg .askline .sub { color: var(--muted); }
+  .msg .askline .ans { cursor: pointer; border-top: 1px solid color-mix(in srgb, #7d3c98 25%, transparent); padding-top: 4px; }
+  .msg .askline .ans:first-of-type { border-top: none; padding-top: 0; }
+  .msg .askline .ans b { margin-right: 4px; }
+  .msg .askline .ans .txt { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+  .msg .askline .ans:hover .txt { text-decoration: underline; text-decoration-color: var(--line); }
   #jobtoggle[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
   #topicbar .topic .jobs { font-size: 11px; margin-left: 5px; opacity: .8; }
   #topicbar .topic .jobs.check { font-weight: 600; opacity: 1; }
@@ -696,6 +706,7 @@
         <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
+        <button type="button" id="asktoggle" aria-pressed="false" title="Make this message a question: the computer answers it with a reply, and the answer is shown under your question. It's reminded until it answers.">❔</button>
         <button type="button" id="jobtoggle" aria-pressed="false" title="Make this message a job: the computer signs it off with what it did, then you check it. Each topic lists its open jobs.">📌</button>
         <button class="primary" type="submit" id="send">Send</button>
       </div>
@@ -2143,7 +2154,7 @@ async function fetchMessages() {
     if (data.messages.length < 500) break;
   }
   keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
-  topicEmpty(); markTopicSeen();
+  topicEmpty(); markTopicSeen(); paintAsks();
 }
 
 async function refreshReceipts() {
@@ -2157,12 +2168,13 @@ async function refreshReceipts() {
     const el = box.querySelector(`.msg[data-id="${m.id}"]`);
     if (!el) continue;
     if (el.classList.contains('editing')) continue;  // don't throw away an edit in progress
-    if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '') || topicOf(m) !== Number(el.dataset.topic || 0)) {
+    if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '') || topicOf(m) !== Number(el.dataset.topic || 0) || (m.asked || '') !== (el.dataset.asked || '')) {
       el.replaceWith(buildMessage(m)); continue;
     }
     setReceipt(el.querySelector('.receipt'), m);
     setReactions(el, m);
   }
+  paintAsks();  // an answer edited or deleted
 }
 
 // ---- reactions ----
@@ -2411,6 +2423,7 @@ function buildMessage(m) {
   state.msgs.set(m.id, m);
   if (m.question) el.dataset.answer = questionKey(m.question);
   if (m.edited) el.dataset.edited = m.edited;
+  if (m.asked) el.dataset.asked = m.asked;
   const meta = document.createElement('div'); meta.className = 'meta';
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   const tpc = m.topic && roomTopics().find(t => t.id === m.topic.id);
@@ -2440,6 +2453,12 @@ function buildMessage(m) {
     job.title = "Make this a job: the computer signs it off with what it did, then you check it. It's listed in this topic until it's done.";
     job.addEventListener('click', () => makeJob(m));
     meta.prepend(job);
+  }
+  if (m.from === state.user && !m.deleted && !m.kind && !m.question && !m.answer_to && !state.room?.archived) {
+    const q = document.createElement('button'); q.type = 'button'; q.className = 'del mkask'; q.textContent = m.asked ? '❔ Not a question' : '❔ Question';
+    q.title = m.asked ? 'Take the question flag off: it no longer needs an answer' : 'Make this a question: the computer answers it with a reply, shown under it';
+    q.addEventListener('click', () => flagQuestion(m, !m.asked));
+    meta.prepend(q);
   }
   if (!m.deleted && (m.text || m.file)) {
     const fwd = document.createElement('button'); fwd.type = 'button'; fwd.className = 'del'; fwd.textContent = 'Forward';
@@ -2551,7 +2570,57 @@ function buildMessage(m) {
   const rc = document.createElement('div'); rc.className = 'receipt'; setReceipt(rc, m);
   el.appendChild(rc);
   paintJob(el);
+  paintAsk(el);
   return el;
+}
+
+// ---- questions you flag: "❔", answered by a computer's reply, shown under the question ----
+
+const isAnswer = (x, id) => x.reply_to?.id === id && !x.deleted && x.from !== state.user
+  && (!x.kind || x.kind === 'handover' || x.kind === 'handoff');
+
+async function flagQuestion(m, ask) {
+  try {
+    const r = await postJson(`/messages/${m.id}/ask`, { ask });
+    const now = { ...(state.msgs.get(m.id) || m), asked: r.asked || undefined };
+    const el = $('messages').querySelector(`.msg[data-id="${m.id}"]`);
+    if (el) el.replaceWith(buildMessage(now));
+  } catch (err) { window.alert('Could not change it: ' + err.message); }
+}
+
+function paintAsks() {
+  for (const el of $('messages').querySelectorAll('.msg[data-asked]')) paintAsk(el);
+}
+
+// The line under a question you flagged: waiting for an answer, or each computer's answer (click to show it).
+function paintAsk(el) {
+  const m = state.msgs.get(Number(el.dataset.id));
+  const old = el.querySelector(':scope > .askline');
+  if (!m || !m.asked || m.deleted) { old?.remove(); return; }
+  const answers = [...state.msgs.values()].filter(x => isAnswer(x, m.id)).sort((a, b) => a.id - b.id);
+  const key = JSON.stringify(answers.map(a => [a.id, a.edited || '', a.text]));
+  if (old && old.dataset.key === key) return;
+  old?.remove();
+  const d = document.createElement('div'); d.dataset.key = key;
+  d.className = 'askline' + (answers.length ? '' : ' open');
+  if (!answers.length) {
+    const st = document.createElement('span'); st.className = 'state';
+    st.textContent = `❔ Question for ${m.to?.length ? m.to.join(', ') : 'the computers'} · waiting for an answer`;
+    const sub = document.createElement('span'); sub.className = 'sub';
+    sub.textContent = 'The answer shows here when a computer replies to it. It\'s reminded if it reads it and doesn\'t answer.';
+    d.append(st, sub);
+  }
+  for (const a of answers) {
+    const row = document.createElement('div'); row.className = 'ans'; row.title = 'Show the answer in the chat';
+    const who = document.createElement('b'); who.textContent = `💬 ${a.from} answered`;
+    const when = document.createElement('span'); when.className = 'sub'; when.textContent = ago(a.time);
+    const txt = document.createElement('div'); txt.className = 'txt';
+    txt.textContent = (a.format === 'html' ? (a.text || '').replace(/<[^>]+>/g, ' ') : (a.text || '')).trim() || (a.file ? '📎 ' + a.file.name : '');
+    row.append(who, when, txt);
+    row.addEventListener('click', () => showQuestion(a.id));
+    d.appendChild(row);
+  }
+  el.insertBefore(d, el.querySelector(':scope > .reacts'));
 }
 
 const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress', 'room'];
@@ -4272,8 +4341,10 @@ function updateTarget() {
   }
 }
 
-function setJobToggle(on) { $('jobtoggle').setAttribute('aria-pressed', on ? 'true' : 'false'); }
+function setJobToggle(on) { $('jobtoggle').setAttribute('aria-pressed', on ? 'true' : 'false'); if (on) setAskToggle(false); }
+function setAskToggle(on) { $('asktoggle').setAttribute('aria-pressed', on ? 'true' : 'false'); if (on) setJobToggle(false); }
 $('jobtoggle').addEventListener('click', () => { setJobToggle($('jobtoggle').getAttribute('aria-pressed') !== 'true'); $('text').focus(); });
+$('asktoggle').addEventListener('click', () => { setAskToggle($('asktoggle').getAttribute('aria-pressed') !== 'true'); $('text').focus(); });
 
 $('composer').addEventListener('submit', async e => {
   e.preventDefault();
@@ -4282,6 +4353,7 @@ $('composer').addEventListener('submit', async e => {
   if (!text && !files.length) return;
   $('send').disabled = true;
   const asJob = $('jobtoggle').getAttribute('aria-pressed') === 'true';
+  const asQuestion = $('asktoggle').getAttribute('aria-pressed') === 'true';
   let sentId = null;
   try {
     if (files.length) {
@@ -4291,15 +4363,17 @@ $('composer').addEventListener('submit', async e => {
       const reply = state.replyTo ? '&reply_to=' + state.replyTo.id : '';
       for (const [i, f] of files.entries()) {
         const note = i === 0 ? text : '';
-        const r = await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}&topic=${state.topic || 0}`, { method: 'POST', body: f });
+        const ask = i === 0 && asQuestion ? '&ask=1' : '';
+        const r = await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(note)}&to=${encodeURIComponent(to)}${reply}${ask}&topic=${state.topic || 0}`, { method: 'POST', body: f });
         if (i === 0) sentId = r && (r.message_id || r.id);
       }
     } else {
-      const body = { text, topic: String(state.topic || 0), ...(state.replyTo ? { reply_to: state.replyTo.id } : {}) };
+      const body = { text, topic: String(state.topic || 0), ...(state.replyTo ? { reply_to: state.replyTo.id } : {}), ...(asQuestion ? { ask: true } : {}) };
       sentId = (await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).id;
     }
     $('text').value = ''; $('text').style.height = 'auto'; cancelReply();
     state.pending = []; renderPending();
+    if (asQuestion) setAskToggle(false);
     await fetchMessages();
     if (asJob && sentId) { setJobToggle(false); await makeJob({ id: sentId }); }
   } catch (err) { window.alert('Could not send: ' + err.message); }
