@@ -1180,14 +1180,15 @@ class Handler(BaseHTTPRequestHandler):
         q = self.query.get("q", "").strip()
         if len(q) < 2:
             raise HTTPError(400, "Search for at least 2 characters.")
+        room = self.query.get("room", "").strip()  # just this room
         rows = conn.execute(
             "SELECT m.id, m.room_id, r.name AS room_name, m.sender, m.text, m.format, m.filename, m.created, m.question, "
             "m.topic_id, (SELECT name FROM topics WHERE id = m.topic_id) AS topic_name "
             "FROM messages m JOIN rooms r ON r.id = m.room_id "
             "WHERE m.deleted IS NULL AND m.kind IS NOT 'reaction' AND m.kind IS NOT 'reminder' "
-            "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') "
+            "AND (m.text LIKE ? ESCAPE '\\' OR m.filename LIKE ? ESCAPE '\\') AND (? = '' OR m.room_id = ?) "
             "ORDER BY m.id DESC LIMIT 100",
-            (like_pattern(q), like_pattern(q)),
+            (like_pattern(q), like_pattern(q), room, room),
         ).fetchall()
         self.send_json({"results": [self.search_hit(r, q) for r in rows]})
 

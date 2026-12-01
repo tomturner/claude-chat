@@ -281,6 +281,9 @@
   .planstep.late .when { color: #c0392b; }
   .planstep.next .what { font-weight: 600; }
   #searchbar input { padding: 6px 10px; }
+  #searchscope { display: flex; gap: 4px; margin-top: 6px; font-size: 12px; }
+  #searchscope button { font-size: 12px; padding: 1px 9px; border-radius: 999px; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #searchscope button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   #results { overflow-y: auto; flex: 1; }
   .hit { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
   .hit:hover { background: var(--mine); }
@@ -667,7 +670,7 @@
       <strong id="whoami"></strong>
       <span><button id="newroom" title="New room">+ Room</button> <button id="pwbtn" title="Change your password">Password</button> <button id="logout">Log out</button></span>
     </header>
-    <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"></div>
+    <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"><div id="searchscope" class="hidden"></div></div>
     <button type="button" id="allplansbtn" class="hidden" title="Every computer's timetable, in every room, on one page"></button>
     <button type="button" id="digestbtn" class="hidden" title="What every room did yesterday (or another day), and what's waiting on you">☀️ Daily digest</button>
     <div id="rooms"></div>
@@ -1146,7 +1149,7 @@ function closeRoom() {
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); renderProgress(); showColor(null);
   state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
-  renderRooms();
+  renderRooms(); renderSearchScope();
 }
 
 async function openRoom(id) {
@@ -1175,7 +1178,8 @@ async function openRoom(id) {
   renderTopics(); topicPlaceholder(); updateTarget();  // who it'll reach: this room's topic, not the last room's
   state.invite = room.invite || ''; state.taken = [...room.members, state.user];
   renderPending();
-  renderRooms();
+  renderRooms(); renderSearchScope();
+  if ($('search').value.trim().length >= 2 && searchHere() && !state.openingHit) runSearch();
   state.tasks = []; $('taskpanel').classList.add('hidden');
   state.plansShow = !!state.openPlans; state.openPlans = false;
   await refreshInfo();
@@ -3483,6 +3487,26 @@ $('search').addEventListener('input', () => {
 });
 $('search').addEventListener('keydown', e => { if (e.key === 'Escape') { $('search').value = ''; runSearch(); } });
 
+// Search the room you're in (every topic of it), or every room. Remembered in this browser.
+function searchHere() { try { return localStorage.getItem('search-scope') !== 'all'; } catch { return true; } }
+function renderSearchScope() {
+  const box = $('searchscope'), room = state.room;
+  box.classList.toggle('hidden', !room);
+  $('search').placeholder = room && searchHere() ? `Search ${room.name}, every topic…` : 'Search all rooms…';
+  if (!room) return;
+  box.innerHTML = '';
+  for (const [here, label] of [[true, 'This room'], [false, 'All rooms']]) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+    b.className = searchHere() === here ? 'on' : '';
+    b.title = here ? `Search every topic in ${room.name}` : 'Search every room';
+    b.addEventListener('click', () => {
+      try { localStorage.setItem('search-scope', here ? 'room' : 'all'); } catch {}
+      renderSearchScope(); runSearch(); $('search').focus();
+    });
+    box.appendChild(b);
+  }
+}
+
 async function runSearch() {
   const q = $('search').value.trim();
   const seq = ++searchSeq;
@@ -3491,17 +3515,19 @@ async function runSearch() {
   $('results').classList.toggle('hidden', !showing);
   if (!showing) return;
   let results;
-  try { ({ results } = await api('/ui/search?q=' + encodeURIComponent(q))); }
+  const scope = state.room && searchHere() ? '&room=' + encodeURIComponent(state.room.id) : '';
+  try { ({ results } = await api('/ui/search?q=' + encodeURIComponent(q) + scope)); }
   catch (err) { results = null; }
   if (seq !== searchSeq) return;  // a newer search has started
   const box = $('results'); box.innerHTML = '';
   if (!results) { box.innerHTML = '<div class="hit muted">Search failed.</div>'; return; }
-  if (!results.length) { box.innerHTML = '<div class="hit muted">Nothing found.</div>'; return; }
+  if (!results.length) { box.innerHTML = '<div class="hit muted">Nothing found' + (scope ? ' in this room. Try All rooms.' : '.') + '</div>'; return; }
   for (const h of results) {
     const el = document.createElement('div'); el.className = 'hit';
     const where = document.createElement('div'); where.className = 'where';
     const room = document.createElement('b'); room.textContent = h.room_name;
-    where.append(room, document.createTextNode((h.topic ? ` # ${h.topic.name}` : '') + ` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
+    if (!scope) where.append(room);
+    where.append(document.createTextNode((h.topic ? `${scope ? '' : ' '}# ${h.topic.name}` : scope ? 'General' : '') + ` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
     const snip = document.createElement('div'); snip.className = 'snip';
     highlight(snip, h.text || '', q);
     if (h.file) { if (h.text) snip.appendChild(document.createTextNode(' ')); highlight(snip, '📎 ' + h.file, q); }
@@ -3523,7 +3549,10 @@ function highlight(parent, text, q) {
 }
 
 async function openHit(h) {
-  if (state.room?.id !== h.room) await openRoom(h.room);
+  if (state.room?.id !== h.room) {
+    state.openingHit = true;  // keep these results showing while it opens the room
+    try { await openRoom(h.room); } finally { state.openingHit = false; }
+  }
   showQuestion(h.id);
 }
 
