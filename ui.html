@@ -365,6 +365,10 @@
   #taskpanel .why.passask span { flex: 1 1 260px; }
   #taskpanel .tag.passing { border-color: var(--accent); color: var(--accent); }
   #taskpanel .head { font-size: 12px; color: var(--muted); margin: 2px 0 4px; display: flex; gap: 8px; align-items: baseline; }
+  #taskpanel .checkall { display: flex; gap: 10px; align-items: center; font-size: 13px; margin: 0 0 4px; padding: 4px 8px; border-radius: 6px;
+    background: color-mix(in srgb, #1e8449 9%, transparent); border-left: 3px solid #1e8449; }
+  #taskpanel .checkall span { flex: 1; }
+  #taskpanel .checkall button { font-size: 12px; padding: 2px 10px; border-color: #1e8449; color: #1e8449; background: none; white-space: nowrap; }
   #taskpanel .head button { border: none; background: none; color: var(--accent); font-size: 12px; padding: 0; }
   #taskpanel .task .latest { display: block; font-size: 12px; color: var(--muted); }
   #taskpanel .tag.stale { border-color: #b9770e; color: #b9770e; }
@@ -1960,6 +1964,17 @@ function renderTasks() {
   const done = tasks.filter(t => t.state === 'done');
   if (!tasks.length && inTopic) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No jobs in this topic. Press 📌 next to Send to make a message a job, or 📌 Job on one you\'ve sent. The computer signs it off with what it did, then you check it.'; panel.appendChild(n); }
   else if (!tasks.length) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'No tasks yet. Add one below; the agents see the list and claim tasks before they start them. When they have something for you to test, it shows up here for you to tick off.'; panel.appendChild(n); }
+  // Several jobs signed off and waiting for you to check: close them all at once.
+  const signed = todo.filter(t => t.job && jobWaiting(t));
+  if (live && signed.length > 1) {
+    const bar = document.createElement('div'); bar.className = 'checkall';
+    const say = document.createElement('span');
+    say.textContent = `🧪 ${signed.length} jobs ${inTopic ? 'in this topic ' : ''}are signed off and waiting for you to check.`;
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = `✓ Close all ${signed.length}`;
+    b.title = "Tick every one as working, as if you'd pressed ✓ Works on each. Each computer is told.";
+    b.addEventListener('click', () => closeSigned(signed));
+    bar.append(say, b); panel.appendChild(bar);
+  }
   for (const t of [...todo, ...(state.showDone ? done : [])]) {
     panel.appendChild(taskRow(t, live));
     if (state.failing === t.id && t.state !== 'done') panel.appendChild(failRow(t));
@@ -2134,6 +2149,16 @@ function passRow(t, to) {
   cancel.addEventListener('click', () => { state.passing = null; renderTasks(); });
   div.append(say, ask, now, cancel);
   return div;
+}
+
+async function closeSigned(jobs) {
+  if (!window.confirm(`Close all ${jobs.length} signed-off jobs as working?\n\n` + jobs.map(t => `${t.id}. ${t.text}`).join('\n').slice(0, 1500))) return;
+  const failed = [];
+  for (const t of jobs) {
+    try { await postJson(`/tasks/${t.id}/done`, {}); } catch (err) { failed.push(`${t.id}: ${err.message}`); }
+  }
+  await refreshTasks(); await tick();
+  if (failed.length) window.alert(`Couldn't close ${failed.length} of them:\n` + failed.join('\n'));
 }
 
 async function taskAction(t, action, body = {}) {
