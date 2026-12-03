@@ -345,7 +345,7 @@
   #taskpanel .task .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #taskpanel .task .what .id { color: var(--muted); margin-right: 4px; }
   #taskpanel .task.done .what { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
-  #taskpanel .task .who { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #taskpanel .task .who { font-size: 12px; color: var(--muted); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
   #taskpanel .task .who.mine, #taskpanel .task .who.theirs { color: var(--accent); }
   #taskpanel select { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; max-width: 130px; }
   #taskpanel .x { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 14px; visibility: hidden; }
@@ -2078,6 +2078,7 @@ function taskRow(t, live) {
   if (t.state === 'done') {
     const who = document.createElement('span'); who.className = 'who';
     who.textContent = (t.obe ? '⏭ OBE · ' : '') + `${t.done_by === state.user ? 'you' : t.done_by} · ${ago(t.done)}` + (t.note ? ` · ${t.note}` : '');
+    who.title = who.textContent;  // a long closing note is cut short with …: the whole of it on hover
     row.appendChild(who);
   } else if (live) {
     // Who has it; changing this hands it to another computer (or back to anyone).
