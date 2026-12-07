@@ -337,7 +337,7 @@ POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many p
 
 PRS_EVERY = 30  # seconds between asking the server which pull requests are due a look
 PRS_NO_GH = 3600  # seconds before trying again on a computer that has no gh
-PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,headRefName,author"
+PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,headRefName,author,commits"
 CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
 
@@ -364,6 +364,7 @@ def pr_report(repo, number, found):
         "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
         "conflicts": {"CONFLICTING": True, "MERGEABLE": False}.get(found.get("mergeable")),
         "branch": found.get("headRefName"), "author": (found.get("author") or {}).get("login"), "updated": found.get("updatedAt"),
+        "commits": len(found["commits"]) if isinstance(found.get("commits"), list) else None,
     }
 
 
@@ -410,6 +411,14 @@ def check_prs():
                                else failed(out.stderr.strip() or out.stdout.strip() or f"gh exited with {out.returncode}"))
             except (ValueError, AttributeError, TypeError) as e:
                 reports.append(failed(f"couldn't read what gh said: {e}"))
+                continue
+            if reports[-1].get("commits") == 100:  # gh lists at most 100 of them: ask GitHub for the count
+                try:
+                    n = subprocess.run([gh_command(), "api", f"repos/{repo}/pulls/{number}", "--jq", ".commits"],
+                                       capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                    reports[-1]["commits"] = int(n.stdout.strip()) if n.returncode == 0 else None
+                except (OSError, subprocess.TimeoutExpired, ValueError):
+                    reports[-1]["commits"] = None  # not known: better than a wrong 100
         if reports:
             pr_call("POST", "/prs/status", {"prs": reports})
     except BaseException:

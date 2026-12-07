@@ -1907,7 +1907,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def report_prs(self, conn, me):
         """What a computer's gh said: {"prs": [{"repo", "number", "state", "title", "checks": {"pass", "fail",
-        "pending"}, "review", "conflicts", "branch", "author", "updated"} or {"repo", "number", "failed": true}]}.
+        "pending"}, "review", "conflicts", "branch", "author", "updated", "commits"} or {"repo", "number", "failed": true}]}.
         A failed lookup changes nothing about the pull request: it's just not this computer's to look up."""
         if me["human"]:
             raise HTTPError(403, "The computers report this, from what gh tells them.")
@@ -1943,6 +1943,8 @@ class Handler(BaseHTTPRequestHandler):
                 # GitHub often hasn't worked out whether it merges cleanly yet: keep what was last known
                 "conflicts": item["conflicts"] if isinstance(item.get("conflicts"), bool) else old.get("conflicts"),
                 "branch": text("branch", 120), "author": text("author", 60), "updated": text("updated", 40),
+                # an older chat_client.py doesn't count them: keep the last count
+                "commits": min(item["commits"], 99999) if isinstance(item.get("commits"), int) and item["commits"] >= 0 else old.get("commits"),
             }
             if item["state"] in ("merged", "closed"):  # when it came off the list (not for one that was never on it)
                 info["gone"] = old.get("gone") or (now if row["state"] in ("open", "draft") else None)

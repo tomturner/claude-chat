@@ -3675,6 +3675,7 @@ function renderPrs() {
       if (p.title) { const t = document.createElement('div'); t.className = 'title'; t.textContent = p.title; row.appendChild(t); }
       const bits = [];
       if (p.on && p.on.length) bits.push(`${p.on.join(', ')} ${p.on.length === 1 ? 'is' : 'are'} on it`);
+      if (typeof p.commits === 'number') bits.push(`${p.commits} commit${p.commits === 1 ? '' : 's'}`);
       if (p.updated && !isNaN(new Date(p.updated))) bits.push('changed ' + ago(p.updated));
       if (p.branch) bits.push(p.branch);
       if (bits.length) { const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = bits.join(' · '); row.appendChild(sub); }
