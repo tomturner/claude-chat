@@ -135,6 +135,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -378,29 +379,37 @@ def pr_call(method, path, payload=None):
         return json.load(resp)
 
 
+def gh_command():
+    """gh, wherever it is: on Windows it can be a .cmd, which only runs when named in full."""
+    return shutil.which("gh") or "gh"
+
+
 def check_prs():
-    """Run as "prs-check", detached from the "wait" that started it: quiet whatever happens."""
+    """Run as "prs-check", detached from the "wait" that started it: quiet whatever happens. What goes wrong
+    is told to the server, so your user can see why their list isn't filling in."""
     try:
         due = pr_call("GET", "/prs/due")["prs"]
         reports = []
         for pr in due:
             repo, number = pr["repo"], pr["number"]
+            failed = lambda why: {"repo": repo, "number": number, "failed": True, "error": " ".join(str(why).split())[:200]}
             try:
-                out = subprocess.run(["gh", "pr", "view", f"https://github.com/{repo}/pull/{number}", "--json", PR_FIELDS],
+                out = subprocess.run([gh_command(), "pr", "view", f"https://github.com/{repo}/pull/{number}", "--json", PR_FIELDS],
                                      capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
             except FileNotFoundError:  # no gh on this computer: leave it to the others, and don't ask for a while
-                reports += [{"repo": p["repo"], "number": p["number"], "failed": True} for p in due[len(reports):]]
+                reports += [{"repo": p["repo"], "number": p["number"], "failed": True, "error": "gh (GitHub's command line) isn't installed here"}
+                            for p in due[len(reports):]]
                 later = time.time() + PRS_NO_GH - PRS_EVERY
                 os.utime(PRS_FILE, (later, later))
                 break
-            except (OSError, subprocess.TimeoutExpired):
-                reports.append({"repo": repo, "number": number, "failed": True})
+            except (OSError, subprocess.TimeoutExpired) as e:
+                reports.append(failed(f"gh didn't run: {e}"))
                 continue
             try:
                 reports.append(pr_report(repo, number, json.loads(out.stdout)) if out.returncode == 0
-                               else {"repo": repo, "number": number, "failed": True})
-            except (ValueError, AttributeError, TypeError):
-                reports.append({"repo": repo, "number": number, "failed": True})
+                               else failed(out.stderr.strip() or out.stdout.strip() or f"gh exited with {out.returncode}"))
+            except (ValueError, AttributeError, TypeError) as e:
+                reports.append(failed(f"couldn't read what gh said: {e}"))
         if reports:
             pr_call("POST", "/prs/status", {"prs": reports})
     except BaseException:
@@ -684,14 +693,14 @@ def set_pr(rest):
         ref, title = rest[0], " ".join(rest[1:])
         if re.fullmatch(r"#?\d+", ref):  # just a number: gh knows which repository's, and the room's list needs that
             try:
-                out = subprocess.run(["gh", "pr", "view", ref.lstrip("#"), "--json", "url,title"], capture_output=True, text=True, timeout=30)
+                out = subprocess.run([gh_command(), "pr", "view", ref.lstrip("#"), "--json", "url,title"], capture_output=True, text=True, timeout=30)
                 found = json.loads(out.stdout) if out.returncode == 0 else {}
                 ref, title = found.get("url") or ref, title or found.get("title") or ""
             except (OSError, subprocess.TimeoutExpired, ValueError):
                 pass
     else:  # this branch's pull request, from GitHub's CLI
         try:
-            out = subprocess.run(["gh", "pr", "view", "--json", "number,url,title"], capture_output=True, text=True, timeout=30)
+            out = subprocess.run([gh_command(), "pr", "view", "--json", "number,url,title"], capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as e:
             sys.exit(f"Couldn't ask gh for this branch's pull request ({e}). Name it instead: pr 123  or  pr URL")
         if out.returncode:

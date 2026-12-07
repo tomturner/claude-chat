@@ -427,6 +427,7 @@ def init_db():
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'room_prs'").fetchone():
             conn.executescript(PRS_SCHEMA)
             seed_prs(conn)
+        track_working_on(conn)
 
 
 MIN_PASSWORD = 8
@@ -745,7 +746,7 @@ def parse_pr(ref, title=""):
 PR_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})")
 PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request up again
 PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
-PR_FAILED_FOR = 3600  # a computer that couldn't look one up isn't asked for it again for this long
+PR_FAILED_FOR = 600  # a computer that couldn't look one up isn't asked for it again for this long
 PR_STATES = ("open", "draft", "merged", "closed")
 MAX_ROOM_PRS = 300  # outstanding ones (open, draft or not looked up yet) on one room's list
 
@@ -772,6 +773,40 @@ def track_pr(conn, room_id, repo, number, by, source, title=None):
         conn.execute("UPDATE room_prs SET source = 'pr', title = COALESCE(title, ?) WHERE room_id = ? AND repo = ? AND number = ? "
                      "AND source IN ('message', 'seed')", (title, *where))
     return True
+
+
+def usual_repo(conn, room_id):
+    """The repository most of the room's pull requests are in: where a bare number is taken to be."""
+    row = conn.execute("SELECT repo FROM room_prs WHERE room_id = ? GROUP BY repo ORDER BY COUNT(*) DESC LIMIT 1", (room_id,)).fetchone()
+    return row["repo"] if row else None
+
+
+def pr_places(conn, room_id, pr):
+    """Where one of a computer's pull requests ({label, url}) is on GitHub: [(owner/name, number)]. One given as
+    just a number (gh couldn't say which repository) is taken to be in the room's usual one."""
+    found = pr_refs(pr.get("url"))
+    m = re.fullmatch(r"(?:[\w.-]*)#(\d{1,9})", pr.get("label") or "")
+    if not found and not pr.get("url") and m:
+        repo = usual_repo(conn, room_id)
+        found = [(repo, int(m[1]))] if repo else []
+    return found
+
+
+def failed_at(failed, name):
+    """When this computer last couldn't look a pull request up (0 if it hasn't failed)."""
+    f = failed.get(name)
+    return f.get("at", 0) if isinstance(f, dict) else f if isinstance(f, (int, float)) else 0
+
+
+def track_working_on(conn):
+    """Every start: the pull requests the computers say they're on belong on their rooms' lists."""
+    try:
+        for m in conn.execute("SELECT room_id, name, prs FROM members WHERE prs IS NOT NULL AND human = 0").fetchall():
+            for pr in prs_json(m):
+                for repo, number in pr_places(conn, m["room_id"], pr):
+                    track_pr(conn, m["room_id"], repo, number, m["name"], "pr", pr.get("title"))
+    except Exception as e:
+        print(f"Couldn't list the pull requests the computers are on ({e!r}).", file=sys.stderr)
 
 
 def seed_prs(conn):
@@ -1746,9 +1781,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             prs = []
         conn.execute("UPDATE members SET prs = ? WHERE key = ?", (json.dumps(prs) if prs else None, me["key"]))
-        if not body.get("remove"):  # it goes on the room's list of pull requests too
-            for repo, number in pr_refs(str(body.get("ref", ""))):
-                track_pr(conn, me["room_id"], repo, number, me["name"], "pr", prs[-1]["title"] if prs else None)
+        if not body.get("remove") and prs and str(body.get("ref", "")).strip():  # it goes on the room's list too
+            for repo, number in pr_places(conn, me["room_id"], prs[-1]):
+                track_pr(conn, me["room_id"], repo, number, me["name"], "pr", prs[-1]["title"])
         self.send_json({"prs": prs})
 
     # ---- the room's pull requests: which are still open, and how each one stands ----
@@ -1761,9 +1796,10 @@ class Handler(BaseHTTPRequestHandler):
         on = {}  # who says they're working on which
         for a in conn.execute("SELECT name, prs FROM members WHERE room_id = ? AND human = 0 AND prs IS NOT NULL", (me["room_id"],)):
             for pr in prs_json(a):
-                for ref in pr_refs(pr.get("url")):
+                for ref in pr_places(conn, me["room_id"], pr):
                     on.setdefault(ref, []).append(a["name"])
         out, gone = [], {"merged": 0, "closed": 0}
+        waiting, trouble = 0, {}  # not looked up yet, and what went wrong for the computers that tried
         week = time.time() - 7 * 86400
         for r in rows:
             try:
@@ -1773,6 +1809,14 @@ class Handler(BaseHTTPRequestHandler):
             if r["state"] in gone:
                 gone[r["state"]] += (info.get("gone") or 0) > week
                 continue
+            if r["state"] is None:
+                waiting += 1
+                try:
+                    for name, f in (json.loads(r["failed"]) if r["failed"] else {}).items():
+                        if time.time() - failed_at({name: f}, name) < 2 * PR_FAILED_FOR:
+                            trouble[name] = f.get("why") if isinstance(f, dict) else None
+                except (ValueError, AttributeError):
+                    pass
             if r["state"] is None and r["source"] not in ("pr", "user"):
                 continue
             out.append({
@@ -1783,7 +1827,7 @@ class Handler(BaseHTTPRequestHandler):
                 "unreachable": bool(r["failed"] and r["failed"] != "{}") and (not r["checked"] or time.time() - r["checked"] > 3 * PR_CHECK_EVERY),
             })
         last = max((r["checked"] for r in rows if r["checked"] and r["state"] in ("open", "draft")), default=None)
-        self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone})
+        self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone, "waiting": waiting, "trouble": trouble})
 
     def add_pr(self, conn, me):
         """{"ref": URL | owner/name#123 | 123}: put a pull request on the list. A bare number is in the
@@ -1796,12 +1840,9 @@ class Handler(BaseHTTPRequestHandler):
             if not m:
                 raise HTTPError(400, "Give the pull request as its GitHub link, owner/repo#123, or just its number.")
             repo = m[1]
+            repo = repo or usual_repo(conn, me["room_id"])
             if not repo:
-                usual = conn.execute("SELECT repo FROM room_prs WHERE room_id = ? GROUP BY repo ORDER BY COUNT(*) DESC LIMIT 1",
-                                     (me["room_id"],)).fetchone()
-                if usual is None:
-                    raise HTTPError(400, "Which repository? Paste the pull request's GitHub link this first time.")
-                repo = usual["repo"]
+                raise HTTPError(400, "Which repository? Paste the pull request's GitHub link this first time.")
             found = [(repo, int(m[2]))]
         for repo, number in found:
             if not track_pr(conn, me["room_id"], repo, number, me["name"], "user" if me["human"] else "pr"):
@@ -1837,7 +1878,7 @@ class Handler(BaseHTTPRequestHandler):
                 failed = json.loads(r["failed"]) if r["failed"] else {}
             except ValueError:
                 failed = {}
-            if now - failed.get(me["name"], 0) < PR_FAILED_FOR:
+            if now - failed_at(failed, me["name"]) < PR_FAILED_FOR:
                 continue
             due.append(r)
             if len(due) == 20:
@@ -1867,7 +1908,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 failed = {}
             if item.get("failed") or item.get("state") not in PR_STATES:
-                failed[me["name"]] = now
+                failed[me["name"]] = {"at": now, "why": " ".join(str(item.get("error") or "").split())[:200] or None}
                 conn.execute("UPDATE room_prs SET failed = ?, leased = NULL WHERE room_id = ? AND repo = ? AND number = ?",
                              (json.dumps(failed), *where))
                 continue

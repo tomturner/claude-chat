@@ -3690,6 +3690,13 @@ function renderPrs() {
       line.textContent = (old === null ? 'Not looked up yet' : `⚠ Last looked up ${ago(data.checked)}`) + ': a computer here has to be listening, with gh signed in.';
     } else if (data.checked) line.textContent = `Looked up ${ago(data.checked)}`;
     if (line.textContent) fresh.appendChild(line);
+    // why it isn't filling in: a computer tried and couldn't
+    const hidden = (data.waiting || 0) - list.filter(p => !p.state).length;
+    if (hidden > 0) { const w = document.createElement('div'); w.textContent = `${hidden} more linked to in this room, shown once a computer has looked ${hidden === 1 ? 'it' : 'them'} up.`; fresh.appendChild(w); }
+    for (const [name, why] of Object.entries(data.trouble || {})) {
+      const t = document.createElement('div'); t.className = 'stale';
+      t.textContent = `⚠ ${name} couldn't look them up` + (why ? `: ${why}` : '.'); fresh.appendChild(t);
+    }
     const gone = [data.merged && `${data.merged} merged`, data.closed && `${data.closed} closed`].filter(Boolean).join(', ');
     if (gone) { const g = document.createElement('div'); g.textContent = `In the last week: ${gone} (off the list).`; fresh.appendChild(g); }
   }
