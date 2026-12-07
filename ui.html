@@ -924,7 +924,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const state = { url: location.origin, invite: '', taken: [], user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map() };
+const state = { url: location.origin, invite: '', taken: [], user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map(), els: new Map() };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
@@ -1145,7 +1145,7 @@ function closeRoom() {
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
-  $('asks').innerHTML = ''; state.msgs.clear();
+  $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); renderProgress(); showColor(null);
   state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
@@ -1170,7 +1170,7 @@ async function openRoom(id) {
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   $('app').classList.add('in-room');
   $('roomname').textContent = room.name;
-  $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear();
+  $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   closeDoc();
@@ -1184,7 +1184,8 @@ async function openRoom(id) {
   state.plansShow = !!state.openPlans; state.openPlans = false;
   await refreshInfo();
   await refreshTasks().catch(() => {});
-  await fetchMessages();
+  await loadMessages();
+  if (state.room !== room) return;
   await refreshQuestions();
   renderCatchup();
   $('text').focus();
@@ -1837,7 +1838,7 @@ async function obeTask(t) {
 const jobStale = t => t.state !== 'done' && !jobWaiting(t) && t.job.reminders > 0;
 
 async function makeJob(m, forName) {
-  const el = $('messages').querySelector(`.msg[data-id="${m.id}"]`);
+  const el = msgEl(m.id);
   try {
     const r = await postJson(`/messages/${m.id}/job`, forName ? { for: forName } : {});
     if (r.choose) { if (el) jobPicker(el, m, r.choose); return; }
@@ -1864,7 +1865,7 @@ function jobPicker(el, m, names) {
 function paintJobs() {
   const box = $('messages');
   for (const el of box.querySelectorAll('.msg.hasjob')) if (!state.jobs?.has(Number(el.dataset.id))) paintJob(el);
-  for (const id of (state.jobs || new Map()).keys()) { const el = box.querySelector(`.msg[data-id="${id}"]`); if (el) paintJob(el); }
+  for (const id of (state.jobs || new Map()).keys()) { const el = msgEl(id); if (el) paintJob(el); }
 }
 
 // The line under a message that's a job: who has it and how long, or that it's signed off for you to check.
@@ -2172,14 +2173,64 @@ async function taskAction(t, action, body = {}) {
   await refreshTasks(); await tick();
 }
 
+// Opening a room: the newest messages of the topic you're in first, so there's something to read at once,
+// then the newest of the whole room, then everything older in the background (state.older, a promise that
+// it's all there). Loading the lot before showing any took seconds in a room with thousands of messages.
+async function loadMessages() {
+  const load = state.load = { done: false }, live = () => state.load === load;
+  const box = $('messages');
+  state.older = null;
+  try {
+    if (roomTopics().length) {
+      const d = await keyed(`/messages?latest=1&limit=200&topic=${state.topic || 0}`).catch(() => null);
+      if (!live()) return;
+      if (d) { addMessages(d.messages); box.scrollTop = box.scrollHeight; }
+    }
+    const d = await keyed('/messages?latest=1&limit=500');
+    if (!live()) return;
+    addMessages(d.messages);
+    state.lastId = Math.max(0, ...d.messages.map(m => m.id));
+    box.scrollTop = box.scrollHeight;
+    load.done = true;  // what's new from here on comes with fetchMessages
+    keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
+    topicEmpty(); markTopicSeen(); paintAsks();
+    state.older = d.more ? loadOlder(load, d.oldest) : Promise.resolve();
+  } finally {
+    if (live()) load.done = true;
+  }
+}
+
+async function loadOlder(load, before) {
+  const box = $('messages');
+  for (let more = true; more;) {
+    let d;
+    try { d = await keyed(`/messages?before=${before}&limit=500`); }
+    catch (e) {  // the server restarting, the network gone for a moment: carry on from here when it's back
+      console.warn(e);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+    if (state.load !== load || $('app').classList.contains('hidden')) return;  // another room by now, or logged out
+    if (!d) continue;
+    const fromBottom = box.scrollHeight - box.scrollTop;  // what you're reading stays where it is
+    addMessages(d.messages);
+    box.scrollTop = box.scrollHeight - fromBottom;
+    more = d.more && d.oldest < before; before = d.oldest;
+    await new Promise(r => setTimeout(r));  // let the page draw and take clicks between batches
+  }
+  if (state.load !== load) return;
+  topicEmpty(); paintAsks(); renderAsks(); renderCatchup();  // they count or point at messages that have only now arrived
+}
+
 async function fetchMessages() {
   const room = state.room;
+  if (state.load && !state.load.done) return;  // still opening: loadMessages is bringing them
   for (;;) {
     const data = await keyed(`/messages?since=${state.lastId}&limit=500`);
     if (room !== state.room) return;  // switched rooms meanwhile
     const box = $('messages');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    for (const m of data.messages) { addMessage(m); state.lastId = m.id; }
+    addMessages(data.messages);
+    if (data.messages.length) state.lastId = Math.max(state.lastId, data.messages.at(-1).id);
     if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && !['reaction', 'reminder', 'plan', 'update'].includes(m.kind)))) box.scrollTop = box.scrollHeight;
     if (data.messages.length < 500) break;
   }
@@ -2195,7 +2246,7 @@ async function refreshReceipts() {
   const first = Number(recent[0].dataset.id) - 1;
   const data = await keyed(`/messages?since=${first}&limit=500`);
   for (const m of data.messages) {
-    const el = box.querySelector(`.msg[data-id="${m.id}"]`);
+    const el = msgEl(m.id);
     if (!el) continue;
     if (el.classList.contains('editing')) continue;  // don't throw away an edit in progress
     if ((m.deleted && !el.classList.contains('deleted')) || (m.edited || '') !== (el.dataset.edited || '') || topicOf(m) !== Number(el.dataset.topic || 0) || (m.asked || '') !== (el.dataset.asked || '')) {
@@ -2432,12 +2483,40 @@ function shortTime(iso) {
   return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
 }
 
-function addMessage(m) {
-  if (m.kind === 'reaction' || m.kind === 'reminder') return;  // notes to an agent; the chips and the receipt line show them here
+// A message's element by its id (looked up, not searched for: a busy room has thousands of them).
+function msgEl(id) {
+  const el = state.els.get(Number(id));
+  return el && el.isConnected ? el : null;
+}
+
+// Put messages (oldest first) into the list where they belong by id. New ones go on the end; a room opens
+// newest first and then fills in what's older, so those go in above (or between) what's already showing.
+function addMessages(list) {
   const box = $('messages');
-  if (box.querySelector(`.msg[data-id="${m.id}"]`)) return;  // a poll and a send can overlap
-  box.appendChild(buildMessage(m));
-  if (m.file) { state.fileNames = null; docNewFile(m); }
+  // not reactions or reminders: notes to an agent; the chips and the receipt line show them here.
+  // Not one that's already there either: a poll and a send can overlap.
+  const fresh = list.filter(m => m.kind !== 'reaction' && m.kind !== 'reminder' && !msgEl(m.id));
+  if (!fresh.length) return;
+  const isMsg = el => el.classList.contains('msg');
+  let last = box.lastElementChild;
+  while (last && !isMsg(last)) last = last.previousElementSibling;
+  if (!last || Number(last.dataset.id) < fresh[0].id) {
+    const frag = document.createDocumentFragment();
+    for (const m of fresh) frag.appendChild(buildMessage(m));
+    box.appendChild(frag);
+    for (const m of fresh) if (m.file) { state.fileNames = null; docNewFile(m); }
+    return;
+  }
+  const newest = Number(last.dataset.id);
+  let at = box.firstElementChild;  // the first message with a higher id than the one going in
+  for (const m of fresh) {
+    while (at && !(isMsg(at) && Number(at.dataset.id) > m.id)) at = at.nextElementSibling;
+    box.insertBefore(buildMessage(m), at);
+    if (!m.file) continue;
+    state.fileNames = null;
+    if (m.id > newest) docNewFile(m);
+    else if (docState.files) docState.files = null;  // an older version: leave the open document alone
+  }
 }
 
 function buildMessage(m) {
@@ -2450,7 +2529,7 @@ function buildMessage(m) {
   el.dataset.id = m.id;
   el.dataset.topic = topicOf(m);
   if (topicOf(m) !== (state.topic || 0)) el.classList.add('offtopic');
-  state.msgs.set(m.id, m);
+  state.msgs.set(m.id, m); state.els.set(m.id, el);
   if (m.question) el.dataset.answer = questionKey(m.question);
   if (m.edited) el.dataset.edited = m.edited;
   if (m.asked) el.dataset.asked = m.asked;
@@ -2613,7 +2692,7 @@ async function flagQuestion(m, ask) {
   try {
     const r = await postJson(`/messages/${m.id}/ask`, { ask });
     const now = { ...(state.msgs.get(m.id) || m), asked: r.asked || undefined };
-    const el = $('messages').querySelector(`.msg[data-id="${m.id}"]`);
+    const el = msgEl(m.id);
     if (el) el.replaceWith(buildMessage(now));
   } catch (err) { window.alert('Could not change it: ' + err.message); }
 }
@@ -2965,7 +3044,7 @@ async function refreshQuestions() {
   renderAsks(); renderTopics();
   // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.
   for (const q of questions) {
-    const el = $('messages').querySelector(`.msg[data-id="${q.id}"]`);
+    const el = msgEl(q.id);
     const m = state.msgs.get(q.id);
     if (!el || !m || !m.question) continue;
     if (questionKey(q) === el.dataset.answer) continue;
@@ -3032,8 +3111,9 @@ function renderAsks() {
   }
 }
 
-function showQuestion(id, focus) {
-  const el = $('messages').querySelector(`.msg[data-id="${id}"]`);
+async function showQuestion(id, focus) {
+  let el = msgEl(id);
+  if (!el && state.older) { await state.older; el = msgEl(id); }  // an old one, in a room that's still filling in
   if (!el) return;
   if (Number(el.dataset.topic || 0) !== (state.topic || 0)) switchTopic(Number(el.dataset.topic || 0), true);
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4261,7 +4341,7 @@ $('movego').addEventListener('click', async () => {
     const res = await keyed(`/messages/${m.id}/topic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: String(id) }) });
     $('movebox').close();
     const moved = { ...m, topic: id ? { id, name: res.topic } : undefined, to: res.to === 'everyone' ? undefined : res.to };
-    $('messages').querySelector(`.msg[data-id="${m.id}"]`)?.replaceWith(buildMessage(moved));
+    msgEl(m.id)?.replaceWith(buildMessage(moved));
     topicEmpty();
     await loadRooms(); await fetchMessages();
   } catch (err) { $('movemsg').textContent = err.message; }
@@ -4333,7 +4413,7 @@ $('fwdsend').addEventListener('click', async () => {
     }
     $('fwdbox').close();
     if (here) await fetchMessages();
-    const el = $('messages').querySelector(`.msg[data-id="${m.id}"] .meta`);
+    const el = msgEl(m.id)?.querySelector('.meta');
     if (el) { const ok = document.createElement('span'); ok.className = 'to'; ok.textContent = ` · forwarded to ${here ? (to.join(', ') || 'everyone') : target.name} ✓`; el.appendChild(ok); }
     loadRooms().catch(() => {});
   } catch (err) {

@@ -168,6 +168,8 @@ CREATE TABLE IF NOT EXISTS messages (
     in_reply_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS messages_room ON messages(room_id, id);
+CREATE INDEX IF NOT EXISTS messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_in_reply_to ON messages(in_reply_to) WHERE in_reply_to IS NOT NULL;
 CREATE TABLE IF NOT EXISTS reads (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     member_key TEXT NOT NULL REFERENCES members(key),
@@ -3737,8 +3739,8 @@ class Handler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
         self.send_json(self.question_json(conn, row))
 
-    def question_json(self, conn, row):
-        answer = latest_answers(conn, [row["id"]]).get(row["id"])
+    def question_json(self, conn, row, answers=None):
+        answer = (answers if answers is not None else latest_answers(conn, [row["id"]])).get(row["id"])
         return {
             "id": row["id"], "from": row["sender"], "text": row["text"], "time": timestamp(row["created"]),
             "options": json.loads(row["question"]), "topic": row["topic_id"] or 0,
@@ -3768,7 +3770,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("open") not in (None, "", "0", "false"):
             where += f" AND {OPEN_QUESTION}"
         rows = conn.execute(f"SELECT * FROM messages m WHERE {where} ORDER BY m.id", args).fetchall()
-        self.send_json({"questions": [self.question_json(conn, r) for r in rows]})
+        answers = {}  # every question's answer in a few queries, not one query a question
+        ids = [r["id"] for r in rows]
+        for i in range(0, len(ids), 500):
+            answers.update(latest_answers(conn, ids[i:i + 500]))
+        self.send_json({"questions": [self.question_json(conn, r, answers) for r in rows]})
 
     def answer(self, conn, me, question_id):
         row = conn.execute(
@@ -3803,6 +3809,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("topic"):  # just one topic's messages
             topic = self.find_topic(conn, me, self.query["topic"])
             where, args = " AND topic_id IS ?", [topic["id"] if topic else None]
+        # The browser page opens a room newest first: ?latest=1 is the newest `limit` messages, ?before=ID the
+        # `limit` before that one; both oldest first, with "more" saying whether there are older ones still.
+        before = self.query.get("before")
+        if before or self.query.get("latest") not in (None, "", "0", "false"):
+            older, older_args = (" AND id < ?", [int(before)]) if before else ("", [])
+            rows = conn.execute(
+                f"SELECT * FROM messages WHERE room_id = ?{older}{where} ORDER BY id DESC LIMIT ?",
+                (me["room_id"], *older_args, *args, limit),
+            ).fetchall()[::-1]
+            more, oldest = len(rows) == limit, rows[0]["id"] if rows else None  # before can_see: it can leave some out
+            rows = [r for r in rows if can_see(r, me)]
+            self.mark_read(conn, me, rows)
+            self.send_json({**self.messages_json(conn, me, rows), "more": more, "oldest": oldest})
+            return
         rows = conn.execute(
             f"SELECT * FROM messages WHERE room_id = ? AND id > ?{where} ORDER BY id LIMIT ?",
             (me["room_id"], since, *args, limit),
