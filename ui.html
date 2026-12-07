@@ -758,7 +758,7 @@
     </form>
   </section>
   <aside id="prpanel" aria-label="Open pull requests">
-    <header><b>🔀 Pull requests</b><span class="muted" id="prcount"></span><button type="button" id="prclose" title="Hide the list (🔀 PRs at the top brings it back)">✕</button></header>
+    <header><b>🔀 Pull requests</b><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button><button type="button" id="prclose" title="Hide the list (🔀 PRs at the top brings it back)">✕</button></header>
     <div id="prlist"></div>
     <div id="prfoot">
       <div id="prfresh"></div>
@@ -3707,6 +3707,10 @@ $('prsbtn').addEventListener('click', () => {
   try { localStorage.setItem(prsKey(), open ? '0' : '1'); } catch {}
   if (!open && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the list goes
   renderPrs();
+});
+$('prrefresh').addEventListener('click', async () => {
+  try { await postJson('/prs/refresh', {}); $('prfresh').textContent = 'Asked for a fresh look: it shows here when a computer has done it.'; }
+  catch (err) { $('prmsg').textContent = err.message; }
 });
 $('prclose').addEventListener('click', () => { try { localStorage.setItem(prsKey(), '0'); } catch {} renderPrs(); });
 $('pradd').addEventListener('submit', async e => {

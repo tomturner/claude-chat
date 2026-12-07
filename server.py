@@ -744,7 +744,9 @@ def parse_pr(ref, title=""):
 
 
 PR_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})")
-PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request up again
+PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request up again, on a long list
+PR_CHECK_SOON = 60  # the same on a short one (up to PR_SHORT_LIST outstanding)
+PR_SHORT_LIST = 15
 PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
 PR_FAILED_FOR = 600  # a computer that couldn't look one up isn't asked for it again for this long
 PR_STATES = ("open", "draft", "merged", "closed")
@@ -807,6 +809,15 @@ def track_working_on(conn):
                     track_pr(conn, m["room_id"], repo, number, m["name"], "pr", pr.get("title"))
     except Exception as e:
         print(f"Couldn't list the pull requests the computers are on ({e!r}).", file=sys.stderr)
+
+
+def prs_due_now(conn, room_id, refs=None):
+    """Something has probably just changed (a computer wrote about it, your user asked): look them up at the
+    next chance instead of when their turn comes round. refs: [(owner/name, number)], or None for the whole list."""
+    for repo, number in refs if refs is not None else [(None, None)]:
+        conn.execute("UPDATE room_prs SET checked = MIN(checked, ?), leased = NULL WHERE room_id = ? AND removed IS NULL "
+                     "AND state IN ('open', 'draft') AND (? IS NULL OR (repo = ? AND number = ?))",
+                     (time.time() - PR_CHECK_EVERY - 1, room_id, repo, repo, number))
 
 
 def seed_prs(conn):
@@ -1587,6 +1598,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_prs(conn, self.member(conn))
             case ("POST", ["prs"]):
                 self.add_pr(conn, self.member(conn))
+            case ("POST", ["prs", "refresh"]):
+                me = self.member(conn)
+                prs_due_now(conn, me["room_id"])
+                self.send_json({"ok": True})
             case ("GET", ["prs", "due"]):
                 self.due_prs(conn, self.member(conn))
             case ("POST", ["prs", "status"]):
@@ -1867,11 +1882,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"prs": []})
             return
         now = time.time()
+        outstanding = conn.execute("SELECT COUNT(*) FROM room_prs WHERE room_id = ? AND removed IS NULL "
+                                   "AND state IN ('open', 'draft')", (me["room_id"],)).fetchone()[0]
+        every = PR_CHECK_SOON if outstanding <= PR_SHORT_LIST else PR_CHECK_EVERY
         # the ones already on the page first (they go stale), then those nobody has looked up yet
         rows = conn.execute(
             "SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND (state IS NULL OR state IN ('open', 'draft')) "
             "AND (checked IS NULL OR checked < ?) AND (leased IS NULL OR leased < ?) ORDER BY state IS NULL, checked, number DESC",
-            (me["room_id"], now - PR_CHECK_EVERY, now - PR_LEASE)).fetchall()
+            (me["room_id"], now - every, now - PR_LEASE)).fetchall()
         due = []
         for r in rows:
             try:
@@ -3749,6 +3767,12 @@ class Handler(BaseHTTPRequestHandler):
         if not me["human"]:  # a pull request a computer links to goes on the room's list
             for repo, number in pr_refs(text):
                 track_pr(conn, me["room_id"], repo, number, me["name"], "message")
+            # and one on the list that it writes about (a link, or just #123) has probably just changed
+            numbers = {int(n) for n in re.findall(r"(?<![\w/])#(\d{1,9})\b", text)} | {n for _, n in pr_refs(text)}
+            if numbers:
+                listed = conn.execute("SELECT repo, number FROM room_prs WHERE room_id = ? AND removed IS NULL "
+                                      "AND state IN ('open', 'draft')", (me["room_id"],)).fetchall()
+                prs_due_now(conn, me["room_id"], [(r["repo"], r["number"]) for r in listed if r["number"] in numbers])
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"hint": WALL_OF_TEXT} if not me["human"] and wall_of_text(text, fmt) else {}),

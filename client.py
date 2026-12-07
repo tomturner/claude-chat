@@ -335,7 +335,7 @@ POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many p
 
 # ---- the room's pull requests: while waiting, look up the ones that are due with gh and report how they stand ----
 
-PRS_EVERY = 60  # seconds between asking the server which pull requests are due a look
+PRS_EVERY = 30  # seconds between asking the server which pull requests are due a look
 PRS_NO_GH = 3600  # seconds before trying again on a computer that has no gh
 PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,headRefName,author"
 CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
