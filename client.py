@@ -121,6 +121,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 # new: plan add "STEP @TIME": add to your timetable; a new timetable now keeps the steps you've ticked.
 # new: plan "STEP @15:00" ...: post a timetable (your user may ask for one); "plan done N" as you go.
 # new: task add "Test X: how" --for user: put something on your user's list to test; "task retest ID" after a fix.
+# new: the room has a list of its open pull requests for your user: "pr --add" as soon as you open one puts it on.
 # new: pr: say which pull request you're working on ("pr" asks gh, or "pr 123"); your user sees it by your name.
 # new: chat_client.py now updates itself when the server has a newer version, and tells you what changed.
 # new: tasks / task add|claim|done|drop|reopen|delete: the room's shared task list (claim before you start).
@@ -331,6 +332,100 @@ except OSError:
 POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many proxies have
 
 
+# ---- the room's pull requests: while waiting, look up the ones that are due with gh and report how they stand ----
+
+PRS_EVERY = 60  # seconds between asking the server which pull requests are due a look
+PRS_NO_GH = 3600  # seconds before trying again on a computer that has no gh
+PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,headRefName,author"
+CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+
+
+def pr_report(repo, number, found):
+    """What gh said about a pull request, as the server wants it."""
+    checks = {"pass": 0, "fail": 0, "pending": 0}
+    for c in found.get("statusCheckRollup") or []:
+        if c.get("__typename") == "StatusContext" or "state" in c:
+            result = c.get("state") or "PENDING"
+        elif (c.get("status") or "COMPLETED") != "COMPLETED":
+            result = "PENDING"
+        else:
+            result = c.get("conclusion") or "PENDING"
+        if result in ("SUCCESS", "NEUTRAL"):
+            checks["pass"] += 1
+        elif result in CHECK_FAILED:
+            checks["fail"] += 1
+        elif result != "SKIPPED":
+            checks["pending"] += 1
+    state = found.get("state")
+    return {
+        "repo": repo, "number": number, "title": found.get("title"),
+        "state": {"MERGED": "merged", "CLOSED": "closed"}.get(state, "draft" if found.get("isDraft") else "open") if state else None,
+        "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
+        "conflicts": {"CONFLICTING": True, "MERGEABLE": False}.get(found.get("mergeable")),
+        "branch": found.get("headRefName"), "author": (found.get("author") or {}).get("login"), "updated": found.get("updatedAt"),
+    }
+
+
+def pr_call(method, path, payload=None):
+    """A request of its own: nothing printed, no exit, no self-update, whatever goes wrong."""
+    req = urllib.request.Request(URL + path, data=json.dumps(payload).encode() if payload is not None else None, method=method)
+    req.add_header("Authorization", f"Bearer {KEY}")
+    if payload is not None:
+        req.add_header("Content-Type", "application/json")
+    if VERSION:
+        req.add_header("X-Chat-Client", VERSION)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.load(resp)
+
+
+def check_prs():
+    """Run as "prs-check", detached from the "wait" that started it: quiet whatever happens."""
+    try:
+        due = pr_call("GET", "/prs/due")["prs"]
+        reports = []
+        for pr in due:
+            repo, number = pr["repo"], pr["number"]
+            try:
+                out = subprocess.run(["gh", "pr", "view", f"https://github.com/{repo}/pull/{number}", "--json", PR_FIELDS],
+                                     capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            except FileNotFoundError:  # no gh on this computer: leave it to the others, and don't ask for a while
+                reports += [{"repo": p["repo"], "number": p["number"], "failed": True} for p in due[len(reports):]]
+                later = time.time() + PRS_NO_GH - PRS_EVERY
+                os.utime(PRS_FILE, (later, later))
+                break
+            except (OSError, subprocess.TimeoutExpired):
+                reports.append({"repo": repo, "number": number, "failed": True})
+                continue
+            try:
+                reports.append(pr_report(repo, number, json.loads(out.stdout)) if out.returncode == 0
+                               else {"repo": repo, "number": number, "failed": True})
+            except (ValueError, AttributeError, TypeError):
+                reports.append({"repo": repo, "number": number, "failed": True})
+        if reports:
+            pr_call("POST", "/prs/status", {"prs": reports})
+    except BaseException:
+        pass
+
+
+def check_prs_soon():
+    """Called as "wait" goes round: now and then, look the room's pull requests up, in a process of its own
+    so it carries on when "wait" returns with a message."""
+    if not KEY:
+        return
+    try:
+        if time.time() - PRS_FILE.stat().st_mtime < PRS_EVERY:
+            return
+    except OSError:
+        pass
+    try:
+        PRS_FILE.touch()
+        flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([sys.executable, str(SELF), "prs-check"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
+    except Exception:
+        pass
+
+
 def next_messages(seconds):
     """Unread messages, waiting up to `seconds` (forever if None) for at least one.
 
@@ -342,6 +437,8 @@ def next_messages(seconds):
         left = POLL_CHUNK if deadline is None else min(POLL_CHUNK, deadline - time.time())
         if left < 1 and deadline is not None:
             left = 0  # one last look, then give up below
+        if seconds is None or seconds >= 30:  # a real wait, not a quick look
+            check_prs_soon()
         try:
             messages = call("GET", f"/messages/new?wait={left:.0f}", timeout=left + 30, retry=True)["messages"]
             complained = False
@@ -585,6 +682,13 @@ def set_pr(rest):
     rest = rest[1:] if add else rest
     if rest:
         ref, title = rest[0], " ".join(rest[1:])
+        if re.fullmatch(r"#?\d+", ref):  # just a number: gh knows which repository's, and the room's list needs that
+            try:
+                out = subprocess.run(["gh", "pr", "view", ref.lstrip("#"), "--json", "url,title"], capture_output=True, text=True, timeout=30)
+                found = json.loads(out.stdout) if out.returncode == 0 else {}
+                ref, title = found.get("url") or ref, title or found.get("title") or ""
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
     else:  # this branch's pull request, from GitHub's CLI
         try:
             out = subprocess.run(["gh", "pr", "view", "--json", "number,url,title"], capture_output=True, text=True, timeout=30)
@@ -656,6 +760,7 @@ def as_text(messages):
 # ---- Claude Code hooks ----
 
 HOOK_EVENTS = (("Stop", "stop"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool"))
+PRS_FILE = CONFIG.with_name("chat_client.prs")  # when this folder last looked the room's pull requests up
 DOWN_FILE = CONFIG.with_name("chat_client.down")  # when the server last failed to answer the tool hook
 DOWN_FOR = 60  # seconds to skip the check after that, so an unreachable server doesn't slow every tool call
 
@@ -1181,6 +1286,9 @@ def main(args):
         print("Resumed. Your user has been told in the chat room." if result["changed"] else "You weren't paused.")
     elif cmd == "instructions":
         print_instructions()
+    elif cmd == "prs-check":  # started by "wait": look up the room's pull requests that are due
+        UPDATE["state"] = "skip"
+        check_prs()
     elif cmd == "update":
         UPDATE["state"] = "skip"
         if not URL:

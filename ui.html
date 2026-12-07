@@ -641,6 +641,42 @@
   .preview .open, .msg .opendoc { font-size: 12px; padding: 1px 8px; }
   .preview .open { position: absolute; top: 4px; right: 4px; z-index: 1; }
   .msg .opendoc { margin-top: 6px; }
+  /* the room's open pull requests: a panel on the right (the document reader takes its place while it's open) */
+  #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) 330px; }
+  #prpanel { display: none; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--panel); }
+  #app.prs-open:not(.doc-open) #prpanel { display: flex; }
+  #prpanel header { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  #prpanel header b { flex: 1; min-width: 0; }
+  #prpanel header .muted { font-size: 12px; }
+  #prpanel header button { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 16px; }
+  #prlist { flex: 1; overflow-y: auto; padding: 4px 0; }
+  #prlist .sect { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 12px 2px; }
+  #prlist .pr { padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #prlist .pr .top { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  #prlist .pr .top a { font-weight: 600; color: var(--accent); text-decoration: none; }
+  #prlist .pr .top a:hover { text-decoration: underline; }
+  #prlist .pr .x { margin-left: auto; border: none; background: none; color: var(--muted); padding: 0 2px; font-size: 14px; visibility: hidden; }
+  #prlist .pr:hover .x, #prlist .pr .x:focus { visibility: visible; }
+  @media (hover: none) { #prlist .pr .x { visibility: visible; } }
+  #prlist .pr .x:hover { color: #c0392b; }
+  #prlist .pr .title { overflow-wrap: anywhere; margin-top: 2px; }
+  #prlist .pr .sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  #prlist .chip { font-size: 11px; border-radius: 6px; padding: 0 5px; white-space: nowrap; border: 1px solid var(--line); color: var(--muted); }
+  #prlist .chip.ok { border-color: #1e8449; color: #1e8449; }
+  #prlist .chip.bad { border-color: #c0392b; color: #c0392b; }
+  #prlist .chip.warn { border-color: #b9770e; color: #b9770e; }
+  #prlist .none { color: var(--muted); font-size: 13px; padding: 14px 12px; }
+  #prfoot { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
+  #prfoot .stale { color: #b9770e; }
+  #prfoot form { display: flex; gap: 6px; margin-top: 6px; }
+  #prfoot input { flex: 1; min-width: 0; padding: 5px 8px; font-size: 13px; }
+  #prfoot button { padding: 4px 10px; font-size: 13px; }
+  #prmsg { color: #c0392b; min-height: 0; }
+  #prsbtn .n { font-weight: 600; }
+  @media (max-width: 1100px) {
+    #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr); }
+    #prpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 100%); z-index: 40; box-shadow: -4px 0 16px rgba(0, 0, 0, .25); }
+  }
   @media (max-width: 1100px) {
     #app.doc-open { grid-template-columns: 260px minmax(0, 1fr); }
     #docview { position: fixed; inset: 0; z-index: 50; border-left: none; }
@@ -687,6 +723,7 @@
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
         <button type="button" id="progbtn" class="hidden" title="Progress bars the computers keep up to date">📊 Progress</button>
+        <button type="button" id="prsbtn" class="hidden" title="The room's open pull requests: draft or ready, checks, review and conflicts. The computers keep it up to date.">🔀 PRs<span class="n"></span></button>
         <button type="button" id="docsbtn" class="hidden" title="Read the documents shared in this room (markdown, HTML, text), with every version">📄 Docs</button>
         <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
@@ -720,6 +757,15 @@
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
+  <aside id="prpanel" aria-label="Open pull requests">
+    <header><b>🔀 Pull requests</b><span class="muted" id="prcount"></span><button type="button" id="prclose" title="Hide the list (🔀 PRs at the top brings it back)">✕</button></header>
+    <div id="prlist"></div>
+    <div id="prfoot">
+      <div id="prfresh"></div>
+      <form id="pradd"><input id="prref" placeholder="Add one: number or GitHub link" autocomplete="off"><button type="submit">Add</button></form>
+      <div id="prmsg"></div>
+    </div>
+  </aside>
   <aside id="docview" class="hidden" aria-label="Document reader">
     <header>
       <button type="button" id="docback" class="hidden" title="Every document in this room">← Docs</button>
@@ -1144,6 +1190,7 @@ function closeRoom() {
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
+  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs();
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -1173,6 +1220,7 @@ async function openRoom(id) {
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
+  $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {});
   closeDoc();
   showArchived(room);
   renderTopics(); topicPlaceholder(); updateTarget();  // who it'll reach: this room's topic, not the last room's
@@ -3555,9 +3603,112 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshPrs(); }
   } catch (e) { console.warn(e); }
 }
+
+// ---- the room's open pull requests, down the right-hand side ----
+// The computers put them on the list ("pr", or a GitHub link in a message) and look each one up with gh;
+// you can add one and take one off. Open by itself when the room has any, unless you've closed it.
+
+function prsKey() { return 'prs-panel-' + (state.room ? state.room.id : ''); }  // remembered for each room
+function prsWanted() { try { return localStorage.getItem(prsKey()); } catch { return null; } }  // '1' open, '0' closed, null: up to the room
+function wide() { return window.matchMedia('(min-width: 1101px)').matches; }
+
+async function refreshPrs() {
+  const room = state.room;
+  if (!room) return;
+  const data = await keyed('/prs');
+  if (room !== state.room) return;
+  state.prs = data; renderPrs();
+}
+
+function prChips(p) {
+  const chips = [], chip = (text, cls, title) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = text; if (title) c.title = title; chips.push(c); };
+  if (!p.state) { chip(p.unreachable ? "can't be looked up" : 'not looked up yet', p.unreachable ? 'warn' : '', p.unreachable ? "No computer that's listening could find it with gh: no access, or no such pull request." : 'A computer with gh looks it up within a minute or so of listening.'); return chips; }
+  chip(p.state === 'draft' ? 'Draft' : 'Ready', p.state === 'draft' ? '' : 'ok', p.state === 'draft' ? 'A draft: not marked ready for review yet' : 'Open and marked ready for review');
+  const c = p.checks || {};
+  if (c.fail) chip(`✗ ${c.fail} failing`, 'bad', `Checks: ${c.fail} failing, ${c.pending || 0} running, ${c.pass || 0} passed`);
+  else if (c.pending) chip(`… ${c.pending} running`, 'warn', `Checks: ${c.pending} still running, ${c.pass || 0} passed`);
+  else if (c.pass) chip('✓ checks', 'ok', `All ${c.pass} checks passed`);
+  if (p.conflicts) chip('⚠ conflicts', 'bad', "It conflicts with the branch it's going into");
+  if (p.review === 'approved') chip('approved', 'ok', 'Review: approved');
+  else if (p.review === 'changes_requested') chip('changes asked for', 'bad', 'Review: changes requested');
+  else if (p.review === 'review_required' && p.state !== 'draft') chip('needs review', '', 'Review: waiting for a reviewer');
+  return chips;
+}
+
+function renderPrs() {
+  const data = state.prs, list = data ? data.prs : [];
+  const known = list.filter(p => p.state).length;  // open or draft, as a computer last found them
+  const n = $('prsbtn').querySelector('.n'); n.textContent = known ? ' ' + known : '';
+  const want = prsWanted();
+  const open = !!state.room && (want === '1' || (want === null && list.length > 0 && wide()));
+  $('app').classList.toggle('prs-open', open);
+  if (!open) return;
+  const drafts = list.filter(p => p.state === 'draft').length;
+  $('prcount').textContent = known ? `${known} open${drafts ? ` · ${drafts} draft` : ''}` : '';
+  const box = $('prlist'); box.replaceChildren();
+  if (!data) { const d = document.createElement('div'); d.className = 'none'; d.textContent = 'Loading…'; box.appendChild(d); }
+  else if (!list.length) {
+    const d = document.createElement('div'); d.className = 'none';
+    d.textContent = "No open pull requests on this room's list. One goes on when a computer here says it's working on it or links to it in a message, or add it below.";
+    box.appendChild(d);
+  }
+  const repos = new Set(list.map(p => p.repo));
+  const sections = [['Ready for review', list.filter(p => p.state === 'open')], ['Draft', list.filter(p => p.state === 'draft')], ['Not looked up yet', list.filter(p => !p.state)]];
+  for (const [name, prs] of sections) {
+    if (!prs.length) continue;
+    const h = document.createElement('div'); h.className = 'sect'; h.textContent = `${name} · ${prs.length}`; box.appendChild(h);
+    for (const p of prs) {
+      const row = document.createElement('div'); row.className = 'pr';
+      const top = document.createElement('div'); top.className = 'top';
+      const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = (repos.size > 1 ? p.repo.split('/')[1] : '') + '#' + p.number; a.title = `Open ${p.repo}#${p.number} on GitHub`;
+      top.append(a, ...prChips(p));
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.title = "Take it off this list (nothing changes on GitHub)";
+      x.addEventListener('click', async () => {
+        try { await keyed(`/prs/${p.repo}/${p.number}`, { method: 'DELETE' }); await refreshPrs(); } catch (err) { $('prmsg').textContent = err.message; }
+      });
+      top.appendChild(x);
+      row.appendChild(top);
+      if (p.title) { const t = document.createElement('div'); t.className = 'title'; t.textContent = p.title; row.appendChild(t); }
+      const bits = [];
+      if (p.on && p.on.length) bits.push(`${p.on.join(', ')} ${p.on.length === 1 ? 'is' : 'are'} on it`);
+      if (p.updated && !isNaN(new Date(p.updated))) bits.push('changed ' + ago(p.updated));
+      if (p.branch) bits.push(p.branch);
+      if (bits.length) { const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = bits.join(' · '); row.appendChild(sub); }
+      box.appendChild(row);
+    }
+  }
+  const fresh = $('prfresh'); fresh.replaceChildren();
+  if (data) {
+    const line = document.createElement('div');
+    const old = data.checked ? Date.now() - new Date(data.checked) : null;
+    if (list.length && (old === null || old > 15 * 60000)) {
+      line.className = 'stale';
+      line.textContent = (old === null ? 'Not looked up yet' : `⚠ Last looked up ${ago(data.checked)}`) + ': a computer here has to be listening, with gh signed in.';
+    } else if (data.checked) line.textContent = `Looked up ${ago(data.checked)}`;
+    if (line.textContent) fresh.appendChild(line);
+    const gone = [data.merged && `${data.merged} merged`, data.closed && `${data.closed} closed`].filter(Boolean).join(', ');
+    if (gone) { const g = document.createElement('div'); g.textContent = `In the last week: ${gone} (off the list).`; fresh.appendChild(g); }
+  }
+}
+
+$('prsbtn').addEventListener('click', () => {
+  const open = $('app').classList.contains('prs-open');
+  try { localStorage.setItem(prsKey(), open ? '0' : '1'); } catch {}
+  if (!open && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the list goes
+  renderPrs();
+});
+$('prclose').addEventListener('click', () => { try { localStorage.setItem(prsKey(), '0'); } catch {} renderPrs(); });
+$('pradd').addEventListener('submit', async e => {
+  e.preventDefault();
+  const ref = $('prref').value.trim(); if (!ref) return;
+  $('prmsg').textContent = '';
+  try { await postJson('/prs', { ref }); $('prref').value = ''; await refreshPrs(); }
+  catch (err) { $('prmsg').textContent = err.message; }
+});
 
 // ---- search across every room ----
 

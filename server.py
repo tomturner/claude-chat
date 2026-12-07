@@ -289,6 +289,27 @@ CREATE TABLE IF NOT EXISTS reactions (
     PRIMARY KEY (message_id, name, emoji)
 );
 """
+# The room's pull requests: every one a computer said it's on, linked to in a message, or the user added.
+# The computers look each one up with their own gh and report what they find; the page lists the open ones.
+PRS_SCHEMA = """
+CREATE TABLE room_prs (
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    repo TEXT NOT NULL,                 -- owner/name on GitHub
+    number INTEGER NOT NULL,
+    title TEXT,
+    state TEXT,                         -- NULL until a computer has looked: open, draft, merged or closed
+    info TEXT,                          -- JSON: checks {pass, fail, pending}, review, conflicts, branch, author, updated
+    source TEXT NOT NULL,               -- pr (a computer's "pr"), user (added on the page), message, seed
+    added REAL NOT NULL,
+    added_by TEXT,
+    checked REAL,                       -- when a computer last looked it up
+    checked_by TEXT,
+    leased REAL,                        -- when it was last handed to a computer to look up
+    failed TEXT,                        -- JSON {computer: when}: who couldn't look it up (no gh, no access)
+    removed REAL,                       -- the user took it off the list
+    PRIMARY KEY (room_id, repo, number)
+);
+"""
 
 
 def db():
@@ -402,6 +423,10 @@ def init_db():
         if "withdrawn" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn REAL")  # the asker took the question back
             conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_reason TEXT")
+        # last: it reads columns the lines above add to older databases
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'room_prs'").fetchone():
+            conn.executescript(PRS_SCHEMA)
+            seed_prs(conn)
 
 
 MIN_PASSWORD = 8
@@ -715,6 +740,58 @@ def parse_pr(ref, title=""):
     if m:
         return {"label": f"{m[1] or ''}#{m[2]}", "url": None, "title": title}
     raise HTTPError(400, "Give the pull request as a number (123 or #123), repo#123 or its URL.")
+
+
+PR_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})")
+PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request up again
+PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
+PR_FAILED_FOR = 3600  # a computer that couldn't look one up isn't asked for it again for this long
+PR_STATES = ("open", "draft", "merged", "closed")
+MAX_ROOM_PRS = 300  # outstanding ones (open, draft or not looked up yet) on one room's list
+
+
+def pr_refs(text):
+    """The GitHub pull requests linked to in some text: [(owner/name, number)], each once, in order."""
+    return list(dict.fromkeys((m[1], int(m[2])) for m in PR_URL.finditer(text or "")))
+
+
+def track_pr(conn, room_id, repo, number, by, source, title=None):
+    """Put a pull request on the room's list; False if the list is full. One the user took off stays off
+    until the user adds it again: a computer naming it doesn't bring it back."""
+    where = (room_id, repo, number)
+    if conn.execute("SELECT 1 FROM room_prs WHERE room_id = ? AND repo = ? AND number = ?", where).fetchone() is None:
+        outstanding = conn.execute("SELECT COUNT(*) FROM room_prs WHERE room_id = ? AND removed IS NULL "
+                                   "AND (state IS NULL OR state IN ('open', 'draft'))", (room_id,)).fetchone()[0]
+        if outstanding >= MAX_ROOM_PRS:
+            return False
+        conn.execute("INSERT INTO room_prs (room_id, repo, number, title, source, added, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (*where, title, source, time.time(), by))
+    elif source == "user":
+        conn.execute("UPDATE room_prs SET removed = NULL, source = 'user' WHERE room_id = ? AND repo = ? AND number = ?", where)
+    elif source == "pr":  # named on purpose: listed even before it's been looked up
+        conn.execute("UPDATE room_prs SET source = 'pr', title = COALESCE(title, ?) WHERE room_id = ? AND repo = ? AND number = ? "
+                     "AND source IN ('message', 'seed')", (title, *where))
+    return True
+
+
+def seed_prs(conn):
+    """The first time: what the computers already said they're on, and every pull request they've linked to,
+    newest first. These stay off the page until a computer has looked each one up and found it open.
+    Nothing here may stop the server starting."""
+    try:
+        for m in conn.execute("SELECT room_id, name, prs FROM members WHERE prs IS NOT NULL").fetchall():
+            for pr in prs_json(m):
+                for repo, number in pr_refs(pr.get("url")):
+                    track_pr(conn, m["room_id"], repo, number, m["name"], "seed", pr.get("title"))
+        rows = conn.execute(
+            "SELECT m.room_id, m.sender, m.text FROM messages m JOIN members s ON s.room_id = m.room_id AND s.name = m.sender "
+            "AND s.human = 0 JOIN rooms r ON r.id = m.room_id AND r.archived IS NULL "
+            "WHERE m.deleted IS NULL AND m.text LIKE '%github.com/%/pull/%' ORDER BY m.id DESC").fetchall()
+        for m in rows:
+            for repo, number in pr_refs(m["text"]):
+                track_pr(conn, m["room_id"], repo, number, m["sender"], "seed")
+    except Exception as e:
+        print(f"Couldn't list the pull requests already linked to ({e!r}); new ones are listed from now on.", file=sys.stderr)
 
 
 def prs_json(row):
@@ -1471,6 +1548,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.whoami(conn, self.member(conn))
             case ("POST", ["pr"]):
                 self.set_pr(conn, self.member(conn))
+            case ("GET", ["prs"]):
+                self.list_prs(conn, self.member(conn))
+            case ("POST", ["prs"]):
+                self.add_pr(conn, self.member(conn))
+            case ("GET", ["prs", "due"]):
+                self.due_prs(conn, self.member(conn))
+            case ("POST", ["prs", "status"]):
+                self.report_prs(conn, self.member(conn))
+            case ("DELETE", ["prs", owner, name, number]):
+                self.remove_pr(conn, self.member(conn), f"{owner}/{name}", number)
             case ("POST", ["status"]):
                 self.set_status(conn, self.member(conn))
             case ("POST", ["redirect"]):
@@ -1659,7 +1746,152 @@ class Handler(BaseHTTPRequestHandler):
         else:
             prs = []
         conn.execute("UPDATE members SET prs = ? WHERE key = ?", (json.dumps(prs) if prs else None, me["key"]))
+        if not body.get("remove"):  # it goes on the room's list of pull requests too
+            for repo, number in pr_refs(str(body.get("ref", ""))):
+                track_pr(conn, me["room_id"], repo, number, me["name"], "pr", prs[-1]["title"] if prs else None)
         self.send_json({"prs": prs})
+
+    # ---- the room's pull requests: which are still open, and how each one stands ----
+
+    def list_prs(self, conn, me):
+        """The room's outstanding pull requests (open or draft), newest first, and how fresh that is.
+        One nobody has looked up yet is listed only if it was named on purpose."""
+        rows = conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL ORDER BY number DESC",
+                            (me["room_id"],)).fetchall()
+        on = {}  # who says they're working on which
+        for a in conn.execute("SELECT name, prs FROM members WHERE room_id = ? AND human = 0 AND prs IS NOT NULL", (me["room_id"],)):
+            for pr in prs_json(a):
+                for ref in pr_refs(pr.get("url")):
+                    on.setdefault(ref, []).append(a["name"])
+        out, gone = [], {"merged": 0, "closed": 0}
+        week = time.time() - 7 * 86400
+        for r in rows:
+            try:
+                info = json.loads(r["info"]) if r["info"] else {}
+            except ValueError:
+                info = {}
+            if r["state"] in gone:
+                gone[r["state"]] += (info.get("gone") or 0) > week
+                continue
+            if r["state"] is None and r["source"] not in ("pr", "user"):
+                continue
+            out.append({
+                "repo": r["repo"], "number": r["number"], "url": f"https://github.com/{r['repo']}/pull/{r['number']}",
+                "title": r["title"], "state": r["state"], **info,
+                "added_by": r["added_by"], "on": on.get((r["repo"], r["number"]), []),
+                "checked": timestamp(r["checked"]) if r["checked"] else None, "checked_by": r["checked_by"],
+                "unreachable": bool(r["failed"] and r["failed"] != "{}") and (not r["checked"] or time.time() - r["checked"] > 3 * PR_CHECK_EVERY),
+            })
+        last = max((r["checked"] for r in rows if r["checked"] and r["state"] in ("open", "draft")), default=None)
+        self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone})
+
+    def add_pr(self, conn, me):
+        """{"ref": URL | owner/name#123 | 123}: put a pull request on the list. A bare number is in the
+        repository most of the room's pull requests are in."""
+        self.writable(me)
+        ref = str(self.read_json().get("ref", "")).strip()
+        found = pr_refs(ref)
+        if not found:
+            m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)\s*)?#?(\d{1,9})", ref)
+            if not m:
+                raise HTTPError(400, "Give the pull request as its GitHub link, owner/repo#123, or just its number.")
+            repo = m[1]
+            if not repo:
+                usual = conn.execute("SELECT repo FROM room_prs WHERE room_id = ? GROUP BY repo ORDER BY COUNT(*) DESC LIMIT 1",
+                                     (me["room_id"],)).fetchone()
+                if usual is None:
+                    raise HTTPError(400, "Which repository? Paste the pull request's GitHub link this first time.")
+                repo = usual["repo"]
+            found = [(repo, int(m[2]))]
+        for repo, number in found:
+            if not track_pr(conn, me["room_id"], repo, number, me["name"], "user" if me["human"] else "pr"):
+                raise HTTPError(409, f"The list is full ({MAX_ROOM_PRS} open pull requests). Take some off first.")
+            # look it up straight away, by whoever asks next
+            conn.execute("UPDATE room_prs SET leased = NULL, checked = CASE WHEN state IS NULL THEN NULL ELSE checked END "
+                         "WHERE room_id = ? AND repo = ? AND number = ?", (me["room_id"], repo, number))
+        self.send_json({"added": [f"{repo}#{number}" for repo, number in found]}, 201)
+
+    def remove_pr(self, conn, me, repo, number):
+        self.human_only(me, "take a pull request off the list")
+        cur = conn.execute("UPDATE room_prs SET removed = ? WHERE room_id = ? AND repo = ? AND number = ?",
+                           (time.time(), me["room_id"], repo, int(number) if number.isdigit() else -1))
+        if not cur.rowcount:
+            raise HTTPError(404, "That pull request isn't on this room's list.")
+        self.send_json({"removed": f"{repo}#{number}"})
+
+    def due_prs(self, conn, me):
+        """For a computer with gh: the pull requests to look up now. Each goes to one computer at a time, and
+        not again to one that couldn't look it up."""
+        if me["human"] or me["archived"]:
+            self.send_json({"prs": []})
+            return
+        now = time.time()
+        # the ones already on the page first (they go stale), then those nobody has looked up yet
+        rows = conn.execute(
+            "SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND (state IS NULL OR state IN ('open', 'draft')) "
+            "AND (checked IS NULL OR checked < ?) AND (leased IS NULL OR leased < ?) ORDER BY state IS NULL, checked, number DESC",
+            (me["room_id"], now - PR_CHECK_EVERY, now - PR_LEASE)).fetchall()
+        due = []
+        for r in rows:
+            try:
+                failed = json.loads(r["failed"]) if r["failed"] else {}
+            except ValueError:
+                failed = {}
+            if now - failed.get(me["name"], 0) < PR_FAILED_FOR:
+                continue
+            due.append(r)
+            if len(due) == 20:
+                break
+        conn.executemany("UPDATE room_prs SET leased = ? WHERE room_id = ? AND repo = ? AND number = ?",
+                         [(now, r["room_id"], r["repo"], r["number"]) for r in due])
+        self.send_json({"prs": [{"repo": r["repo"], "number": r["number"]} for r in due]})
+
+    def report_prs(self, conn, me):
+        """What a computer's gh said: {"prs": [{"repo", "number", "state", "title", "checks": {"pass", "fail",
+        "pending"}, "review", "conflicts", "branch", "author", "updated"} or {"repo", "number", "failed": true}]}.
+        A failed lookup changes nothing about the pull request: it's just not this computer's to look up."""
+        if me["human"]:
+            raise HTTPError(403, "The computers report this, from what gh tells them.")
+        now, took = time.time(), 0
+        items = self.read_json().get("prs")
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            row = conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND repo = ? AND number = ?",
+                               (me["room_id"], str(item.get("repo")), item.get("number") if isinstance(item.get("number"), int) else -1)).fetchone()
+            if row is None:
+                continue
+            where = (row["room_id"], row["repo"], row["number"])
+            try:
+                failed = json.loads(row["failed"]) if row["failed"] else {}
+            except ValueError:
+                failed = {}
+            if item.get("failed") or item.get("state") not in PR_STATES:
+                failed[me["name"]] = now
+                conn.execute("UPDATE room_prs SET failed = ?, leased = NULL WHERE room_id = ? AND repo = ? AND number = ?",
+                             (json.dumps(failed), *where))
+                continue
+            try:
+                old = json.loads(row["info"]) if row["info"] else {}
+            except ValueError:
+                old = {}
+            checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
+            count = lambda k: min(max(checks.get(k), 0), 999) if isinstance(checks.get(k), int) else 0
+            text = lambda k, n: " ".join(str(item.get(k) or "").split())[:n] or None
+            info = {
+                "checks": {"pass": count("pass"), "fail": count("fail"), "pending": count("pending")},
+                "review": item.get("review") if item.get("review") in ("approved", "changes_requested", "review_required") else None,
+                # GitHub often hasn't worked out whether it merges cleanly yet: keep what was last known
+                "conflicts": item["conflicts"] if isinstance(item.get("conflicts"), bool) else old.get("conflicts"),
+                "branch": text("branch", 120), "author": text("author", 60), "updated": text("updated", 40),
+            }
+            if item["state"] in ("merged", "closed"):  # when it came off the list (not for one that was never on it)
+                info["gone"] = old.get("gone") or (now if row["state"] in ("open", "draft") else None)
+            conn.execute("UPDATE room_prs SET state = ?, title = COALESCE(?, title), info = ?, checked = ?, checked_by = ?, "
+                         "leased = NULL, failed = NULL WHERE room_id = ? AND repo = ? AND number = ?",
+                         (item["state"], text("title", MAX_PR_TITLE), json.dumps(info), now, me["name"], *where))
+            took += 1
+        self.send_json({"updated": took})
 
     def set_status(self, conn, me):
         """What this member is doing right now, shown next to its name. Empty text clears it."""
@@ -3473,6 +3705,9 @@ class Handler(BaseHTTPRequestHandler):
             (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected,
              topic["id"] if topic else None, question, asked),
         )
+        if not me["human"]:  # a pull request a computer links to goes on the room's list
+            for repo, number in pr_refs(text):
+                track_pr(conn, me["room_id"], repo, number, me["name"], "message")
         self.send_json({"id": cur.lastrowid, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"hint": WALL_OF_TEXT} if not me["human"] and wall_of_text(text, fmt) else {}),
@@ -4328,7 +4563,12 @@ Every request needs the header:  Authorization: Bearer {key}
   * PULL REQUESTS: when you start on a pull request, say which with "pr"
     (it asks gh for this branch's PR) or "pr 123" / "pr URL" ["TITLE"];
     "pr --add ..." for one more and "pr --clear" once it's merged or you move
-    on. Your user sees them next to your name. It's for display only.
+    on. Your user sees them next to your name. As soon as you OPEN a pull
+    request, run "pr --add" on its branch (or give its link): your user keeps
+    a list of the room's open pull requests, with each one's checks, review
+    and conflicts, and that's how it gets on it. A GitHub pull request link
+    in a message of yours puts it on the list too. While "wait" runs it
+    looks the list's pull requests up with your gh, so the list stays current.
   * GOALS: your user can set a goal for the room and one for each computer.
     They're at the top of these instructions, in "goal" and "me", and each
     change arrives as a message with "kind": "goal". Work towards them; if a
