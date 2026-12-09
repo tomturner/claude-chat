@@ -57,6 +57,7 @@ Then:
     python3 chat_client.py job MSGID            make a message into a job (when your user says "make this a job")
     python3 chat_client.py task done ID "WHAT YOU CHANGED, HOW YOU TESTED IT"   sign a job off: your user then checks it
     python3 chat_client.py task note ID "TEXT"  say where a job has got to, or that you're stuck
+    python3 chat_client.py task start ID        the task or job you're working on right now (run it each time you switch)
     python3 chat_client.py task priority ID LEVEL   urgent, high, normal or low (when your user tells you to)
     python3 chat_client.py task obe ID ["WHY"]  close it as overtaken by events: no longer needed (when your user says)
     python3 chat_client.py plan "STEP @15:00" "STEP @+1h30m" ...   post your timetable: each step and when it'll
@@ -99,6 +100,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: task start ID = "this is the one I'm on right now" (shown to your user against it). Run it each time you start or switch task or job.
 # new: "❔ QUESTION" on your user's message = they want an answer: send --reply ID "..." (a 👍 isn't enough; it's shown against the question).
 # new: tasks and jobs have a priority (urgent/high/normal/low; do the most urgent first): task priority ID LEVEL. "OBE" = overtaken by events: no longer needed, stop.
 # new: jobs ("📌 Job N"): your user's bugs, kept per topic. Sign off with: task done N "what you changed, how you tested it"; task note N "..." while on it; job MSGID makes one.
@@ -565,6 +567,8 @@ def show_tasks(tasks, me=None):
             who += f"  (passed to you with notes: message {t['handoff']})"
         if t.get("failed") and t["state"] != "done":
             who += "  (DIDN'T WORK when tested" + (f": {t['note']}" if t.get("note") else "") + ")"
+        if t.get("working"):
+            who += "  (WORKING ON IT NOW)" if t["owner"] == me else "  (working on it now)"
         job = t.get("job")
         if job and t["state"] != "done":
             if t.get("for_user"):
@@ -1247,6 +1251,10 @@ def main(args):
     elif cmd == "task" and len(rest) >= 3 and rest[0] == "note":
         t = call("POST", f"/tasks/{rest[1]}/note", {"note": " ".join(rest[2:])})
         print(f"Noted on job {t['id']}. Your user can see it.")
+    elif cmd == "task" and len(rest) == 2 and rest[0] == "start":
+        t = call("POST", f"/tasks/{rest[1]}/start", {})
+        print(f"Your user now sees you're working on {'job' if t.get('job') else 'task'} {t['id']}: {t['text']}\n"
+              "Run it again with another id when you switch.")
     elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen", "retest"):
         note = " ".join(rest[2:])
         t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {"note": note} if note else {})
