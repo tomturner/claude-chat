@@ -120,6 +120,12 @@
   .msg .answerbox .opts button:hover { background: var(--accent); color: #fff; }
   .msg .answerbox .row { display: flex; gap: 6px; }
   .msg .answerbox textarea { resize: vertical; min-height: 38px; }
+  .msg .answerbox .files { display: flex; gap: 10px; flex-wrap: wrap; }
+  .msg .answerbox .files:empty { display: none; }
+  .msg .answerbox .files .chip { position: relative; }
+  .msg .answerbox .files img { height: 72px; border-radius: 6px; border: 1px solid var(--line); }
+  .msg .answerbox .files .chip span { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
+  .msg .answerbox .files .chip button { position: absolute; top: -8px; right: -8px; padding: 0 6px; border-radius: 50%; }
   .msg .gotanswer { margin-top: 8px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--bg); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg .gotanswer .muted { display: block; }
   .msg .re { font-size: 12px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 6px; margin: 2px 0 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3040,11 +3046,33 @@ async function sendAnswer(id, text) {
 
 function answerBox(m, el) {
   const box = document.createElement('div'); box.className = 'answerbox';
+  // Pictures and files pasted or dropped into the answer go to the asker first, as replies to the question;
+  // the answer follows, saying they're there.
+  const files = [], chips = document.createElement('div'); chips.className = 'files';
+  const showFiles = () => {
+    chips.replaceChildren();
+    files.forEach((f, i) => {
+      const chip = document.createElement('div'); chip.className = 'chip';
+      if (f.type.startsWith('image/')) { const img = document.createElement('img'); img.src = URL.createObjectURL(f); img.title = f.name; chip.appendChild(img); }
+      else { const sp = document.createElement('span'); sp.textContent = f.name; chip.appendChild(sp); }
+      const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = 'Leave it out';
+      x.addEventListener('click', () => { files.splice(i, 1); showFiles(); });
+      chip.appendChild(x); chips.appendChild(chip);
+    });
+  };
+  const addFiles = list => { for (const f of list) files.push(namedFile(f, files.length)); showFiles(); };
   const send = async text => {
     text = text.trim();
-    if (!text) return;
+    if (!text && !files.length) return;
+    const n = files.length;
+    if (n) text = (text || 'See what I attached.') + ` (${n === 1 ? (files[0].type.startsWith('image/') ? 'Picture' : 'File') : n + ' files'} attached: ${files.map(f => f.name).join(', ')})`;
     box.querySelectorAll('button, textarea').forEach(b => b.disabled = true);
     try {
+      while (files.length) {  // one that went isn't sent again if a later one fails
+        const f = files[0];
+        await keyed(`/files?name=${encodeURIComponent(f.name)}&text=&to=${encodeURIComponent(m.from)}&reply_to=${m.id}`, { method: 'POST', body: f });
+        files.shift(); showFiles();
+      }
       const id = await sendAnswer(m.id, text);
       const answer = { id, from: state.user, text, time: new Date().toISOString() };
       el.replaceWith(buildMessage({ ...m, question: { ...m.question, answered: true, answer } }));
@@ -3077,7 +3105,10 @@ function answerBox(m, el) {
   const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = 'Answer';
   go.addEventListener('click', () => send(area.value));
   row.append(area, go);
-  box.appendChild(row);
+  area.addFiles = addFiles;  // the page's paste handler hands files here
+  box.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); });
+  box.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('main').classList.remove('drag'); addFiles(e.dataTransfer.files); area.focus(); });
+  box.append(row, chips);
   return box;
 }
 
@@ -3098,7 +3129,7 @@ async function refreshQuestions() {
     if (questionKey(q) === el.dataset.answer) continue;
     // Keep a half-typed answer, unless the agent has withdrawn the question: then there's nothing to answer.
     const typing = el.querySelector('.answerbox textarea');
-    if (!q.withdrawn && typing && (typing.value || document.activeElement === typing)) continue;
+    if (!q.withdrawn && typing && (typing.value || document.activeElement === typing || typing.closest('.answerbox').querySelector('.files .chip'))) continue;
     el.replaceWith(buildMessage({ ...m, question: { options: q.options, answered: !!q.answer, answer: q.answer, withdrawn: q.withdrawn } }));
   }
 }
@@ -4138,13 +4169,15 @@ $('copyinvite').addEventListener('click', async () => {
 
 // ---- composing ----
 
+function namedFile(f, already) {  // a pasted screenshot has no name of its own
+  if (f.name && f.name !== 'image.png') return f;
+  const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  return new File([f], `screenshot-${stamp}-${already + 1}.${ext}`, { type: f.type });
+}
+
 function addPending(file) {
-  let f = file;
-  if (!f.name || f.name === 'image.png') {
-    const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    f = new File([f], `screenshot-${stamp}-${state.pending.length + 1}.${ext}`, { type: f.type });
-  }
+  const f = namedFile(file, state.pending.length);
   state.pending.push(f);
   renderPending();
 }
@@ -4204,7 +4237,8 @@ document.addEventListener('paste', e => {
   const lines = text.split(/[\r\n]+/).filter(l => l.trim());
   const justNames = files.length && lines.every(l => files.some(f => f.name.normalize('NFC') === base(l)));
   if (files.length && (!text.trim() || justNames)) {
-    if (!main) return;  // only the message box takes attachments; leave anything else to the browser
+    if (!main && !field.addFiles) return;  // only the message box and an answer take attachments; leave anything else to the browser
+    if (!main) { e.preventDefault(); field.addFiles(files); return; }
     e.preventDefault();
     files.forEach(addPending);
     $('text').focus();
