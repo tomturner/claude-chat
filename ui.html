@@ -155,6 +155,7 @@
   #target { font-size: 13px; color: var(--accent); }
   .msg .to { color: var(--accent); }
   #pending .chip { position: relative; }
+  #pending .note { flex-basis: 100%; font-size: 12px; color: #b9770e; }
   #pending img { height: 72px; border-radius: 6px; border: 1px solid var(--line); }
   #pending .chip span { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }
   #pending .chip button { position: absolute; top: -8px; right: -8px; padding: 0 6px; border-radius: 50%; }
@@ -655,9 +656,8 @@
   #prlist .pr .top { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
   #prlist .pr .top a { font-weight: 600; color: var(--accent); text-decoration: none; }
   #prlist .pr .top a:hover { text-decoration: underline; }
-  #prlist .pr .x { margin-left: auto; border: none; background: none; color: var(--muted); padding: 0 2px; font-size: 14px; visibility: hidden; }
-  #prlist .pr:hover .x, #prlist .pr .x:focus { visibility: visible; }
-  @media (hover: none) { #prlist .pr .x { visibility: visible; } }
+  #prlist .pr .x { margin-left: auto; border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; opacity: .55; }
+  #prlist .pr:hover .x, #prlist .pr .x:focus { opacity: 1; }
   #prlist .pr .x:hover { color: #c0392b; }
   #prlist .pr .title { overflow-wrap: anywhere; margin-top: 2px; }
   #prlist .pr .sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
@@ -4149,9 +4149,16 @@ function addPending(file) {
   renderPending();
 }
 
+function pendingNote(text) {  // a line above the message box, gone by itself
+  state.pendingNote = text; renderPending();
+  clearTimeout(state.pendingNoteTimer);
+  state.pendingNoteTimer = setTimeout(() => { state.pendingNote = null; renderPending(); }, 12000);
+}
+
 function renderPending() {
   const box = $('pending');
   box.innerHTML = '';
+  if (state.pendingNote) { const n = document.createElement('div'); n.className = 'note'; n.textContent = state.pendingNote; box.appendChild(n); }
   state.pending.forEach((f, i) => {
     const chip = document.createElement('div'); chip.className = 'chip';
     if (f.type.startsWith('image/')) { const img = document.createElement('img'); img.src = URL.createObjectURL(f); chip.appendChild(img); }
@@ -4189,14 +4196,23 @@ document.addEventListener('paste', e => {
   if (main && !state.room) return;
   const cd = e.clipboardData;
   const text = clipboardText(cd);
-  const files = [...cd.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
-  // Finder puts the file names on the clipboard as text alongside the files themselves.
-  const justNames = files.length && text.split(/\r?\n/).filter(Boolean).every(l => files.some(f => f.name === l.trim()));
+  let files = [...cd.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  if (!files.length) files = [...cd.files];  // some browsers only list them here
+  // Finder puts the files' names on the clipboard as text alongside the files themselves: one a line, and
+  // depending on the browser as the bare name, the whole path or a file:// address.
+  const base = l => { try { l = decodeURIComponent(l); } catch {} return l.trim().replace(/\/+$/, '').split('/').pop().normalize('NFC'); };
+  const lines = text.split(/[\r\n]+/).filter(l => l.trim());
+  const justNames = files.length && lines.every(l => files.some(f => f.name.normalize('NFC') === base(l)));
   if (files.length && (!text.trim() || justNames)) {
     if (!main) return;  // only the message box takes attachments; leave anything else to the browser
     e.preventDefault();
     files.forEach(addPending);
     $('text').focus();
+  } else if (main && !files.length && (cd.types.includes('Files') || /^file:\/\//.test(cd.getData('text/uri-list')))) {
+    // a copied file the browser only gave us the location of (it can't read it from there): say so rather
+    // than typing the path into the message
+    e.preventDefault();
+    pendingNote("The browser didn't hand that file over when pasting. Drag it onto the room instead, or use the paperclip.");
   } else if (text) {
     e.preventDefault();
     insertText(text, main ? $('text') : field);

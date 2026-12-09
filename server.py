@@ -749,6 +749,7 @@ PR_CHECK_SOON = 60  # the same on a short one (up to PR_SHORT_LIST outstanding)
 PR_SHORT_LIST = 15
 PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
 PR_FAILED_FOR = 600  # a computer that couldn't look one up isn't asked for it again for this long
+PR_NO_SUCH = "Could not resolve to a PullRequest"  # what gh says when the repository is there and the number isn't one
 PR_STATES = ("open", "draft", "merged", "closed")
 MAX_ROOM_PRS = 300  # outstanding ones (open, draft or not looked up yet) on one room's list
 
@@ -1926,9 +1927,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 failed = {}
             if item.get("failed") or item.get("state") not in PR_STATES:
-                failed[me["name"]] = {"at": now, "why": " ".join(str(item.get("error") or "").split())[:200] or None}
-                conn.execute("UPDATE room_prs SET failed = ?, leased = NULL WHERE room_id = ? AND repo = ? AND number = ?",
-                             (json.dumps(failed), *where))
+                why = " ".join(str(item.get("error") or "").split())[:200] or None
+                failed[me["name"]] = {"at": now, "why": why}
+                # GitHub found the repository but no such pull request (a wrong number, or an issue's): it comes
+                # off the list by itself. Never one that has been seen open, and adding it by hand brings it back.
+                no_such = row["state"] is None and row["removed"] is None and PR_NO_SUCH in (why or "")
+                conn.execute("UPDATE room_prs SET failed = ?, leased = NULL, removed = COALESCE(removed, ?) "
+                             "WHERE room_id = ? AND repo = ? AND number = ?",
+                             (json.dumps(failed), now if no_such else None, *where))
                 continue
             try:
                 old = json.loads(row["info"]) if row["info"] else {}
