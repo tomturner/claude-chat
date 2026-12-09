@@ -120,6 +120,7 @@
   .msg .answerbox .opts button:hover { background: var(--accent); color: #fff; }
   .msg .answerbox .row { display: flex; gap: 6px; }
   .msg .answerbox textarea { resize: vertical; min-height: 38px; }
+  .msg .answerbox .dismiss { color: var(--muted); }
   .msg .answerbox .files { display: flex; gap: 10px; flex-wrap: wrap; }
   .msg .answerbox .files:empty { display: none; }
   .msg .answerbox .files .chip { position: relative; }
@@ -648,6 +649,27 @@
   .preview .open, .msg .opendoc { font-size: 12px; padding: 1px 8px; }
   .preview .open { position: absolute; top: 4px; right: 4px; z-index: 1; }
   .msg .opendoc { margin-top: 6px; }
+  #taskpanel .task .what.opens { cursor: pointer; }
+  #taskpanel .task .what.opens:hover .id { color: var(--accent); text-decoration: underline; }
+  #docbody .jobhist { padding: 14px 18px 30px; }
+  #docbody .jobhead { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; background: var(--bg); }
+  #docbody .jobhead .what { font-weight: 600; overflow-wrap: anywhere; }
+  #docbody .jobhead .facts { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  #docbody .jobhead .last { margin-top: 8px; font-size: 14px; overflow-wrap: anywhere; }
+  #docbody .jobhist .chip { font-size: 11px; border-radius: 6px; padding: 0 5px; white-space: nowrap; border: 1px solid var(--line); color: var(--muted); }
+  #docbody .jobhist .chip.ok { border-color: #1e8449; color: #1e8449; }
+  #docbody .jobhist .chip.bad { border-color: #c0392b; color: #c0392b; }
+  #docbody .jobhist .chip.warn { border-color: #b9770e; color: #b9770e; }
+  #docbody .jobhist .entry { padding: 9px 0 9px 12px; border-left: 3px solid var(--line); margin-bottom: 8px; overflow-wrap: anywhere; }
+  #docbody .jobhist .entry.origin { border-left-color: #1e8449; }
+  #docbody .jobhist .entry.note { border-left-style: dashed; font-size: 14px; color: var(--muted); }
+  #docbody .jobhist .entry .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; margin-bottom: 3px; }
+  #docbody .jobhist .entry .top b { font-size: 13px; color: var(--text); }
+  #docbody .jobhist .entry .top .go { margin-left: auto; color: var(--muted); text-decoration: none; }
+  #docbody .jobhist .entry .top .go:hover { color: var(--accent); }
+  #docbody .jobhist .entry .pic { display: block; max-width: 100%; max-height: 320px; margin: 6px 0; border-radius: 6px; border: 1px solid var(--line); cursor: zoom-in; }
+  #docbody .jobhist .entry .file { display: inline-block; font-size: 13px; margin-top: 4px; }
+  #docbody .jobhist .none { color: var(--muted); font-size: 14px; }
   /* the room's open pull requests: a panel on the right (the document reader takes its place while it's open) */
   #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) 330px; }
   #prpanel { display: none; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--panel); }
@@ -2115,7 +2137,12 @@ function taskRow(t, live) {
     g.addEventListener('click', e => { e.preventDefault(); showQuestion(t.handoff); });
     what.append(' ', g);
   }
-  what.title = `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\n${t.obe ? 'Closed as overtaken by events' : 'Done'} by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
+  what.classList.add('opens');
+  what.addEventListener('click', e => {  // the whole story of it, beside the chat
+    if (e.target.closest('.tag, a, button, select, input') || String(window.getSelection()).trim()) return;
+    openJob(t.id);
+  });
+  what.title = 'Click for everything about it: the message it came from, the replies and what happened to it.\n' + `Added by ${t.created_by} ${ago(t.time)}` + (t.state === 'done' ? `\n${t.obe ? 'Closed as overtaken by events' : 'Done'} by ${t.done_by} ${ago(t.done)}${t.note ? ': ' + t.note : ''}` : '');
   row.append(box, what);
   if (t.state !== 'done' && live) {
     const ps = document.createElement('select'); ps.className = 'prio p-' + (t.priority || 'normal'); ps.title = 'Priority: open tasks are listed most urgent first';
@@ -2786,7 +2813,7 @@ function paintAsk(el) {
   el.insertBefore(d, el.querySelector(':scope > .reacts'));
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress', 'room'];
+const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress', 'room', 'question-dismissed'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -3009,7 +3036,8 @@ function withdrawnShown(m) {
   const w = m.question.withdrawn;
   const div = document.createElement('div'); div.className = 'gotanswer';
   const who = document.createElement('span'); who.className = 'muted';
-  who.textContent = `${m.from} withdrew this question · ${shortTime(w.time)}. It doesn't need an answer any more.`;
+  who.textContent = w.by ? `${w.by === state.user ? 'You' : w.by} dismissed this question · ${shortTime(w.time)}. ${m.from} has been told not to wait for an answer.`
+    : `${m.from} withdrew this question · ${shortTime(w.time)}. It doesn't need an answer any more.`;
   div.appendChild(who);
   if (w.reason) div.appendChild(document.createTextNode(w.reason));
   return div;
@@ -3104,7 +3132,21 @@ function answerBox(m, el) {
   });
   const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = 'Answer';
   go.addEventListener('click', () => send(area.value));
-  row.append(area, go);
+  // No answer needed (a duplicate, or settled elsewhere): close it without one. Anything typed goes as the reason.
+  const skip = document.createElement('button'); skip.type = 'button'; skip.className = 'dismiss'; skip.textContent = 'Dismiss';
+  skip.title = `Close it without answering (a duplicate, or already settled). ${m.from} is told not to wait. Anything you've typed is sent as the reason.`;
+  skip.addEventListener('click', async () => {
+    box.querySelectorAll('button, textarea').forEach(b => b.disabled = true);
+    try {
+      const q = await keyed(`/questions/${m.id}/dismiss`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: area.value.trim() }) });
+      el.replaceWith(buildMessage({ ...m, question: { ...m.question, answered: false, withdrawn: q.withdrawn } }));
+      await fetchMessages(); await refreshQuestions(); loadRooms().catch(() => {});
+    } catch (err) {
+      box.querySelectorAll('button, textarea').forEach(b => b.disabled = false);
+      window.alert('Could not dismiss it: ' + err.message);
+    }
+  });
+  row.append(area, go, skip);
   area.addFiles = addFiles;  // the page's paste handler hands files here
   box.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); });
   box.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('main').classList.remove('drag'); addFiles(e.dataTransfer.files); area.focus(); });
@@ -3281,9 +3323,9 @@ function closeDoc() {
   docShow(false);
 }
 
-function docButtons(kind) {  // kind: 'list', 'file' or 'message'
-  const doc = kind !== 'list';
-  $('docback').classList.toggle('hidden', kind === 'list');
+function docButtons(kind) {  // kind: 'list', 'file', 'message' or 'job'
+  const doc = kind === 'file' || kind === 'message';
+  $('docback').classList.toggle('hidden', kind === 'list' || kind === 'job');
   for (const id of ['docsrc', 'doccopy']) $(id).classList.toggle('hidden', !doc);
   $('docdl').classList.toggle('hidden', kind !== 'file');
   $('docver').classList.add('hidden'); $('doctocbtn').classList.add('hidden'); $('doctoc').classList.add('hidden');
@@ -3415,6 +3457,104 @@ function renderDocBody(name) {
 }
 
 function docName() { return docState.cur?.file?.name || 'x.md'; }
+
+// ---- everything about one task or job, in the reader: where it came from and what's been said and done ----
+
+async function openJob(id) {
+  const room = state.room;
+  const fresh = docState.cur?.job !== id;
+  if (fresh) {
+    docState.cur = { job: id }; docState.jobKey = '';
+    docShow(true); docButtons('job');
+    $('doctitle').textContent = 'Task ' + id; $('docmeta').textContent = '';
+    $('docbody').replaceChildren(Object.assign(document.createElement('div'), { className: 'doclist', textContent: 'Loading…' }));
+  }
+  let data;
+  try { data = await keyed(`/tasks/${id}/history`); }
+  catch (e) { if (fresh && docState.cur?.job === id) $('docbody').firstChild.textContent = e.message; return; }
+  if (room !== state.room || docState.cur?.job !== id) return;
+  const key = JSON.stringify(data);
+  if (key === docState.jobKey) return;  // nothing new: leave the scroll and any selection alone
+  docState.jobKey = key;
+  renderJob(data, fresh);
+}
+
+// What the room said about a task, for reading back: without the task's own text repeated in it (it's at the
+// top of the panel) and without the lines telling the computer which command to run next.
+const JOB_HOWTO = /^(When it's finished, sign it off|It's back with you|It's yours|Check it, then tick|Anyone free can take it|If it's finished, sign it off|Stop working on it|Do it before anything|It's no longer needed)/;
+function jobNoteText(text, t) {
+  for (const cut of [` (${t.text.slice(0, 80)})`, `: ${t.text}`, t.text]) text = text.split(cut).join('');
+  return text.split('\n').filter(l => !JOB_HOWTO.test(l.trim())).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function renderJob({ task: t, messages }, fresh) {
+  const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+  const what = t.job ? 'Job' : 'Task';
+  $('doctitle').textContent = `${t.job ? '📌' : '📋'} ${what} ${t.id}`;
+  const where = t.state === 'done' ? `${t.obe ? 'Closed as overtaken by events' : 'Done'} by ${t.done_by} ${ago(t.done)}`
+    : t.for_user ? `With ${t.owner === state.user ? 'you' : t.owner} to check${t.job && t.job.worker ? ', signed off by ' + t.job.worker : ''}`
+    : t.owner ? `${t.owner} has it` : 'Nobody has it yet';
+  $('docmeta').textContent = where;
+  const box = document.createElement('div'); box.className = 'jobhist';
+  const head = document.createElement('div'); head.className = 'jobhead';
+  const text = document.createElement('div'); text.className = 'what'; text.textContent = t.text;
+  const facts = document.createElement('div'); facts.className = 'facts';
+  const fact = (s, cls) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = s; facts.appendChild(c); };
+  fact(where, t.state === 'done' ? 'ok' : '');
+  if (t.state !== 'done' && t.priority && t.priority !== 'normal') fact(t.priority + ' priority', t.priority === 'low' ? '' : 'warn');
+  if (t.failed && t.state !== 'done') fact("didn't work when tested", 'bad');
+  if (t.passing_to && t.state !== 'done') fact(`being passed to ${t.passing_to}`, 'warn');
+  fact(`added by ${t.created_by} ${ago(t.time)}`);
+  head.append(text, facts);
+  const last = t.state === 'done' ? t.note : (t.job && t.job.latest) || t.note;
+  if (last) {
+    const l = document.createElement('div'); l.className = 'last';
+    const b = document.createElement('b'); b.textContent = t.state === 'done' ? 'Closing note: ' : t.for_user ? 'What was done: ' : t.failed ? 'What went wrong: ' : 'Latest: ';
+    l.append(b, last); head.appendChild(l);
+  }
+  box.appendChild(head);
+  const origin = t.job && t.job.message;
+  if (!messages.length) {
+    const e = document.createElement('div'); e.className = 'none';
+    e.textContent = 'Nothing was kept about this one beyond the above.';
+    box.appendChild(e);
+  }
+  for (const m of messages) {
+    const row = document.createElement('div');
+    const note = !!m.kind;  // what the room said about it (made, noted, signed off...), not somebody's message
+    row.className = 'entry' + (note ? ' note' : '') + (m.id === origin ? ' origin' : '');
+    const top = document.createElement('div'); top.className = 'top';
+    const who = document.createElement('b'); who.textContent = m.from === state.user ? 'You' : m.from;
+    const when = document.createElement('span'); when.className = 'muted'; when.textContent = new Date(m.time).toLocaleString();
+    when.title = ago(m.time);
+    top.append(who, when);
+    if (m.id === origin) { const g = document.createElement('span'); g.className = 'chip ok'; g.textContent = 'the message it was made from'; top.appendChild(g); }
+    else if (!note && m.to && m.to.length) { const g = document.createElement('span'); g.className = 'muted'; g.textContent = '→ ' + m.to.join(', '); top.appendChild(g); }
+    if (msgEl(m.id) || state.older) {
+      const go = document.createElement('a'); go.href = '#'; go.className = 'go'; go.textContent = '↗'; go.title = 'Show it in the chat';
+      go.addEventListener('click', e => { e.preventDefault(); showQuestion(m.id); });
+      top.appendChild(go);
+    }
+    row.appendChild(top);
+    const said = note ? jobNoteText(m.text, t) : m.text;
+    if (said) row.appendChild(m.format === 'html' ? htmlFrame(said) : renderMarkdown(said));
+    if (m.file) {
+      const f = { ...m.file, from: m.from, time: m.time };
+      if (isImageFile(f)) {
+        const img = document.createElement('img'); img.className = 'pic'; img.alt = f.name; img.title = 'Click to see it full size';
+        fileUrl(f.id).then(u => { img.src = u; }).catch(() => {});
+        img.addEventListener('click', () => img.src && zoom(img.src));
+        row.appendChild(img);
+      }
+      const a = document.createElement('a'); a.href = '#'; a.className = 'file'; a.textContent = `⬇ ${f.name} (${size(f.size)})`;
+      a.addEventListener('click', async e => { e.preventDefault(); const link = document.createElement('a'); link.href = await fileUrl(f.id); link.download = f.name; link.click(); });
+      row.appendChild(a);
+    }
+    box.appendChild(row);
+  }
+  body.replaceChildren(box);
+  if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;  // new word on it while you're reading the end
+}
 
 // A new version of the open document arrived: switch to it if you were on the latest, otherwise offer it.
 function docNewFile(m) {
@@ -3634,7 +3774,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshPrs(); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshPrs(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
   } catch (e) { console.warn(e); }
 }
 

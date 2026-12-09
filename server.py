@@ -411,6 +411,13 @@ def init_db():
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL")
         if "asked" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN asked REAL")  # your user flagged it a question: it needs an answer
+        if "withdrawn_by" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN withdrawn_by TEXT")  # your user dismissed it (NULL: the asker took it back)
+        if "task_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            # What's said about a task or job (made, a note, signed off, didn't work...) is kept against it: its history.
+            conn.execute("ALTER TABLE messages ADD COLUMN task_id INTEGER")
+            task_history_backfill(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id) WHERE task_id IS NOT NULL")
         if "priority" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
             conn.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2")  # see PRIORITIES
             conn.execute("ALTER TABLE tasks ADD COLUMN obe INTEGER")  # closed as overtaken by events, not done
@@ -702,7 +709,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
 
 def withdrawn_dict(row):
     """When (and why) the asker took a question back because it no longer needs an answer."""
-    return {"time": timestamp(row["withdrawn"]), "reason": row["withdrawn_reason"] or ""}
+    return {"time": timestamp(row["withdrawn"]), "reason": row["withdrawn_reason"] or "",
+            **({"by": row["withdrawn_by"]} if row["withdrawn_by"] else {})}  # "by": your user dismissed it
 
 
 def answer_dict(row):
@@ -748,6 +756,7 @@ PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request 
 PR_CHECK_SOON = 60  # the same on a short one (up to PR_SHORT_LIST outstanding)
 PR_SHORT_LIST = 15
 PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
+TASK_HISTORY_MAX = 1000  # messages shown in one task's history
 PR_FAILED_FOR = 600  # a computer that couldn't look one up isn't asked for it again for this long
 PR_NO_SUCH = "Could not resolve to a PullRequest"  # what gh says when the repository is there and the number isn't one
 PR_STATES = ("open", "draft", "merged", "closed")
@@ -799,6 +808,25 @@ def failed_at(failed, name):
     """When this computer last couldn't look a pull request up (0 if it hasn't failed)."""
     f = failed.get(name)
     return f.get("at", 0) if isinstance(f, dict) else f if isinstance(f, (int, float)) else 0
+
+
+def task_history_backfill(conn):
+    """Once: tie the notices already in each room to the task they're about ("... job 12 ...", "Task 12 for ...").
+    The number is read from before the task's own text, so a task that mentions another isn't mistaken for it."""
+    try:
+        tasks = {r["id"]: r for r in conn.execute("SELECT id, room_id, text FROM tasks")}
+        found = []
+        for m in conn.execute("SELECT id, room_id, text FROM messages WHERE kind IN ('task', 'handoff', 'handoff-request')"):
+            hit = re.search(r"\b(?:job|task) (\d{1,9})\b", m["text"][:300], re.I)
+            task = tasks.get(int(hit[1])) if hit else None
+            if task is None or task["room_id"] != m["room_id"]:
+                continue
+            said = m["text"].find(task["text"][:40])
+            if said == -1 or hit.start() < said:
+                found.append((task["id"], m["id"]))
+        conn.executemany("UPDATE messages SET task_id = ? WHERE id = ?", found)
+    except (sqlite3.Error, ValueError) as e:
+        print(f"Could not tie old task notices to their tasks: {e}", flush=True)
 
 
 def track_working_on(conn):
@@ -1673,6 +1701,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_tasks(conn, self.member(conn))
             case ("POST", ["tasks"]):
                 self.add_task(conn, self.member(conn))
+            case ("GET", ["tasks", task_id, "history"]):
+                self.task_history(conn, self.member(conn), task_id)
             case ("POST", ["tasks", task_id, action]):
                 self.task_action(conn, self.member(conn), task_id, action)
             case ("DELETE", ["tasks", task_id]):
@@ -1689,6 +1719,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.list_questions(conn, self.member(conn))
             case ("GET", ["questions", question_id]):
                 self.get_question(conn, self.member(conn), question_id)
+            case ("POST", ["questions", question_id, "dismiss"]):
+                self.dismiss_question(conn, self.member(conn), question_id)
             case ("POST", ["questions", question_id, "withdraw"]):
                 self.withdraw(conn, self.member(conn), question_id)
             case ("POST", ["questions", question_id, "answer"]):
@@ -2312,15 +2344,15 @@ class Handler(BaseHTTPRequestHandler):
             "AND MAX(COALESCE(t.touched, t.created), COALESCE(t.reminded, 0)) <= ?",
             (me["room_id"], me["name"], JOB_REMINDERS, now - JOB_REMIND_AFTER)).fetchall()
         for row in rows:
-            conn.execute("INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id) "
-                         "VALUES (?, ?, ?, ?, ?, 'task', ?)",
+            conn.execute("INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id, task_id) "
+                         "VALUES (?, ?, ?, ?, ?, 'task', ?, ?)",
                          (me["room_id"], ADMIN_USER,
                           f"⏰ Job {row['id']} has been yours for {minutes(now - (row['claimed'] or row['created']))} with "
                           f"no word on it for {minutes(now - (row['touched'] or row['created']))}: {row['text']}\n"
                           f"If it's finished, sign it off with what you changed and how you tested it: task done "
                           f"{row['id']} \"...\". If not, say where it's got to, or what's stopping you: task note "
                           f"{row['id']} \"...\"",
-                          now, json.dumps([me["name"]]), row["topic_id"]))
+                          now, json.dumps([me["name"]]), row["topic_id"], row["id"]))
             conn.execute("UPDATE tasks SET reminded = ?, reminders = reminders + 1 WHERE id = ?", (now, row["id"]))
             self.changed = True
 
@@ -2709,14 +2741,15 @@ class Handler(BaseHTTPRequestHandler):
         return row
 
     notice_topic = None  # set while dealing with a job, so what's said about it goes in its topic
+    notice_task = None  # set while dealing with a task or job, so what's said about it is kept as its history
 
     def notice(self, conn, me, kind, text, to=None, topic_id=None):
         """A message about the room itself (a goal, a pause...). It's a normal message, so it reaches
         agents however they listen: wait, watch, new or the Claude Code hook."""
         return conn.execute(
-            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (room_id, sender, text, created, recipients, kind, topic_id, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (me["room_id"], me["name"], text, time.time(), json.dumps(to) if to else None, kind,
-             topic_id if topic_id is not None else self.notice_topic),
+             topic_id if topic_id is not None else self.notice_topic, self.notice_task),
         ).lastrowid
 
     def set_goal(self, conn, me):
@@ -3283,6 +3316,28 @@ class Handler(BaseHTTPRequestHandler):
     def list_tasks(self, conn, me):
         self.send_json({"tasks": self.tasks(conn, me)})
 
+    def task_history(self, conn, me, task_id):
+        """Everything about one task or job, oldest first: the message a job was made from, the replies under it
+        (and under those), and what was said about it as it was made, noted, passed on, signed off and checked."""
+        row = self.task_row(conn, me, task_id)
+        ids = {r["id"] for r in conn.execute("SELECT id FROM messages WHERE room_id = ? AND task_id = ?",
+                                             (me["room_id"], row["id"]))}
+        if row["handoff"]:
+            ids.add(row["handoff"])
+        if row["message_id"]:
+            ids.update(r["id"] for r in conn.execute(
+                "WITH RECURSIVE thread(id) AS (SELECT ? UNION SELECT m.id FROM messages m JOIN thread t "
+                "ON m.in_reply_to = t.id OR m.reply_to = t.id WHERE m.room_id = ?) SELECT id FROM thread LIMIT ?",
+                (row["message_id"], me["room_id"], TASK_HISTORY_MAX)))
+        rows = []
+        ids = sorted(ids)[:TASK_HISTORY_MAX]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows += conn.execute(f"SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND id IN ({','.join('?' * len(chunk))}) "
+                                 "ORDER BY id", (me["room_id"], *chunk)).fetchall()
+        rows = [r for r in rows if can_see(r, me)]
+        self.send_json({"task": self.task_dict(row, self.human_names(conn, me)), **self.messages_json(conn, me, rows)})
+
     def task_row(self, conn, me, task_id):
         row = conn.execute("SELECT * FROM tasks WHERE id = ? AND room_id = ?",
                            (int(task_id) if str(task_id).isdigit() else -1, me["room_id"])).fetchone()
@@ -3352,12 +3407,16 @@ class Handler(BaseHTTPRequestHandler):
         how = (f"When it's finished, sign it off with what you changed and how you tested it: task done {task_id} "
                f"\"...\". Your user then checks it. Until then, say where it's got to, or that you're stuck: "
                f"task note {task_id} \"...\"")
-        if owner != me["name"]:
-            self.notice(conn, me, "task", f"📌 Job {task_id} for {owner}, from {me['name']} (message {msg['id']}): {text}\n{how}",
-                        [owner], msg["topic_id"])
-        else:
-            self.notice(conn, me, "task", f"📌 {me['name']} made a job of message {msg['id']} (job {task_id}): {text}",
-                        sorted(humans), msg["topic_id"])
+        self.notice_task = task_id
+        try:
+            if owner != me["name"]:
+                self.notice(conn, me, "task", f"📌 Job {task_id} for {owner}, from {me['name']} (message {msg['id']}): {text}\n{how}",
+                            [owner], msg["topic_id"])
+            else:
+                self.notice(conn, me, "task", f"📌 {me['name']} made a job of message {msg['id']} (job {task_id}): {text}",
+                            sorted(humans), msg["topic_id"])
+        finally:
+            self.notice_task = None
         self.changed = True
         self.send_json({**self.task_dict(self.task_row(conn, me, task_id), humans),
                         **({"how": how} if owner == me["name"] else {})}, 201)
@@ -3385,26 +3444,31 @@ class Handler(BaseHTTPRequestHandler):
             "INSERT INTO tasks (room_id, text, created, created_by, owner, claimed, priority) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (me["room_id"], text, now, me["name"], owner, now if owner else None, priority),
         ).lastrowid
-        if owner and owner in self.human_names(conn, me):
-            if owner != me["name"]:
-                self.notice(conn, me, "task", f"🧪 {me['name']} has something for you to test (task {task_id}): {text}",
-                            [owner])
-        elif owner:
-            self.notice(conn, me, "task", f"📋 Task {task_id} for {owner}, from {me['name']}: {text}\n"
-                                          f"It's yours. When you start it, run \"task claim {task_id}\" (that sets "
-                                          f"your status), and \"task done {task_id}\" when it's finished.", [owner])
-        else:
-            self.notice(conn, me, "task", f"📋 New task {task_id}, from {me['name']}: {text}\n"
-                                          f"Anyone free can take it with: task claim {task_id}")
+        self.notice_task = task_id
+        try:
+            if owner and owner in self.human_names(conn, me):
+                if owner != me["name"]:
+                    self.notice(conn, me, "task", f"🧪 {me['name']} has something for you to test (task {task_id}): {text}",
+                                [owner])
+            elif owner:
+                self.notice(conn, me, "task", f"📋 Task {task_id} for {owner}, from {me['name']}: {text}\n"
+                                              f"It's yours. When you start it, run \"task claim {task_id}\" (that sets "
+                                              f"your status), and \"task done {task_id}\" when it's finished.", [owner])
+            else:
+                self.notice(conn, me, "task", f"📋 New task {task_id}, from {me['name']}: {text}\n"
+                                              f"Anyone free can take it with: task claim {task_id}")
+        finally:
+            self.notice_task = None
         self.send_json(self.task_dict(self.task_row(conn, me, task_id), self.human_names(conn, me)), 201)
 
     def task_action(self, conn, me, task_id, action):
         # Whatever it says about a job goes in the job's topic.
-        self.notice_topic = self.task_row(conn, me, task_id)["topic_id"]
+        row = self.task_row(conn, me, task_id)
+        self.notice_topic, self.notice_task = row["topic_id"], row["id"]
         try:
             self.task_action_in(conn, me, task_id, action)
         finally:
-            self.notice_topic = None
+            self.notice_topic = self.notice_task = None
 
     def job_action(self, conn, me, row, action, body, humans):
         """What's different for a job: a computer's "done" is a sign-off with what it did, which goes to your user
@@ -4047,6 +4111,30 @@ class Handler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
         self.send_json(self.question_json(conn, row))
 
+    def dismiss_question(self, conn, me, question_id):
+        """Your user closes a question without answering it: it's a duplicate, or already settled elsewhere.
+        {"reason": "..."} (optional). The asker is told, so it stops waiting."""
+        self.writable(me)
+        self.human_only(me, "dismiss a question")
+        row = self.question_row(conn, me, question_id)
+        if row["deleted"]:
+            raise HTTPError(409, "That question was deleted.")
+        if latest_answers(conn, [row["id"]]).get(row["id"]):
+            raise HTTPError(409, "That question has already been answered.")
+        reason = " ".join(str(self.read_json().get("reason") or "").split())[:500]
+        if not row["withdrawn"]:
+            conn.execute("UPDATE messages SET withdrawn = ?, withdrawn_reason = ?, withdrawn_by = ? WHERE id = ?",
+                         (time.time(), reason or None, me["name"], row["id"]))
+            self.notice(conn, me, "question-dismissed",
+                        f"🚫 {me['name']} dismissed your question {row['id']} without answering it: {gist(row)}\n"
+                        + (f"Why: {reason}\n" if reason else "")
+                        + "Don't wait for an answer to it and don't ask it again. If the same thing was asked or settled "
+                          "elsewhere in the room, go by that; otherwise carry on with your best judgement.",
+                        [row["sender"]], row["topic_id"])
+            self.mark_read(conn, me, [row])
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (row["id"],)).fetchone()
+        self.send_json(self.question_json(conn, row))
+
     def question_json(self, conn, row, answers=None):
         answer = (answers if answers is not None else latest_answers(conn, [row["id"]])).get(row["id"])
         return {
@@ -4095,7 +4183,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(409, "That question was deleted.")
         if row["withdrawn"]:
             why = f": {row['withdrawn_reason']}" if row["withdrawn_reason"] else "."
-            raise HTTPError(409, f"{row['sender']} withdrew that question, so it doesn't need an answer any more{why}")
+            raise HTTPError(409, f"{row['withdrawn_by'] or row['sender']} {'dismissed' if row['withdrawn_by'] else 'withdrew'} "
+                                 f"that question, so it doesn't need an answer any more{why}")
         if row["sender"] == me["name"]:
             raise HTTPError(403, "You can't answer your own question.")
         self.writable(me)
