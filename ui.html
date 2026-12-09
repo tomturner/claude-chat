@@ -2159,8 +2159,8 @@ function taskRow(t, live) {
     if (said) { const l = document.createElement('span'); l.className = 'latest'; l.textContent = said; what.appendChild(l); }
   }
   if (t.working && t.state !== 'done') {
-    const g = document.createElement('span'); g.className = 'tag working'; g.textContent = `▶ ${t.owner} is on it now`;
-    g.title = `${t.owner} said ${ago(t.working)} that this is the one it's working on`;
+    const g = document.createElement('span'); g.className = 'tag working'; g.textContent = '▶';
+    g.title = `${t.owner} is working on this one now (it said so ${ago(t.working)})`;
     what.append(' ', g);
   }
   if (t.failed && t.state !== 'done') {
