@@ -545,14 +545,14 @@
   #topicbox select, #topicbox textarea, #topicbox input[type=text] { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #topicbox textarea { resize: vertical; min-height: 60px; }
   #topicbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-  #movebox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
-  #movebox::backdrop { background: rgba(0,0,0,.5); }
-  #movebox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
-  #movebox h2 { margin: 0; font-size: 18px; }
-  #movebox label, #movebox .label { font-size: 13px; font-weight: 600; }
+  #movebox, #ghbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #movebox::backdrop, #ghbox::backdrop { background: rgba(0,0,0,.5); }
+  #movebox form, #ghbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #movebox h2, #ghbox h2 { margin: 0; font-size: 18px; }
+  #movebox label, #ghbox label, #movebox .label, #ghbox .label { font-size: 13px; font-weight: 600; }
   #movebox select, #movebox textarea { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #movebox textarea { resize: vertical; min-height: 60px; }
-  #movebox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #movebox .bar, #ghbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   #topicbar .topic.dragging { opacity: .4; }
   #topicbar .topic.drop-before { box-shadow: -3px 0 0 var(--accent); }
   #topicbar .topic.drop-after { box-shadow: 3px 0 0 var(--accent); }
@@ -688,7 +688,11 @@
   #prlist .pr .top { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
   #prlist .pr .top a { font-weight: 600; color: var(--accent); text-decoration: none; }
   #prlist .pr .top a:hover { text-decoration: underline; }
-  #prlist .pr .x { margin-left: auto; border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; opacity: .55; }
+  #prlist .pr.ready { border-left: 3px solid #1e8449; padding-left: 9px; }
+  #prlist .pr .rdy { margin-left: auto; border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 6px; padding: 0 6px; font-size: 11px; opacity: .55; }
+  #prlist .pr:hover .rdy, #prlist .pr .rdy:focus { opacity: 1; }
+  #prlist .pr .rdy:hover { color: #1e8449; border-color: #1e8449; }
+  #prlist .pr .x {  border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; opacity: .55; }
   #prlist .pr:hover .x, #prlist .pr .x:focus { opacity: 1; }
   #prlist .pr .x:hover { color: #c0392b; }
   #prlist .pr .title { overflow-wrap: anywhere; margin-top: 2px; }
@@ -700,6 +704,16 @@
   #prlist .none { color: var(--muted); font-size: 13px; padding: 14px 12px; }
   #prfoot { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
   #prfoot .stale { color: #b9770e; }
+  #prfoot .keyline button { border: none; background: none; color: var(--accent); padding: 0; font-size: 12px; text-decoration: underline; }
+  #ghbox { width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #ghbox input { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #ghbox ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13px; }
+  #ghbox summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+  #ghbox a { color: var(--accent); }
+  #ghbox #ghmsg { color: #c0392b; font-size: 13px; }
+  #ghbox #ghmsg.ok, #ghbox #ghstate.ok { color: #1e8449; }
+  #ghbox #ghstate { font-size: 13px; }
+  #ghbox #ghremove { margin-right: auto; }
   #prfoot form { display: flex; gap: 6px; margin-top: 6px; }
   #prfoot input { flex: 1; min-width: 0; padding: 5px 8px; font-size: 13px; }
   #prfoot button { padding: 4px 10px; font-size: 13px; }
@@ -951,6 +965,34 @@
   </form>
 </dialog>
 
+<dialog id="ghbox">
+  <form method="dialog">
+    <h2>GitHub key</h2>
+    <div class="muted">With a key, this server looks the pull requests up on GitHub itself, about every 30 seconds, whether or not a computer is listening. Without one, your computers do it with their own gh. A read-only key is all it needs: it can't merge or change anything.</div>
+    <div id="ghstate"></div>
+    <details id="ghhow">
+      <summary>How to make the key on GitHub</summary>
+      <ol>
+        <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</a>.</li>
+        <li><b>Token name:</b> anything, e.g. "chat pull requests". <b>Expiration:</b> your choice (when it runs out, this page says so and you paste a new one).</li>
+        <li><b>Resource owner:</b> whoever owns the repositories. For an organisation's, pick the organisation (an owner may have to approve the token before it works).</li>
+        <li><b>Repository access:</b> "Only select repositories", and pick the ones whose pull requests you list here.</li>
+        <li><b>Permissions → Repository permissions</b>, set each of these to <b>Read-only</b>: <b>Pull requests</b>, <b>Commit statuses</b>, and <b>Checks</b> and <b>Actions</b> if they're offered (those are what show passing and failing checks). "Metadata" is added by itself. Leave everything else at "No access".</li>
+        <li>Press <b>Generate token</b>, copy it (it starts with <code>github_pat_</code> and is shown once), and paste it below.</li>
+      </ol>
+      <div class="muted">If the organisation doesn't allow fine-grained tokens, a classic token with the <code>repo</code> scope works too, but that one can also write, so prefer the fine-grained kind.</div>
+    </details>
+    <label for="ghtoken">Paste the key</label>
+    <input id="ghtoken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+    <div class="muted">It's kept on this server only and never shown again: just its last four characters.</div>
+    <div id="ghmsg"></div>
+    <div class="bar">
+      <button type="button" id="ghremove" class="hidden">Remove the key</button>
+      <button value="close">Close</button>
+      <button type="button" class="primary" id="ghsave">Check and save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="movebox">
   <form method="dialog">
     <h2>Move to another topic</h2>
@@ -3839,7 +3881,7 @@ async function refreshPrs() {
 
 function prChips(p) {
   const chips = [], chip = (text, cls, title) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = text; if (title) c.title = title; chips.push(c); };
-  if (!p.state) { chip(p.unreachable ? "can't be looked up" : 'not looked up yet', p.unreachable ? 'warn' : '', p.unreachable ? "No computer that's listening could find it with gh: no access, or no such pull request." : 'A computer with gh looks it up within a minute or so of listening.'); return chips; }
+  if (!p.state) { chip(p.unreachable ? "can't be looked up" : 'not looked up yet', p.unreachable ? 'warn' : '', p.unreachable ? "Neither the GitHub key nor a listening computer could find it: no access, or no such pull request." : 'It gets looked up within a minute or so (by the GitHub key, or a listening computer with gh).'); return chips; }
   chip(p.state === 'draft' ? 'Draft' : 'Ready', p.state === 'draft' ? '' : 'ok', p.state === 'draft' ? 'A draft: not marked ready for review yet' : 'Open and marked ready for review');
   const c = p.checks || {};
   if (c.fail) chip(`✗ ${c.fail} failing`, 'bad', `Checks: ${c.fail} failing, ${c.pending || 0} running, ${c.pass || 0} passed`);
@@ -3861,7 +3903,8 @@ function renderPrs() {
   $('app').classList.toggle('prs-open', open);
   if (!open) return;
   const drafts = list.filter(p => p.state === 'draft').length;
-  $('prcount').textContent = known ? `${known} open${drafts ? ` · ${drafts} draft` : ''}` : '';
+  const waiting = list.filter(p => p.ready).length;
+  $('prcount').textContent = known ? `${known} open${drafts ? ` · ${drafts} draft` : ''}${waiting ? ` · ${waiting} to merge` : ''}` : '';
   const box = $('prlist'); box.replaceChildren();
   if (!data) { const d = document.createElement('div'); d.className = 'none'; d.textContent = 'Loading…'; box.appendChild(d); }
   else if (!list.length) {
@@ -3870,16 +3913,24 @@ function renderPrs() {
     box.appendChild(d);
   }
   const repos = new Set(list.map(p => p.repo));
-  const sections = [['Ready for review', list.filter(p => p.state === 'open')], ['Draft', list.filter(p => p.state === 'draft')], ['Not looked up yet', list.filter(p => !p.state)]];
+  const waits = list.filter(p => p.ready).sort((a, b) => new Date(a.ready) - new Date(b.ready));  // longest-waiting first: the order to merge in
+  const rest = list.filter(p => !p.ready);
+  const sections = [['Ready to merge', waits], ['Ready for review', rest.filter(p => p.state === 'open')], ['Draft', rest.filter(p => p.state === 'draft')], ['Not looked up yet', rest.filter(p => !p.state)]];
   for (const [name, prs] of sections) {
     if (!prs.length) continue;
     const h = document.createElement('div'); h.className = 'sect'; h.textContent = `${name} · ${prs.length}`; box.appendChild(h);
     for (const p of prs) {
-      const row = document.createElement('div'); row.className = 'pr';
+      const row = document.createElement('div'); row.className = 'pr' + (p.ready ? ' ready' : '');
       const top = document.createElement('div'); top.className = 'top';
       const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
       a.textContent = (repos.size > 1 ? p.repo.split('/')[1] : '') + '#' + p.number; a.title = `Open ${p.repo}#${p.number} on GitHub`;
       top.append(a, ...prChips(p));
+      const r = document.createElement('button'); r.type = 'button'; r.className = 'rdy'; r.textContent = p.ready ? 'Not ready' : 'Ready to merge';
+      r.title = p.ready ? 'Move it back out of "Ready to merge" (nothing changes on GitHub)' : 'Move it to "Ready to merge" (nothing changes on GitHub)';
+      r.addEventListener('click', async () => {
+        try { await postJson('/prs/ready', { ref: `${p.repo}#${p.number}`, ready: !p.ready }); await refreshPrs(); } catch (err) { $('prmsg').textContent = err.message; }
+      });
+      top.appendChild(r);
       const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.title = "Take it off this list (nothing changes on GitHub)";
       x.addEventListener('click', async () => {
         try { await keyed(`/prs/${p.repo}/${p.number}`, { method: 'DELETE' }); await refreshPrs(); } catch (err) { $('prmsg').textContent = err.message; }
@@ -3888,6 +3939,7 @@ function renderPrs() {
       row.appendChild(top);
       if (p.title) { const t = document.createElement('div'); t.className = 'title'; t.textContent = p.title; row.appendChild(t); }
       const bits = [];
+      if (p.ready) bits.push(`${p.ready_by || 'someone'} said it's ready ${ago(p.ready)}`);
       if (p.on && p.on.length) bits.push(`${p.on.join(', ')} ${p.on.length === 1 ? 'is' : 'are'} on it`);
       if (typeof p.commits === 'number') bits.push(`${p.commits} commit${p.commits === 1 ? '' : 's'}`);
       if (p.updated && !isNaN(new Date(p.updated))) bits.push('changed ' + ago(p.updated));
@@ -3898,11 +3950,12 @@ function renderPrs() {
   }
   const fresh = $('prfresh'); fresh.replaceChildren();
   if (data) {
+    const gh = data.github || {};
     const line = document.createElement('div');
     const old = data.checked ? Date.now() - new Date(data.checked) : null;
     if (list.length && (old === null || old > 15 * 60000)) {
       line.className = 'stale';
-      line.textContent = (old === null ? 'Not looked up yet' : `⚠ Last looked up ${ago(data.checked)}`) + ': a computer here has to be listening, with gh signed in.';
+      line.textContent = (old === null ? 'Not looked up yet' : `⚠ Last looked up ${ago(data.checked)}`) + (gh.on ? '.' : ': a computer here has to be listening, with gh signed in.');
     } else if (data.checked) line.textContent = `Looked up ${ago(data.checked)}`;
     if (line.textContent) fresh.appendChild(line);
     // why it isn't filling in: a computer tried and couldn't
@@ -3910,12 +3963,52 @@ function renderPrs() {
     if (hidden > 0) { const w = document.createElement('div'); w.textContent = `${hidden} more linked to in this room, shown once a computer has looked ${hidden === 1 ? 'it' : 'them'} up.`; fresh.appendChild(w); }
     for (const [name, why] of Object.entries(data.trouble || {})) {
       const t = document.createElement('div'); t.className = 'stale';
-      t.textContent = `⚠ ${name} couldn't look them up` + (why ? `: ${why}` : '.'); fresh.appendChild(t);
+      t.textContent = name === 'GitHub key' && why ? `⚠ ${why}` : `⚠ ${name} couldn't look them up` + (why ? `: ${why}` : '.'); fresh.appendChild(t);
     }
+    if (gh.error) { const t = document.createElement('div'); t.className = 'stale'; t.textContent = `⚠ The GitHub key isn't working: ${gh.error}`; fresh.appendChild(t); }
+    else if (gh.warn) { const t = document.createElement('div'); t.className = 'stale'; t.textContent = `⚠ The GitHub key can't read everything (checks may be missing): ${gh.warn}`; fresh.appendChild(t); }
+    const k = document.createElement('div'); k.className = 'keyline';
+    k.append(gh.on ? 'Looked up by this server with your GitHub key. ' : 'Looked up by your computers, with their gh. ');
+    const kb = document.createElement('button'); kb.type = 'button'; kb.textContent = gh.on ? 'Change the key' : 'Use a GitHub key instead';
+    kb.addEventListener('click', openGithubKey); k.appendChild(kb); fresh.appendChild(k);
     const gone = [data.merged && `${data.merged} merged`, data.closed && `${data.closed} closed`].filter(Boolean).join(', ');
     if (gone) { const g = document.createElement('div'); g.textContent = `In the last week: ${gone} (off the list).`; fresh.appendChild(g); }
   }
 }
+
+// The server's own GitHub key: you paste it here, the server checks it with GitHub and keeps it.
+function showGithubKey(st, saved) {
+  const box = $('ghstate'); box.className = st.set && !st.error ? 'ok' : '';
+  box.textContent = !st.set ? 'No key yet: your computers look the pull requests up.'
+    : st.error ? `⚠ A key ending …${st.hint} is saved, but it isn't working: ${st.error}`
+    : `✓ A key ending …${st.hint} is saved` + (saved ? ` (GitHub knows it as ${saved}).` : st.checked ? `, last used ${ago(st.checked)}.` : '.');
+  $('ghremove').classList.toggle('hidden', !st.set);
+  $('ghhow').open = !st.set;
+  document.querySelector('label[for=ghtoken]').textContent = st.set ? 'Paste a new key to replace it' : 'Paste the key';
+}
+async function openGithubKey() {
+  $('ghmsg').textContent = ''; $('ghmsg').className = ''; $('ghtoken').value = '';
+  $('ghbox').showModal();
+  try { showGithubKey(await api('/ui/github')); } catch (err) { $('ghmsg').textContent = err.message; }
+}
+$('ghsave').addEventListener('click', async () => {
+  const token = $('ghtoken').value.trim(), msg = $('ghmsg');
+  msg.className = '';
+  if (!token) { msg.textContent = 'Paste the key first.'; return; }
+  msg.textContent = 'Checking it with GitHub…'; $('ghsave').disabled = true;
+  try {
+    const st = await api('/ui/github', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+    $('ghtoken').value = ''; showGithubKey(st, st.login);
+    msg.className = 'ok'; msg.textContent = 'Saved. The list fills in from GitHub within a few seconds; a pull request the key can\'t see says so.';
+    setTimeout(() => refreshPrs().catch(() => {}), 3000);
+  } catch (err) { msg.textContent = err.message; }
+  $('ghsave').disabled = false;
+});
+$('ghtoken').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('ghsave').click(); } });
+$('ghremove').addEventListener('click', async () => {
+  try { showGithubKey(await api('/ui/github', { method: 'DELETE' })); $('ghmsg').className = 'ok'; $('ghmsg').textContent = 'Removed from this server. Delete the token on GitHub too if you no longer need it.'; refreshPrs().catch(() => {}); }
+  catch (err) { $('ghmsg').textContent = err.message; }
+});
 
 $('prsbtn').addEventListener('click', () => {
   const open = $('app').classList.contains('prs-open');

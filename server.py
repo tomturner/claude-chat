@@ -13,6 +13,7 @@ Env:
     HOST              default 0.0.0.0
     CHAT_MAX_FILE_MB  default 50
     CHAT_ADMIN_USER   superuser name for the browser page at /ui (default admin)
+    CHAT_GITHUB_API   GitHub's API, for the key pasted in on the page (default https://api.github.com)
     CHAT_ADMIN_PASSWORD  its password; the browser login is off when unset.
                       Once the password is changed from the browser page (or with
                       "python3 server.py set-password"), the saved one is used instead.
@@ -37,6 +38,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import parse_qs, quote, unquote, urlparse
+import urllib.error
+import urllib.request
 
 ADMIN_TOKEN = os.environ.get("CHAT_ADMIN_TOKEN", "")
 DATA_DIR = Path(os.environ.get("CHAT_DATA_DIR", Path(__file__).parent / "data"))
@@ -307,6 +310,8 @@ CREATE TABLE room_prs (
     leased REAL,                        -- when it was last handed to a computer to look up
     failed TEXT,                        -- JSON {computer: when}: who couldn't look it up (no gh, no access)
     removed REAL,                       -- the user took it off the list
+    ready REAL,                         -- finished and waiting for the user to merge it: when that was said
+    ready_by TEXT,
     PRIMARY KEY (room_id, repo, number)
 );
 """
@@ -436,6 +441,9 @@ def init_db():
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'room_prs'").fetchone():
             conn.executescript(PRS_SCHEMA)
             seed_prs(conn)
+        if "ready" not in [r["name"] for r in conn.execute("PRAGMA table_info(room_prs)")]:
+            conn.execute("ALTER TABLE room_prs ADD COLUMN ready REAL")  # finished: waiting for the user to merge it
+            conn.execute("ALTER TABLE room_prs ADD COLUMN ready_by TEXT")
         track_working_on(conn)
 
 
@@ -789,6 +797,210 @@ def track_pr(conn, room_id, repo, number, by, source, title=None):
     return True
 
 
+def store_pr(conn, row, item, by, now):
+    """Write down what a look at one pull request found (from a computer's gh, or the server's own GitHub key);
+    1 if it was found. A failed look changes nothing about the pull request itself."""
+    where = (row["room_id"], row["repo"], row["number"])
+    try:
+        failed = json.loads(row["failed"]) if row["failed"] else {}
+    except ValueError:
+        failed = {}
+    if item.get("failed") or item.get("state") not in PR_STATES:
+        why = " ".join(str(item.get("error") or "").split())[:200] or None
+        failed[by] = {"at": now, "why": why}
+        # GitHub found the repository but no such pull request (a wrong number, or an issue's): it comes
+        # off the list by itself. Never one that has been seen open, and adding it by hand brings it back.
+        no_such = row["state"] is None and row["removed"] is None and PR_NO_SUCH in (why or "")
+        conn.execute("UPDATE room_prs SET failed = ?, leased = NULL, removed = COALESCE(removed, ?) "
+                     "WHERE room_id = ? AND repo = ? AND number = ?",
+                     (json.dumps(failed), now if no_such else None, *where))
+        return 0
+    try:
+        old = json.loads(row["info"]) if row["info"] else {}
+    except ValueError:
+        old = {}
+    checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
+    count = lambda k: min(max(checks.get(k), 0), 999) if isinstance(checks.get(k), int) else 0
+    text = lambda k, n: " ".join(str(item.get(k) or "").split())[:n] or None
+    info = {
+        "checks": {"pass": count("pass"), "fail": count("fail"), "pending": count("pending")},
+        "review": item.get("review") if item.get("review") in ("approved", "changes_requested", "review_required") else None,
+        # GitHub often hasn't worked out whether it merges cleanly yet: keep what was last known
+        "conflicts": item["conflicts"] if isinstance(item.get("conflicts"), bool) else old.get("conflicts"),
+        "branch": text("branch", 120), "author": text("author", 60), "updated": text("updated", 40),
+        # an older chat_client.py doesn't count them: keep the last count
+        "commits": min(item["commits"], 99999) if isinstance(item.get("commits"), int) and item["commits"] >= 0 else old.get("commits"),
+    }
+    if item["state"] in ("merged", "closed"):  # when it came off the list (not for one that was never on it)
+        info["gone"] = old.get("gone") or (now if row["state"] in ("open", "draft") else None)
+    if item["state"] in ("merged", "closed"):
+        conn.execute("UPDATE room_prs SET ready = NULL, ready_by = NULL WHERE room_id = ? AND repo = ? AND number = ?", where)
+    conn.execute("UPDATE room_prs SET state = ?, title = COALESCE(?, title), info = ?, checked = ?, checked_by = ?, "
+                 "leased = NULL, failed = NULL WHERE room_id = ? AND repo = ? AND number = ?",
+                 (item["state"], text("title", MAX_PR_TITLE), json.dumps(info), now, by, *where))
+    return 1
+
+
+# ---- the server's own GitHub key: with one, it looks the pull requests up itself instead of asking the computers ----
+
+GITHUB_API = (os.environ.get("CHAT_GITHUB_API", "").strip() or "https://api.github.com").rstrip("/")
+GH_EVERY = 30  # seconds between looks at each outstanding pull request (GH_EVERY_LONG on a long list)
+GH_EVERY_LONG = 90
+GH_LONG_LIST = 60
+GH_BATCH = 40  # pull requests asked about in one request
+GH_NAME = "GitHub key"  # who looked, as the page shows it
+GITHUB = {"wake": threading.Event(), "error": None, "ok": None, "warn": None, "until": 0}
+GH_PR_FIELDS = ("number title state isDraft reviewDecision mergeable updatedAt headRefName author { login } "
+                "count: commits { totalCount } "
+                "last: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename "
+                "... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }")
+CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+
+
+def github_token(conn):
+    row = conn.execute("SELECT value FROM settings WHERE key = 'github_token'").fetchone()
+    return row["value"] if row else None
+
+
+def github_query(token, query):
+    """Ask GitHub's GraphQL API; (data, errors). Raises HTTPError with a plain reason when the key or GitHub is no good."""
+    req = urllib.request.Request(GITHUB_API + "/graphql", data=json.dumps({"query": query}).encode(), method="POST", headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "chat-server"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            out = json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise HTTPError(400, "GitHub rejected the key (wrong, expired or revoked).")
+        if e.code in (403, 429):
+            raise HTTPError(429, "GitHub is refusing the key for now (too many requests, or it isn't allowed).")
+        raise HTTPError(502, f"GitHub answered with an error ({e.code}).")
+    except (OSError, ValueError) as e:
+        raise HTTPError(502, f"Couldn't reach GitHub ({e.__class__.__name__}).")
+    if not isinstance(out, dict):
+        raise HTTPError(502, "GitHub sent something unexpected.")
+    return out.get("data") or {}, out.get("errors") or []
+
+
+def github_item(repo, number, found):
+    """One pull request as GitHub's API gave it, in the shape the computers report in."""
+    checks = {"pass": 0, "fail": 0, "pending": 0}
+    last = ((found.get("last") or {}).get("nodes") or [{}])[0] or {}
+    rollup = (last.get("commit") or {}).get("statusCheckRollup") or {}
+    for c in (rollup.get("contexts") or {}).get("nodes") or []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("__typename") == "StatusContext" or "state" in c:
+            result = c.get("state") or "PENDING"
+        elif (c.get("status") or "COMPLETED") != "COMPLETED":
+            result = "PENDING"
+        else:
+            result = c.get("conclusion") or "PENDING"
+        if result in ("SUCCESS", "NEUTRAL"):
+            checks["pass"] += 1
+        elif result in CHECK_FAILED:
+            checks["fail"] += 1
+        elif result != "SKIPPED":
+            checks["pending"] += 1
+    state = found.get("state")
+    return {
+        "repo": repo, "number": number, "title": found.get("title"),
+        "state": {"MERGED": "merged", "CLOSED": "closed"}.get(state, "draft" if found.get("isDraft") else "open") if state else None,
+        "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
+        "conflicts": {"CONFLICTING": True, "MERGEABLE": False}.get(found.get("mergeable")),
+        "branch": found.get("headRefName"), "author": (found.get("author") or {}).get("login"), "updated": found.get("updatedAt"),
+        "commits": (found.get("count") or {}).get("totalCount"),
+    }
+
+
+def github_look(token, wanted):
+    """Look up [(owner/name, number)] in one request: ({(repo, number): item}, a warning or None). An item is as
+    the computers report one, or {"failed": True, "error": why} when the key can't see it or it isn't there."""
+    repos = {}
+    for repo, number in wanted:
+        repos.setdefault(repo, []).append(number)
+    names, parts = list(repos), []
+    for i, repo in enumerate(names):
+        owner, name = repo.split("/", 1)
+        prs = " ".join(f"p{n}: pullRequest(number: {n}) {{ {GH_PR_FIELDS} }}" for n in repos[repo])
+        parts.append(f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {prs} }}")
+    data, errors = github_query(token, "query { " + " ".join(parts) + " }")
+    why, warn = {}, None
+    for e in errors if isinstance(errors, list) else []:
+        path = e.get("path") if isinstance(e, dict) else None
+        message = " ".join(str(e.get("message") or "").split())[:200] if isinstance(e, dict) else ""
+        if isinstance(path, list) and len(path) <= 2:
+            why[tuple(path)] = message
+        elif message:  # part of one couldn't be read (its checks, say): the rest still counts
+            warn = message
+    out = {}
+    for i, repo in enumerate(names):
+        got = data.get(f"r{i}")
+        for n in repos[repo]:
+            found = got.get(f"p{n}") if isinstance(got, dict) else None
+            if isinstance(found, dict) and found.get("state"):
+                out[(repo, n)] = github_item(repo, n, found)
+            elif not isinstance(got, dict):
+                out[(repo, n)] = {"failed": True, "error": f"The GitHub key can't see {repo}" + (f": {why[(f'r{i}',)]}" if why.get((f"r{i}",)) else ".")}
+            else:
+                out[(repo, n)] = {"failed": True, "error": why.get((f"r{i}", f"p{n}")) or "GitHub gave nothing for it."}
+    return out, warn
+
+
+def github_round(asked=False):
+    """One pass: look up every outstanding pull request that's due, in every room. Returns seconds until the next.
+    asked: someone wants a fresh look now, so the ones it couldn't see last time are tried again too."""
+    now = time.time()
+    with db() as conn:
+        token = github_token(conn)
+        if not token:
+            GITHUB.update(error=None, ok=None, warn=None)
+            return 300
+        rows = conn.execute("SELECT room_id, repo, number, checked, failed FROM room_prs WHERE removed IS NULL "
+                            "AND (state IS NULL OR state IN ('open', 'draft'))").fetchall()
+    every = GH_EVERY if len(rows) <= GH_LONG_LIST else GH_EVERY_LONG
+    due = {}
+    for r in rows:
+        try:
+            failed = json.loads(r["failed"]) if r["failed"] else {}
+        except ValueError:
+            failed = {}
+        missed = failed_at(failed, GH_NAME)  # one it couldn't see isn't asked for every time
+        if (now - missed >= PR_FAILED_FOR / 2 or asked) and (r["checked"] or 0) < now - every + 2:
+            due[(r["repo"], r["number"])] = True
+    wanted, changed = [k for k in due if re.fullmatch(r"[\w.-]+/[\w.-]+", k[0])], False
+    for start in range(0, len(wanted), GH_BATCH):
+        try:
+            found, warn = github_look(token, wanted[start:start + GH_BATCH])
+        except HTTPError as e:
+            GITHUB.update(error=e.message)
+            return 300 if e.status in (400, 429) else 60
+        GITHUB.update(error=None, ok=time.time(), warn=warn)
+        with db() as conn:
+            for (repo, number), item in found.items():
+                for row in conn.execute("SELECT * FROM room_prs WHERE repo = ? AND number = ? AND removed IS NULL", (repo, number)).fetchall():
+                    store_pr(conn, row, item, GH_NAME, time.time())
+        changed = True
+    if not wanted:
+        GITHUB.update(error=None, ok=GITHUB["ok"] or time.time())
+    if changed:
+        bump()
+    return every
+
+
+def github_loop():
+    asked = False
+    while True:
+        try:
+            pause = github_round(asked)
+        except Exception as e:  # never let the lookups die: say so on the page and try again
+            GITHUB.update(error=f"The lookup went wrong ({e.__class__.__name__}).")
+            print(f"github lookup: {e!r}", file=sys.stderr)
+            pause = 60
+        asked = GITHUB["wake"].wait(pause)
+        GITHUB["wake"].clear()
+
+
 def usual_repo(conn, room_id):
     """The repository most of the room's pull requests are in: where a bare number is taken to be."""
     row = conn.execute("SELECT repo FROM room_prs WHERE room_id = ? GROUP BY repo ORDER BY COUNT(*) DESC LIMIT 1", (room_id,)).fetchone()
@@ -1032,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
             self.conn.commit()
             if self.command in ("POST", "DELETE") or self.changed:
                 bump()  # wake anyone waiting for new messages, and browser pages waiting for any change
+            if self.command == "POST" and self.path.split("?")[0] in ("/prs", "/prs/refresh", "/prs/ready", "/pr", "/ui/github"):
+                GITHUB["wake"].set()  # a pull request was named or a fresh look asked for: look now
         super().send_response(code, message)
 
     def end_headers(self):
@@ -1265,6 +1479,29 @@ class Handler(BaseHTTPRequestHandler):
             if senders or done or added or steps or notes or files or answered or questions or tests or behind:
                 rooms.append(room)
         self.send_json({"since": timestamp(since), "until": timestamp(until), "user": ADMIN_USER, "rooms": rooms})
+
+    def github_state(self, conn):
+        """How the server's GitHub key stands. Never the key itself: only its last four characters."""
+        token = github_token(conn)
+        return {"set": bool(token), "hint": token[-4:] if token else None, "error": GITHUB["error"] if token else None,
+                "warn": GITHUB["warn"] if token else None, "checked": timestamp(GITHUB["ok"]) if token and GITHUB["ok"] else None}
+
+    def ui_set_github(self, conn):
+        """{"token": "..."}: keep a GitHub key, once GitHub has accepted it. The server then looks the pull requests
+        up itself. It's kept in the server's database and never sent back."""
+        self.require_session(conn)
+        token = str(self.read_json().get("token", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_]{20,400}", token):
+            raise HTTPError(400, "That doesn't look like a GitHub token. Paste the whole thing: it starts with github_pat_ or ghp_.")
+        data, errors = github_query(token, "query { viewer { login } }")
+        login = (data.get("viewer") or {}).get("login")
+        if not login:
+            why = " ".join(str(errors[0].get("message") or "").split())[:200] if errors and isinstance(errors[0], dict) else ""
+            raise HTTPError(400, "GitHub didn't accept the key" + (f": {why}" if why else "."))
+        conn.execute("INSERT INTO settings (key, value) VALUES ('github_token', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (token,))
+        GITHUB.update(error=None, ok=None, warn=None)
+        self.send_json({**self.github_state(conn), "login": login})
 
     def ui_order_rooms(self, conn):
         """{"ids": [...]}: the room list in the order the user dragged it into."""
@@ -1583,6 +1820,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.ui_search(conn)
             case ("POST", ["ui", "rooms"]):
                 self.ui_create_room(conn)
+            case ("GET", ["ui", "github"]):
+                self.require_session(conn)
+                self.send_json(self.github_state(conn))
+            case ("POST", ["ui", "github"]):
+                self.ui_set_github(conn)
+            case ("DELETE", ["ui", "github"]):
+                self.require_session(conn)
+                conn.execute("DELETE FROM settings WHERE key = 'github_token'")
+                GITHUB.update(error=None, ok=None, warn=None)
+                self.send_json(self.github_state(conn))
             case ("POST", ["ui", "order"]):
                 self.ui_order_rooms(conn)
             case ("POST", ["ui", "notifications", "dismiss"]):
@@ -1635,6 +1882,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
             case ("GET", ["prs", "due"]):
                 self.due_prs(conn, self.member(conn))
+            case ("POST", ["prs", "ready"]):
+                self.ready_pr(conn, self.member(conn))
             case ("POST", ["prs", "status"]):
                 self.report_prs(conn, self.member(conn))
             case ("DELETE", ["prs", owner, name, number]):
@@ -1869,33 +2118,65 @@ class Handler(BaseHTTPRequestHandler):
                             trouble[name] = f.get("why") if isinstance(f, dict) else None
                 except (ValueError, AttributeError):
                     pass
-            if r["state"] is None and r["source"] not in ("pr", "user"):
+            if r["state"] is None and r["source"] not in ("pr", "user") and not r["ready"]:
                 continue
             out.append({
                 "repo": r["repo"], "number": r["number"], "url": f"https://github.com/{r['repo']}/pull/{r['number']}",
                 "title": r["title"], "state": r["state"], **info,
                 "added_by": r["added_by"], "on": on.get((r["repo"], r["number"]), []),
+                "ready": timestamp(r["ready"]) if r["ready"] else None, "ready_by": r["ready_by"] if r["ready"] else None,
                 "checked": timestamp(r["checked"]) if r["checked"] else None, "checked_by": r["checked_by"],
                 "unreachable": bool(r["failed"] and r["failed"] != "{}") and (not r["checked"] or time.time() - r["checked"] > 3 * PR_CHECK_EVERY),
             })
         last = max((r["checked"] for r in rows if r["checked"] and r["state"] in ("open", "draft")), default=None)
-        self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone, "waiting": waiting, "trouble": trouble})
+        key = bool(github_token(conn))  # the server looks them up itself; the computers only if it can't
+        if not key:
+            trouble.pop(GH_NAME, None)  # the key has gone: what it couldn't see no longer matters
+        self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone, "waiting": waiting, "trouble": trouble,
+                        "github": {"on": key, "error": GITHUB["error"] if key else None, "warn": GITHUB["warn"] if key else None}})
 
-    def add_pr(self, conn, me):
-        """{"ref": URL | owner/name#123 | 123}: put a pull request on the list. A bare number is in the
-        repository most of the room's pull requests are in."""
-        self.writable(me)
-        ref = str(self.read_json().get("ref", "")).strip()
+    def pr_named(self, conn, me, ref):
+        """The pull requests a link, owner/name#123 or a bare number means: [(owner/name, number)]."""
+        ref = str(ref or "").strip()
         found = pr_refs(ref)
         if not found:
             m = re.fullmatch(r"(?:([\w.-]+/[\w.-]+)\s*)?#?(\d{1,9})", ref)
             if not m:
                 raise HTTPError(400, "Give the pull request as its GitHub link, owner/repo#123, or just its number.")
-            repo = m[1]
-            repo = repo or usual_repo(conn, me["room_id"])
+            repo = m[1] or usual_repo(conn, me["room_id"])
             if not repo:
-                raise HTTPError(400, "Which repository? Paste the pull request's GitHub link this first time.")
+                raise HTTPError(400, "Which repository? Give the pull request's GitHub link this first time.")
             found = [(repo, int(m[2]))]
+        return found
+
+    def ready_pr(self, conn, me):
+        """{"ref": ..., "ready": true | false}: a pull request is finished and waits for the user to merge it
+        (or isn't after all). A computer says so instead of merging; the user can move one either way."""
+        self.writable(me)
+        body = self.read_json()
+        ready, now, out = body.get("ready") is not False, time.time(), []
+        for repo, number in self.pr_named(conn, me, body.get("ref", "")):
+            where = (me["room_id"], repo, number)
+            if ready and not track_pr(conn, me["room_id"], repo, number, me["name"], "user" if me["human"] else "pr"):
+                raise HTTPError(409, f"The list is full ({MAX_ROOM_PRS} open pull requests).")
+            row = conn.execute("SELECT state, removed FROM room_prs WHERE room_id = ? AND repo = ? AND number = ?", where).fetchone()
+            if row is None:
+                raise HTTPError(404, f"{repo}#{number} isn't on this room's list.")
+            if ready and row["state"] in ("merged", "closed"):
+                raise HTTPError(409, f"{repo}#{number} is already {row['state']}.")
+            if ready and row["removed"]:
+                raise HTTPError(409, f"Your user took {repo}#{number} off the room's list, so it can't go in \"Ready to merge\". Tell them about it in a message instead.")
+            conn.execute("UPDATE room_prs SET ready = ?, ready_by = ?, leased = NULL, "
+                         "checked = CASE WHEN state IS NULL THEN NULL ELSE checked END WHERE room_id = ? AND repo = ? AND number = ?",
+                         (now if ready else None, me["name"] if ready else None, *where))
+            out.append(f"{repo}#{number}")
+        self.send_json({"ready" if ready else "not_ready": out})
+
+    def add_pr(self, conn, me):
+        """{"ref": URL | owner/name#123 | 123}: put a pull request on the list. A bare number is in the
+        repository most of the room's pull requests are in."""
+        self.writable(me)
+        found = self.pr_named(conn, me, self.read_json().get("ref", ""))
         for repo, number in found:
             if not track_pr(conn, me["room_id"], repo, number, me["name"], "user" if me["human"] else "pr"):
                 raise HTTPError(409, f"The list is full ({MAX_ROOM_PRS} open pull requests). Take some off first.")
@@ -1957,43 +2238,7 @@ class Handler(BaseHTTPRequestHandler):
                                (me["room_id"], str(item.get("repo")), item.get("number") if isinstance(item.get("number"), int) else -1)).fetchone()
             if row is None:
                 continue
-            where = (row["room_id"], row["repo"], row["number"])
-            try:
-                failed = json.loads(row["failed"]) if row["failed"] else {}
-            except ValueError:
-                failed = {}
-            if item.get("failed") or item.get("state") not in PR_STATES:
-                why = " ".join(str(item.get("error") or "").split())[:200] or None
-                failed[me["name"]] = {"at": now, "why": why}
-                # GitHub found the repository but no such pull request (a wrong number, or an issue's): it comes
-                # off the list by itself. Never one that has been seen open, and adding it by hand brings it back.
-                no_such = row["state"] is None and row["removed"] is None and PR_NO_SUCH in (why or "")
-                conn.execute("UPDATE room_prs SET failed = ?, leased = NULL, removed = COALESCE(removed, ?) "
-                             "WHERE room_id = ? AND repo = ? AND number = ?",
-                             (json.dumps(failed), now if no_such else None, *where))
-                continue
-            try:
-                old = json.loads(row["info"]) if row["info"] else {}
-            except ValueError:
-                old = {}
-            checks = item.get("checks") if isinstance(item.get("checks"), dict) else {}
-            count = lambda k: min(max(checks.get(k), 0), 999) if isinstance(checks.get(k), int) else 0
-            text = lambda k, n: " ".join(str(item.get(k) or "").split())[:n] or None
-            info = {
-                "checks": {"pass": count("pass"), "fail": count("fail"), "pending": count("pending")},
-                "review": item.get("review") if item.get("review") in ("approved", "changes_requested", "review_required") else None,
-                # GitHub often hasn't worked out whether it merges cleanly yet: keep what was last known
-                "conflicts": item["conflicts"] if isinstance(item.get("conflicts"), bool) else old.get("conflicts"),
-                "branch": text("branch", 120), "author": text("author", 60), "updated": text("updated", 40),
-                # an older chat_client.py doesn't count them: keep the last count
-                "commits": min(item["commits"], 99999) if isinstance(item.get("commits"), int) and item["commits"] >= 0 else old.get("commits"),
-            }
-            if item["state"] in ("merged", "closed"):  # when it came off the list (not for one that was never on it)
-                info["gone"] = old.get("gone") or (now if row["state"] in ("open", "draft") else None)
-            conn.execute("UPDATE room_prs SET state = ?, title = COALESCE(?, title), info = ?, checked = ?, checked_by = ?, "
-                         "leased = NULL, failed = NULL WHERE room_id = ? AND repo = ? AND number = ?",
-                         (item["state"], text("title", MAX_PR_TITLE), json.dumps(info), now, me["name"], *where))
-            took += 1
+            took += store_pr(conn, row, item, me["name"], now)
         self.send_json({"updated": took})
 
     def set_status(self, conn, me):
@@ -4787,6 +5032,13 @@ Every request needs the header:  Authorization: Bearer {key}
     and conflicts, and that's how it gets on it. A GitHub pull request link
     in a message of yours puts it on the list too. While "wait" runs it
     looks the list's pull requests up with your gh, so the list stays current.
+    DON'T MERGE a pull request yourself, even when it's finished, approved
+    and green: merges one after another make CI run on the main branch each
+    time and hold everything else up. When one is finished and ready to go
+    in, run "pr --ready" on its branch (or "pr --ready 123"): it goes in
+    your user's "Ready to merge" section and they merge it when it suits.
+    "pr --not-ready 123" takes it back out if it needs more work. Merge one
+    only when your user tells you to merge that particular pull request.
   * GOALS: your user can set a goal for the room and one for each computer.
     They're at the top of these instructions, in "goal" and "me", and each
     change arrives as a message with "kind": "goal". Work towards them; if a
@@ -4992,6 +5244,7 @@ def main():
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
     print(f"Chat server on http://{host}:{port}  (data in {DATA_DIR})", file=sys.stderr)
+    threading.Thread(target=github_loop, daemon=True).start()
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 

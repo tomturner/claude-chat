@@ -35,6 +35,8 @@ Then:
     python3 chat_client.py pr REF ["TITLE"]     or name it: 123, #123, repo#123 or its URL
     python3 chat_client.py pr --add REF ["TITLE"]   one more you're working on
     python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
+    python3 chat_client.py pr --ready [REF]     it's finished: put it in your user's "Ready to merge" section
+                                                (DON'T merge it yourself);  pr --not-ready [REF]  takes it back out
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID] [--topic NAME]   send a file, with an optional note
     python3 chat_client.py download ID [DEST]   save an attachment (default: its original name)
     python3 chat_client.py files                list the room's files, newest first (same name = new version)
@@ -100,6 +102,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: DON'T MERGE pull requests yourself any more. When one is finished run: pr --ready (this branch's) or pr --ready 123. Your user merges from their "Ready to merge" list.
 # new: task start ID = "this is the one I'm on right now" (shown to your user against it). Run it each time you start or switch task or job.
 # new: "❔ QUESTION" on your user's message = they want an answer: send --reply ID "..." (a 👍 isn't enough; it's shown against the question).
 # new: tasks and jobs have a priority (urgent/high/normal/low; do the most urgent first): task priority ID LEVEL. "OBE" = overtaken by events: no longer needed, stop.
@@ -700,6 +703,20 @@ def set_pr(rest):
     if rest[:1] == ["--remove"] and len(rest) == 2:
         prs = call("POST", "/pr", {"remove": rest[1]})["prs"]
         return "Removed. " + ("Still on: " + ", ".join(p["label"] for p in prs) if prs else "No pull requests left.")
+    if rest[:1] in (["--ready"], ["--not-ready"]):
+        ready, ref = rest[0] == "--ready", rest[1] if len(rest) > 1 else ""
+        if not ref or re.fullmatch(r"#?\d+", ref):  # gh knows which repository's, or which one this branch has
+            try:
+                out = subprocess.run([gh_command(), "pr", "view", *([ref.lstrip("#")] if ref else []), "--json", "url"], capture_output=True, text=True, timeout=30)
+                ref = (json.loads(out.stdout).get("url") if out.returncode == 0 else None) or ref
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        if not ref:
+            sys.exit("gh found no pull request for this branch. Name it: pr --ready 123  or  pr --ready URL")
+        done = call("POST", "/prs/ready", {"ref": ref, "ready": ready})
+        if ready:
+            return ", ".join(done["ready"]) + " is in your user's \"Ready to merge\" section. Don't merge it yourself: they will, or they'll tell you to."
+        return ", ".join(done["not_ready"]) + " is out of \"Ready to merge\"."
     add = rest[:1] == ["--add"]
     rest = rest[1:] if add else rest
     if rest:
