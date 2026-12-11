@@ -929,6 +929,8 @@ def github_look(token, wanted):
     for e in errors if isinstance(errors, list) else []:
         path = e.get("path") if isinstance(e, dict) else None
         message = " ".join(str(e.get("message") or "").split())[:200] if isinstance(e, dict) else ""
+        if message:
+            print(f"GitHub GraphQL error: path={path!r}; message={message}", file=sys.stderr)
         if isinstance(path, list) and len(path) <= 2:
             why[tuple(path)] = message
         elif message:  # part of one couldn't be read (its checks, say): the rest still counts
