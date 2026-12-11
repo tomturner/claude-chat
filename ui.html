@@ -977,7 +977,7 @@
         <li><b>Token name:</b> anything, e.g. "chat pull requests". <b>Expiration:</b> your choice (when it runs out, this page says so and you paste a new one).</li>
         <li><b>Resource owner:</b> whoever owns the repositories. For an organisation's, pick the organisation (an owner may have to approve the token before it works).</li>
         <li><b>Repository access:</b> "Only select repositories", and pick the ones whose pull requests you list here.</li>
-        <li><b>Permissions → Repository permissions</b>, set each of these to <b>Read-only</b>: <b>Pull requests</b>, <b>Commit statuses</b>, and <b>Checks</b> and <b>Actions</b> if they're offered (those are what show passing and failing checks). "Metadata" is added by itself. Leave everything else at "No access".</li>
+        <li><b>Permissions → Repository permissions</b>, set each of these to <b>Read-only</b>: <b>Pull requests</b>, <b>Contents</b>, <b>Commit statuses</b>, and <b>Checks</b> and <b>Actions</b> if they're offered. (Contents and the two after it are what show passing and failing checks: they hang off the pull request's last commit, which GitHub counts as contents.) "Metadata" is added by itself. Leave everything else at "No access".</li>
         <li>Press <b>Generate token</b>, copy it (it starts with <code>github_pat_</code> and is shown once), and paste it below.</li>
       </ol>
       <div class="muted">If the organisation doesn't allow fine-grained tokens, a classic token with the <code>repo</code> scope works too, but that one can also write, so prefer the fine-grained kind.</div>

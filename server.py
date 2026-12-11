@@ -931,10 +931,29 @@ def github_rest_pages(token, path, key):
     raise ValueError("GitHub REST collection exceeds page limit")
 
 
+GH_REST_SETTLED = 600  # seconds a commit's finished checks are trusted before asking again (a re-run changes them)
+GH_REST_RUNNING = 60  # the same while some are still running
+GH_REST_SEEN = {}  # (repo, sha) -> (when, nodes): several requests a look, and GitHub allows 5,000 an hour
+
+
 def github_rest_checks(token, repo, sha):
-    """Fallback: Actions jobs and legacy commit statuses, not external check runs."""
+    """Fallback: Actions jobs and legacy commit statuses, not external check runs. Remembered for a while, so
+    a list of pull requests looked at every 30 seconds stays well inside GitHub's hourly limit."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", sha or ""):
         raise ValueError("Missing commit SHA")
+    seen = GH_REST_SEEN.get((repo, sha))
+    if seen:
+        running = any(n.get("state") == "PENDING" or ("status" in n and n["status"] != "COMPLETED") for n in seen[1])
+        if time.time() - seen[0] < (GH_REST_RUNNING if running or not seen[1] else GH_REST_SETTLED):
+            return seen[1]
+    nodes = github_rest_fetch(token, repo, sha)
+    if len(GH_REST_SEEN) > 2000:
+        GH_REST_SEEN.clear()
+    GH_REST_SEEN[(repo, sha)] = (time.time(), nodes)
+    return nodes
+
+
+def github_rest_fetch(token, repo, sha):
     prefix = "/repos/" + repo
     nodes = []
     for run in github_rest_pages(token, prefix + "/actions/runs?head_sha=" + sha, "workflow_runs"):
