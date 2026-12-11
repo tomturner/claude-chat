@@ -3966,6 +3966,10 @@ function renderPrs() {
       t.textContent = name === 'GitHub key' && why ? `⚠ ${why}` : `⚠ ${name} couldn't look them up` + (why ? `: ${why}` : '.'); fresh.appendChild(t);
     }
     if (gh.error) { const t = document.createElement('div'); t.className = 'stale'; t.textContent = `⚠ The GitHub key isn't working: ${gh.error}`; fresh.appendChild(t); }
+    else if (gh.warn === 'Using Actions and commit statuses; external check runs may be missing.') {
+      const t = document.createElement('div'); t.className = 'muted';
+      t.textContent = 'Using GitHub Actions and commit statuses. External checks may not be included.'; fresh.appendChild(t);
+    }
     else if (gh.warn) { const t = document.createElement('div'); t.className = 'stale'; t.textContent = `⚠ The GitHub key can't read everything (checks may be missing): ${gh.warn}`; fresh.appendChild(t); }
     const k = document.createElement('div'); k.className = 'keyline';
     k.append(gh.on ? 'Looked up by this server with your GitHub key. ' : 'Looked up by your computers, with their gh. ');
