@@ -852,7 +852,7 @@ GH_NAME = "GitHub key"  # who looked, as the page shows it
 GITHUB = {"wake": threading.Event(), "error": None, "ok": None, "warn": None, "until": 0}
 GH_PR_FIELDS = ("number title state isDraft reviewDecision mergeable updatedAt headRefName author { login } "
                 "count: commits { totalCount } "
-                "last: commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename "
+                "last: commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename "
                 "... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }")
 CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
@@ -913,6 +913,46 @@ def github_item(repo, number, found):
     }
 
 
+def github_rest_pages(token, path, key):
+    """Read a bounded REST collection; fail rather than silently truncate."""
+    for page in range(1, 11):
+        sep = "&" if "?" in path else "?"
+        req = urllib.request.Request(GITHUB_API + path + f"{sep}per_page=100&page={page}", headers={
+            "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+            "User-Agent": "chat-server"})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            data = json.loads(res.read())
+        rows = data[key] if key else data
+        if not isinstance(rows, list):
+            raise ValueError("Unexpected GitHub REST response")
+        yield from rows
+        if len(rows) < 100:
+            return
+    raise ValueError("GitHub REST collection exceeds page limit")
+
+
+def github_rest_checks(token, repo, sha):
+    """Fallback: Actions jobs and legacy commit statuses, not external check runs."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", sha or ""):
+        raise ValueError("Missing commit SHA")
+    prefix = "/repos/" + repo
+    nodes = []
+    for run in github_rest_pages(token, prefix + "/actions/runs?head_sha=" + sha, "workflow_runs"):
+        if run.get("head_sha") != sha:
+            continue
+        for job in github_rest_pages(token, prefix + f"/actions/runs/{int(run['id'])}/jobs", "jobs"):
+            nodes.append({"status": str(job.get("status") or "").upper(),
+                          "conclusion": str(job.get("conclusion") or "").upper()})
+    seen = set()
+    for status in github_rest_pages(token, prefix + "/commits/" + sha + "/statuses", None):
+        context = status.get("context")
+        if context in seen:
+            continue
+        seen.add(context)
+        nodes.append({"__typename": "StatusContext", "state": str(status.get("state") or "").upper()})
+    return nodes
+
+
 def github_look(token, wanted):
     """Look up [(owner/name, number)] in one request: ({(repo, number): item}, a warning or None). An item is as
     the computers report one, or {"failed": True, "error": why} when the key can't see it or it isn't there."""
@@ -926,10 +966,17 @@ def github_look(token, wanted):
         parts.append(f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ {prs} }}")
     data, errors = github_query(token, "query { " + " ".join(parts) + " }")
     why, warn = {}, None
+    fallback = set()
+    logged = set()
     for e in errors if isinstance(errors, list) else []:
         path = e.get("path") if isinstance(e, dict) else None
         message = " ".join(str(e.get("message") or "").split())[:200] if isinstance(e, dict) else ""
-        if message:
+        if isinstance(path, list) and len(path) > 2 and "statusCheckRollup" in path:
+            fallback.add(tuple(path[:2]))
+            continue
+        signature = (tuple(str(p) for p in path[2:] if not isinstance(p, int)) if isinstance(path, list) else (), message)
+        if message and signature not in logged:
+            logged.add(signature)
             print(f"GitHub GraphQL error: path={path!r}; message={message}", file=sys.stderr)
         if isinstance(path, list) and len(path) <= 2:
             why[tuple(path)] = message
@@ -941,6 +988,15 @@ def github_look(token, wanted):
         for n in repos[repo]:
             found = got.get(f"p{n}") if isinstance(got, dict) else None
             if isinstance(found, dict) and found.get("state"):
+                if (f"r{i}", f"p{n}") in fallback:
+                    last = ((found.get("last") or {}).get("nodes") or [{}])[0] or {}
+                    commit = last.get("commit") or {}
+                    try:
+                        nodes = github_rest_checks(token, repo, commit.get("oid"))
+                        commit["statusCheckRollup"] = {"contexts": {"nodes": nodes}}
+                        warn = warn or "Using Actions and commit statuses; external check runs may be missing."
+                    except (OSError, ValueError, KeyError, TypeError) as e:
+                        warn = f"REST check lookup failed ({e.__class__.__name__}); checks may be missing."
                 out[(repo, n)] = github_item(repo, n, found)
             elif not isinstance(got, dict):
                 out[(repo, n)] = {"failed": True, "error": f"The GitHub key can't see {repo}" + (f": {why[(f'r{i}',)]}" if why.get((f"r{i}",)) else ".")}
