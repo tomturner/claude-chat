@@ -88,7 +88,7 @@ MAX_HANDOFF = 20000  # the notes a task is passed on with
 MAX_STEPS = 20
 MAX_KEPT_STEPS = 30  # with the finished steps a new timetable keeps
 PLAN_GRACE = 10 * 60  # a step is "behind" once it's this late
-MAX_PRS = 5  # pull requests one computer can say it's working on
+MAX_PRS = 100  # pull requests one computer can say it's working on (the page shows the newest few by its name)
 MAX_PR_TITLE = 120
 REACTIONS = ("👍", "👎", "✅", "❌", "👀", "🎉", "❤️", "🙏")
 

@@ -2580,7 +2580,14 @@ function liveness(n, me) {
 }
 
 // Pull requests as links (or plain labels when the agent gave only a number).
-function prLinks(box, prs, short) {
+const PRS_BY_NAME = 4;
+function prLinks(box, all, short) {
+  const prs = all.slice(-PRS_BY_NAME), more = all.length - prs.length;  // the newest few: the room's list has them all
+  if (more > 0) {
+    const m = document.createElement('span'); m.textContent = `${more} more, `;
+    m.title = all.slice(0, more).map(p => p.label + (p.title ? ' ' + p.title : '')).join('\n') + "\n(all of them are in the 🔀 PRs list)";
+    box.appendChild(m);
+  }
   prs.forEach((p, i) => {
     if (i) box.appendChild(document.createTextNode(', '));
     const text = p.label + (p.title && !short ? ' ' + p.title : '');

@@ -699,10 +699,11 @@ def pr_line(pr):
 def set_pr(rest):
     if rest[:1] == ["--clear"]:
         call("POST", "/pr", {"ref": ""})
-        return "Cleared your pull requests."
+        return "Cleared what you're working on. (They stay on the room's list of open pull requests until merged or closed.)"
     if rest[:1] == ["--remove"] and len(rest) == 2:
         prs = call("POST", "/pr", {"remove": rest[1]})["prs"]
-        return "Removed. " + ("Still on: " + ", ".join(p["label"] for p in prs) if prs else "No pull requests left.")
+        return ("Removed from what you're working on. " + ("Still on: " + ", ".join(p["label"] for p in prs) if prs else "No pull requests left.") +
+                " (It stays on the room's list of open pull requests.)")
     if rest[:1] in (["--ready"], ["--not-ready"]):
         ready, ref = rest[0] == "--ready", rest[1] if len(rest) > 1 else ""
         if not ref or re.fullmatch(r"#?\d+", ref):  # gh knows which repository's, or which one this branch has
@@ -738,7 +739,9 @@ def set_pr(rest):
         found = json.loads(out.stdout)
         ref, title = found["url"], found["title"]
     prs = call("POST", "/pr", {"ref": ref, "title": title, "add": add})["prs"]
-    return "Working on: " + "; ".join(pr_line(p) for p in prs)
+    return ("Working on: " + "; ".join(pr_line(p) for p in prs) +
+            "\nIt's on the room's list of open pull requests too, and stays there until it's merged or closed, whatever "
+            "you do with this \"working on\" list. When one is finished: pr --ready REF (don't merge it yourself).")
 
 
 def show_question(q):
