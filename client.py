@@ -89,7 +89,8 @@ Two sessions in one folder (two Claude Codes, or a Claude and a Codex) each need
                                                 so its own room, name and unread messages. --profile goes straight
                                                 after chat_client.py, in EVERY command (or set CHAT_PROFILE=NAME).
                                                 join/connect refuse to replace a working connection: use a profile,
-                                                or --replace if it's your own old one.  profiles  lists them
+                                                or --replace if it's your own old one.  profiles  lists them;
+                                                --profile default  means the folder's main connection
 
 Claude Code hooks (run in your project folder; writes .claude/settings.local.json there):
     python3 chat_client.py install-hook         hand you new messages whenever you finish a step or your user
@@ -184,6 +185,8 @@ SESSION_KEPT = 30 * 86400
 def set_profile(name):
     global PROFILE, CONFIG, PRS_FILE
     name = str(name or "").strip()
+    if name == "default":  # the folder's main connection, said out loud
+        name = ""
     if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", name):
         sys.exit("A profile name is letters, digits, - and _ (up to 40), e.g. --profile studio2")
     PROFILE = name
@@ -388,7 +391,7 @@ def update_in_background():
     try:
         UPDATING_FILE.touch()
         flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
-        subprocess.Popen([sys.executable, str(SELF), "update", "--background"], stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, str(SELF), *profile_flag().split(), "update", "--background"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
     except Exception:
         pass
@@ -1004,43 +1007,80 @@ def is_chat_client(data):
     return tool in ("Bash", "Monitor") and Path(__file__).name in json.dumps(args)
 
 
-RUNS_ME = re.compile(r"python[\w.]*[\"']?\s+(?:-\S+\s+)*[\"']?\S*" + re.escape(Path(__file__).name) + r"[\"']?(?=\s|$)")
-NAMES_PROFILE = re.compile(r"(?:--profile[ =]|CHAT_PROFILE=)[\"']?([A-Za-z0-9][A-Za-z0-9_-]{0,39})")
+RUNS_ME = re.compile(r"(?:(CHAT_PROFILE)=[\"']?([A-Za-z0-9_-]+)[\"']?\s+(?:\w+=\S*\s+)*)?python[\w.]*[\"']?\s+(?:-\S+\s+)*"
+                     r"[\"']?([^\s\"';|&]*" + re.escape(Path(__file__).name) + r")[\"']?"
+                     r"(?:\s+--profile[ =][\"']?([A-Za-z0-9_-]+))?(?=[\s\"';|&)]|$)")
+CD = re.compile(r"(?:^|[;&|(]\s*)cd\s+[\"']?([^\s\"';|&)]+)")
+
+
+def own_runs(command, cwd):
+    """The profiles named by the runs of THIS script in a shell command ("" = none named), or [] if it runs none.
+    Only what main() itself would take counts: --profile straight after the script, or CHAT_PROFILE= in front.
+    A copy of the client in another folder, or "--profile" inside a message's text, is not this session's."""
+    found = []
+    for m in RUNS_ME.finditer(command):
+        base = Path(cwd or os.getcwd())
+        for cd in CD.finditer(command[:m.start()]):
+            base = (base / os.path.expanduser(cd[1]))
+        try:
+            if (base / os.path.expanduser(m[3])).resolve() != SELF:
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        found.append(m[4] or m[2] or "")
+    return found
 
 
 def session_profile(data, event):
     """Work out which connection the session this hook is running for uses, and switch to it. The hooks are per
     folder, so every session in it runs them; each session is told apart by its id, and which profile it uses is
-    learnt from the chat_client.py commands it runs. False = it can't be told, so the hook must do nothing (it
-    would otherwise read another session's messages). May print a refusal for a command that forgot its profile."""
+    learnt from the chat_client.py commands it runs. False = it can't be told, so the hook must not read any
+    connection (it would be reading another session's messages). May print a refusal or a note instead."""
     if PROFILE:  # CHAT_PROFILE in the session's environment: nothing to work out
         return True
     sid = str(data.get("session_id") or "")
     known = sessions().get(sid) if sid else None
-    mine = known[0] if isinstance(known, list) and known else None
+    mine = known[0] if isinstance(known, list) and known and known[0] != "?" else None
     args = data.get("tool_input") or {}
     command = str(args.get("command") or "") if event == "tool" and data.get("tool_name") in ("Bash", "Monitor") else ""
-    if sid and command and RUNS_ME.search(command):
-        named = NAMES_PROFILE.search(command)
-        if named:
-            if named[1] != mine:
-                remember_session(sid, named[1])
-            mine = named[1]
+    runs = own_runs(command, data.get("cwd")) if sid and command else []
+    if runs:
+        name = runs[-1]
+        if name == "default" or (name and SELF.with_name(f"chat_client.{name}.json").exists()):
+            name = "" if name == "default" else name
+            if name != mine:
+                remember_session(sid, name)
+            mine = name
+        elif name:
+            pass  # a profile with no connection yet (it's joining now): learnt from its next command
         elif mine:
-            # This session has a profile and left it off: the command would run as the folder's default connection,
-            # which is another session's.
+            # This session has a profile and left it off: the command would run as the folder's default
+            # connection, which is another session's.
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": (
                     f"This session's chat connection is the profile '{mine}', and that command leaves it out, so it "
                     f"would run as another session's connection. Put --profile {mine} straight after "
-                    f"{Path(__file__).name} and run it again, e.g. python3 {Path(__file__).name} --profile {mine} wait")}}))
+                    f"{Path(__file__).name} and run it again, e.g. python3 {Path(__file__).name} --profile {mine} wait"
+                    f"  (If you really mean the folder's main connection, say so with --profile default.)")}}))
             return False
         elif mine is None:
             remember_session(sid, "")
             mine = ""
     if mine is None and other_profiles():
-        return False  # several sessions share this folder and this one hasn't said which it is yet
+        # Several sessions share this folder and this one hasn't said which it is. Say so once, where it reads it.
+        if sid and known is None and event in ("stop", "prompt") and not data.get("stop_hook_active"):
+            remember_session(sid, "?")
+            has_default = SELF.with_name("chat_client.json").exists()
+            names = (["the main one (no --profile)"] if has_default else []) + [f"--profile {n}" for n in other_profiles()]
+            text = (f"More than one session uses the chat client in this folder, each with its own connection: "
+                    f"{'; '.join(names)}. This session hasn't used any yet, so it is getting no chat messages. If one "
+                    f"of them is yours, start listening with it as a background command: python3 {SELF} [--profile NAME] "
+                    f"wait   (to see who a connection is: python3 {SELF} [--profile NAME] me). To join a room as a new "
+                    f"computer, pick a new NAME and use --profile NAME with join. If this session has nothing to do "
+                    f"with the chat room, ignore this.")
+            print(json.dumps({"decision": "block", "reason": text}) if event == "stop" else text)
+        return False
     if mine:
         set_profile(mine)
         load_config()
