@@ -35,6 +35,10 @@ Then:
     python3 chat_client.py pr REF ["TITLE"]     or name it: 123, #123, repo#123 or its URL
     python3 chat_client.py pr --add REF ["TITLE"]   one more you're working on
     python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
+    python3 chat_client.py prs                  the room's open pull requests as GitHub has them: draft or ready, which
+                                                checks fail, who's on each, which are "Ready to merge", what just merged
+    python3 chat_client.py pr --merging REF     your user told you to merge it: claim it first (refused if another
+                                                computer is already merging it: then don't);  --release  gives it up
     python3 chat_client.py pr --ready [REF]     it's finished: put it in your user's "Ready to merge" section
                                                 (DON'T merge it yourself);  pr --not-ready [REF]  takes it back out
     python3 chat_client.py upload FILE [-m TEXT] [--reply ID] [--topic NAME]   send a file, with an optional note
@@ -46,7 +50,8 @@ Then:
     python3 chat_client.py me                   who am I, who else is here and when they were last seen
     python3 chat_client.py search WORDS         find messages and files in this room containing WORDS
     python3 chat_client.py goal                 the room's goal and yours (your user sets them)
-    python3 chat_client.py tasks [--all]        the room's task list (--all: with recently finished ones)
+    python3 chat_client.py tasks [--all]        every task and job in the room, whoever has it, with each one's pull
+                                                request and whether it's merged (--all: with recently finished ones)
     python3 chat_client.py task add "TEXT" [--for NAME] [--priority high]   add a task, optionally giving it to someone
     python3 chat_client.py task claim ID        take a task before you start it (sets your status)
     python3 chat_client.py task done ID [NOTE]  mark it finished
@@ -57,7 +62,8 @@ Then:
     python3 chat_client.py task retest ID       fixed after it failed a test: back to your user to try again
     python3 chat_client.py task pass ID NAME --file notes.md   hand your task to another computer, with notes
     python3 chat_client.py job MSGID            make a message into a job (when your user says "make this a job")
-    python3 chat_client.py task done ID "WHAT YOU CHANGED, HOW YOU TESTED IT"   sign a job off: your user then checks it
+    python3 chat_client.py task done ID "WHAT YOU CHANGED, HOW YOU TESTED IT" [--pr 123]   sign a job off: your user
+                                                then checks it. Name its pull request (--pr, or "PR #123" in the text)
     python3 chat_client.py task note ID "TEXT"  say where a job has got to, or that you're stuck
     python3 chat_client.py task start ID        the task or job you're working on right now (run it each time you switch)
     python3 chat_client.py task priority ID LEVEL   urgent, high, normal or low (when your user tells you to)
@@ -85,6 +91,10 @@ Claude Code hooks (run in your project folder; writes .claude/settings.local.jso
     python3 chat_client.py uninstall-hook       take them out again
 
 Ask your user something (they see it pinned in the chat room until they answer):
+    python3 chat_client.py answering ID         "I'm answering this one": say it BEFORE looking into a question from
+                                                your user that several computers got. Refused if another has it:
+                                                then leave it.  answering ID --release  gives it up
+    python3 chat_client.py send --ask "@NAME QUESTION"   a question for another computer: it's reminded until it replies
     python3 chat_client.py ask "QUESTION" [--options "A,B,C"] [--wait SECONDS] [--topic NAME]
                                                 post it and wait for the answer (default 100 seconds; 0 = don't wait)
     python3 chat_client.py answer ID [--wait SECONDS]
@@ -102,6 +112,9 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: ONE ANSWERER: a question from your user that several of you got is marked "run answering ID first". Run it before looking into it; if another has it, leave it. Before merging: pr --merging REF.
+# new: send --ask "@pc QUESTION" = a question to another computer that it's reminded about until it replies.
+# new: prs = every open pull request's live state (checks by name, ready to merge, merged); tasks now lists EVERY job in the room, so look before you ask or answer.
 # new: DON'T MERGE pull requests yourself any more. When one is finished run: pr --ready (this branch's) or pr --ready 123. Your user merges from their "Ready to merge" list.
 # new: task start ID = "this is the one I'm on right now" (shown to your user against it). Run it each time you start or switch task or job.
 # new: "❔ QUESTION" on your user's message = they want an answer: send --reply ID "..." (a 👍 isn't enough; it's shown against the question).
@@ -348,7 +361,7 @@ CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED",
 
 def pr_report(repo, number, found):
     """What gh said about a pull request, as the server wants it."""
-    checks = {"pass": 0, "fail": 0, "pending": 0}
+    checks, failing, running = {"pass": 0, "fail": 0, "pending": 0}, [], []
     for c in found.get("statusCheckRollup") or []:
         if c.get("__typename") == "StatusContext" or "state" in c:
             result = c.get("state") or "PENDING"
@@ -356,14 +369,18 @@ def pr_report(repo, number, found):
             result = "PENDING"
         else:
             result = c.get("conclusion") or "PENDING"
+        name = str(c.get("name") or c.get("context") or "")
         if result in ("SUCCESS", "NEUTRAL"):
             checks["pass"] += 1
         elif result in CHECK_FAILED:
             checks["fail"] += 1
+            failing.append(name)
         elif result != "SKIPPED":
             checks["pending"] += 1
+            running.append(name)
     state = found.get("state")
     return {
+        "failing": [n for n in dict.fromkeys(failing) if n][:12], "running": [n for n in dict.fromkeys(running) if n][:12],
         "repo": repo, "number": number, "title": found.get("title"),
         "state": {"MERGED": "merged", "CLOSED": "closed"}.get(state, "draft" if found.get("isDraft") else "open") if state else None,
         "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
@@ -496,8 +513,16 @@ def show(messages, receipts=False):
                                     else "waiting for an answer") + ")"
         if m.get("answer_to"):
             kind = f" (answer to question {m['answer_to']['id']}: {m['answer_to']['question']!r})"
-        if m.get("asked"):
+        if m.get("leave_to"):
+            kind += (f" (✋ {m['leave_to']} is answering this one: leave it to them, don't look into it or reply "
+                     "unless you disagree with their answer)")
+        elif m.get("claim_first"):
+            kind += (f" (❔ several computers got this: BEFORE you look into it run  answering {m['id']}  - "
+                     "if another has it, leave it)")
+        elif m.get("asked"):
             kind += " (❔ QUESTION for you: answer it with --reply)" if m.get("answer_needed") else " (❔ question, answered)"
+        if m.get("yours_to_answer"):
+            kind += " (✋ YOU are the one answering this: the other computers are leaving it to you. Reply with --reply)"
         kind += KINDS.get(m.get("kind"), "")
         if m.get("format") == "html":
             kind += " (html)"
@@ -529,6 +554,7 @@ def show(messages, receipts=False):
 
 KINDS = {
     "goal": " (GOAL from your user)",
+    "answering": " (another computer is answering that one: leave it to them)",
     "pause": " (PAUSE: stop and wait until you're resumed)",
     "resume": " (RESUME: carry on)",
     "handover-request": " (HANDOVER REQUEST)",
@@ -541,7 +567,7 @@ KINDS = {
     "catchup-request": " (CATCH-UP REQUEST from your user)",
     "handoff-request": " (HAND-OFF REQUEST: pass your task on, with notes)",
     "handoff": " (HAND-OFF: a task passed on, with notes)",
-    "reminder": " (REMINDER: acknowledge your user's message)",
+    "reminder": " (REMINDER: this is still waiting for you)",
     "redirect": " (REDIRECT: a stand-in for a computer while it's offline)",
     "rename": " (RENAME: a computer has a new name)",
     "topic": " (TOPIC: a separate conversation in this room)",
@@ -580,10 +606,15 @@ def show_tasks(tasks, me=None):
                 who += f'  (JOB: sign it off with  task done {t["id"]} "what you changed, how you tested it")'
             if job.get("latest") and not t.get("for_user"):
                 who += f"  latest: {job['latest']}"
+        if t.get("outside") and t["state"] != "done":
+            who = who.replace("free: claim it with  task claim " + str(t["id"]), "free") + "  (in a topic you're not in: to read, not to take)"
+        for p in t.get("prs") or []:
+            who += f"  [PR #{p['number']}: {'READY TO MERGE' if p.get('ready') and p.get('state') in ('open', 'draft') else p.get('state') or 'not looked up'}]"
         mark = "x" if t["state"] == "done" else "?" if t.get("for_user") else ">" if t["owner"] else " "
         level = t.get("priority", "normal")
         level = f"[{level.upper()}] " if level != "normal" and t["state"] != "done" else ""
-        print(f"[{mark}] {t['id']}. {level}{'📌 ' if job else ''}{t['text']}  - {who}")
+        where = f"# {t['topic_name']}: " if t.get("topic_name") else ""
+        print(f"[{mark}] {t['id']}. {level}{'📌 ' if job else ''}{where}{t['text']}  - {who}")
 
 
 def ago(stamp):
@@ -704,6 +735,20 @@ def set_pr(rest):
         prs = call("POST", "/pr", {"remove": rest[1]})["prs"]
         return ("Removed from what you're working on. " + ("Still on: " + ", ".join(p["label"] for p in prs) if prs else "No pull requests left.") +
                 " (It stays on the room's list of open pull requests.)")
+    if rest[:1] == ["--merging"] and len(rest) >= 2:
+        release = "--release" in rest
+        ref = next(r for r in rest[1:] if r != "--release")
+        if re.fullmatch(r"#?\d+", ref):
+            try:
+                out = subprocess.run([gh_command(), "pr", "view", ref.lstrip("#"), "--json", "url"], capture_output=True, text=True, timeout=30)
+                ref = (json.loads(out.stdout).get("url") if out.returncode == 0 else None) or ref
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        done = call("POST", "/prs/doing", {"ref": ref, "what": "merging", "release": release})
+        if release:
+            return ", ".join(done["released"]) + " is free again: you're no longer down as merging it."
+        return (", ".join(done["doing"]) + " is yours to merge for the next 15 minutes; the other computers are refused. "
+                "Merge it only because your user told you to merge this one.")
     if rest[:1] in (["--ready"], ["--not-ready"]):
         ready, ref = rest[0] == "--ready", rest[1] if len(rest) > 1 else ""
         if not ref or re.fullmatch(r"#?\d+", ref):  # gh knows which repository's, or which one this branch has
@@ -715,6 +760,8 @@ def set_pr(rest):
         if not ref:
             sys.exit("gh found no pull request for this branch. Name it: pr --ready 123  or  pr --ready URL")
         done = call("POST", "/prs/ready", {"ref": ref, "ready": ready})
+        if ready and done.get("already"):
+            return ", ".join(done["already"]) + " was already in \"Ready to merge\": nothing more to do."
         if ready:
             return ", ".join(done["ready"]) + " is in your user's \"Ready to merge\" section. Don't merge it yourself: they will, or they'll tell you to."
         return ", ".join(done["not_ready"]) + " is out of \"Ready to merge\"."
@@ -742,6 +789,46 @@ def set_pr(rest):
     return ("Working on: " + "; ".join(pr_line(p) for p in prs) +
             "\nIt's on the room's list of open pull requests too, and stays there until it's merged or closed, whatever "
             "you do with this \"working on\" list. When one is finished: pr --ready REF (don't merge it yourself).")
+
+
+def show_prs(data):
+    """The room's pull requests as the page shows them, so nobody has to ask "is it green?" or "did it merge?"."""
+    def line(p):
+        c = p.get("checks") or {}
+        checks = ("checks not known" if not p.get("state") else
+                  f"{c.get('fail', 0)} FAILING" + (f" ({', '.join(p['failing'])})" if p.get("failing") else "") if c.get("fail") else
+                  f"{c.get('pending', 0)} running" + (f" ({', '.join(p['running'])})" if p.get("running") else "") if c.get("pending") else
+                  "all checks passed" if c.get("pass") else "no checks")
+        bits = [p.get("state") or "not looked up yet", checks]
+        if p.get("conflicts"):
+            bits.append("CONFLICTS")
+        if p.get("review"):
+            bits.append(p["review"].replace("_", " "))
+        if p.get("doing"):
+            bits.append(f"🔒 {p['doing']['by']} is {p['doing'].get('what') or 'on it'} (don't do it too)")
+        if p.get("on"):
+            bits.append("on it: " + ", ".join(p["on"]))
+        if p.get("jobs"):
+            bits.append("job " + ", ".join(str(j) for j in p["jobs"]))
+        return f"  #{p['number']} {p.get('title') or ''}\n      {' · '.join(bits)}"
+    prs = data.get("prs", [])
+    ready = [p for p in prs if p.get("ready")]
+    rest = [p for p in prs if not p.get("ready")]
+    for title, group in (('READY TO MERGE (finished; your user merges these, or tells you to)', ready),
+                         ("OPEN", [p for p in rest if p.get("state") == "open"]),
+                         ("DRAFT", [p for p in rest if p.get("state") == "draft"]),
+                         ("NOT LOOKED UP YET", [p for p in rest if not p.get("state")])):
+        if group:
+            print(f"{title}: {len(group)}")
+            for p in group:
+                print(line(p) + (f"\n      marked ready by {p['ready_by']} {ago(p['ready'])}" if p.get("ready") else ""))
+    if data.get("recent"):
+        print("MERGED OR CLOSED IN THE LAST WEEK: " + ", ".join(
+            f"#{p['number']} {p['state']} {ago(p['gone'])}" for p in data["recent"]))
+    if not prs and not data.get("recent"):
+        print("No pull requests on the room's list.")
+    elif data.get("checked"):
+        print(f"(as of {ago(data['checked'])})")
 
 
 def show_question(q):
@@ -777,11 +864,11 @@ def report(q):
 def ack_footer(messages):
     """A line asking for a 👍 on each of your user's messages that hasn't had one (or a reply) yet."""
     ids = [str(m["id"]) for m in messages if m.get("ack") and not m.get("answer_needed")]
-    asked = [str(m["id"]) for m in messages if m.get("answer_needed")]
+    asked = [str(m["id"]) for m in messages if m.get("answer_needed") and not m.get("claim_first")]
     script = f"python3 {Path(__file__).resolve()}"
     out = ""
     if asked:
-        out = ("\nYour user asked you " + ("these questions" if len(asked) > 1 else "a question") + ". Answer "
+        out = ("\nYou've been asked " + ("these questions" if len(asked) > 1 else "a question") + ". Answer "
                + ("each" if len(asked) > 1 else "it") + " with a reply to it, so the answer shows against the question: "
                + "; ".join(f'{script} send --reply {i} "..."' for i in asked) + ". A 👍 isn't an answer.")
     if not ids:
@@ -1150,6 +1237,8 @@ def main(args):
             print("Nobody has a timetable up.")
         for name, sm in plans.items():
             show_plan(sm, name)
+    elif cmd == "prs":
+        show_prs(call("GET", "/prs"))
     elif cmd == "pr":
         print(set_pr(rest))
     elif cmd == "status":
@@ -1187,7 +1276,8 @@ def main(args):
         extra = {"reply_to": reply} if reply else {}
         if topic:
             extra["topic"] = topic
-        for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True)), ("--not-question", ("question", False))):
+        for flag, field in (("--html", ("format", "html")), ("--handover", ("handover", True)), ("--not-question", ("question", False)),
+                            ("--ask", ("ask", True))):
             if flag in rest:
                 rest.remove(flag)
                 extra[field[0]] = field[1]
@@ -1196,6 +1286,8 @@ def main(args):
         print({k: v for k, v in sent.items() if k not in ("hint", "note")})
         if sent.get("note"):
             print(f"({sent['note']})")
+        if sent.get("asked"):
+            print("(Flagged as a question: they're reminded until they reply to it.)")
         if sent.get("hint"):
             print(f"\n!! {sent['hint'].replace('edit ID', 'edit ' + str(sent['id']))}\n")
         if sent.get("topic") and sent["topic"] != "General":
@@ -1232,6 +1324,12 @@ def main(args):
         print(call("POST", f"/messages/{rest[0]}/edit", {"text": text}))
     elif cmd == "delete" and rest:
         print(call("DELETE", f"/messages/{rest[0]}"))
+    elif cmd == "answering" and rest:
+        release = "--release" in rest
+        mid = next((r for r in rest if r != "--release"), "")
+        r = call("POST", f"/messages/{mid}/answering", {"release": release})
+        print(f"Given up: message {mid} is free for another computer to answer." if release else
+              f"Message {mid} is yours to answer; the other computers are told to leave it. {r.get('note', '')}")
     elif cmd == "ask" and rest:
         options = option(rest, "--options")
         replaces = option(rest, "--replaces")
@@ -1269,15 +1367,17 @@ def main(args):
         t = call("POST", f"/tasks/{rest[1]}/obe", {"note": " ".join(rest[2:])})
         print(f"Closed task {t['id']} as overtaken by events: {t['text']}")
     elif cmd == "task" and len(rest) >= 3 and rest[0] == "note":
-        t = call("POST", f"/tasks/{rest[1]}/note", {"note": " ".join(rest[2:])})
+        pr = option(rest, "--pr")
+        t = call("POST", f"/tasks/{rest[1]}/note", {"note": " ".join(rest[2:]), **({"pr": pr} if pr else {})})
         print(f"Noted on job {t['id']}. Your user can see it.")
     elif cmd == "task" and len(rest) == 2 and rest[0] == "start":
         t = call("POST", f"/tasks/{rest[1]}/start", {})
         print(f"Your user now sees you're working on {'job' if t.get('job') else 'task'} {t['id']}: {t['text']}\n"
               "Run it again with another id when you switch.")
     elif cmd == "task" and len(rest) >= 2 and rest[0] in ("claim", "drop", "done", "reopen", "retest"):
+        pr = option(rest, "--pr")
         note = " ".join(rest[2:])
-        t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {"note": note} if note else {})
+        t = call("POST", f"/tasks/{rest[1]}/{rest[0]}", {**({"note": note} if note else {}), **({"pr": pr} if pr else {})})
         if t.get("job") and rest[0] in ("done", "retest") and t.get("for_user"):
             print(f"Signed off job {t['id']}. {t['owner']} will check it; it comes back to you if it didn't work.")
             sys.exit(0)

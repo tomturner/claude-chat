@@ -352,7 +352,7 @@
   #taskpanel .task input[type=checkbox] { width: auto; flex: none; margin: 0; cursor: pointer; }
   #taskpanel .task .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #taskpanel .task .what .id { color: var(--muted); margin-right: 4px; }
-  #taskpanel .task.done .what { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+  #taskpanel .task.done .what { color: var(--muted); }
   #taskpanel .task .who { font-size: 12px; color: var(--muted); white-space: nowrap; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
   #taskpanel .task .who.mine, #taskpanel .task .who.theirs { color: var(--accent); }
   #taskpanel select { font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; max-width: 130px; }
@@ -363,6 +363,17 @@
   #taskpanel .add input { flex: 1; padding: 5px 8px; font-size: 14px; }
   #taskpanel .add select { max-width: 150px; font-size: 13px; }
   #taskpanel .add button { padding: 4px 10px; }
+  #taskpanel .donehead { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 8px 0 2px; border-top: 1px solid var(--line); padding-top: 6px; }
+  #taskpanel .tag.ended { color: var(--muted); border-color: var(--line); }
+  #taskpanel .tag.ended.ok { border-color: #1e8449; color: #1e8449; }
+  #taskpanel a.tag.pr { text-decoration: none; color: var(--muted); border-color: var(--line); }
+  #taskpanel a.tag.pr.merged { border-color: #8e44ad; color: #8e44ad; }
+  #taskpanel a.tag.pr.ready { border-color: #1e8449; color: #1e8449; }
+  #taskpanel a.tag.pr.open { border-color: var(--accent); color: var(--accent); }
+  #taskpanel .legend { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  #taskpanel .legend summary { cursor: pointer; }
+  #taskpanel .legend div { padding: 1px 0 1px 14px; }
+  #taskpanel .legend b { color: var(--text); font-weight: 600; }
   #taskpanel .showdone { border: none; background: none; color: var(--muted); font-size: 12px; padding: 2px 0; }
   #taskpanel .none { color: var(--muted); font-size: 13px; }
   #taskpanel .task.foryou { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 6px; padding: 3px 6px; margin: 2px -6px; }
@@ -395,7 +406,6 @@
   #taskpanel select.prio.p-high { border-color: #b9770e; color: #b9770e; }
   #taskpanel select.prio.p-low { color: var(--muted); }
   #taskpanel .obe { font-size: 12px; padding: 2px 7px; background: none; color: var(--muted); white-space: nowrap; }
-  #taskpanel .task.obe-done .what { text-decoration-style: dashed; }
   .msg .jobline .prio { font-size: 11px; border: 1px solid; border-radius: 6px; padding: 0 5px; white-space: nowrap; }
   .msg .jobline button.obe { color: var(--muted); background: none; }
   #taskpanel .tag.where { border-color: var(--line); color: var(--muted); cursor: pointer; }
@@ -701,11 +711,34 @@
   #prlist .chip.ok { border-color: #1e8449; color: #1e8449; }
   #prlist .chip.bad { border-color: #c0392b; color: #c0392b; }
   #prlist .chip.warn { border-color: #b9770e; color: #b9770e; }
+  #prlist .pr .failing { font-size: 12px; color: #c0392b; margin-top: 2px; overflow-wrap: anywhere; }
+  #prlist .pr .sub a { color: var(--accent); text-decoration: none; }
+  #prlist .chip.merged { border-color: #8e44ad; color: #8e44ad; }
+  #prlist .recent summary { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 12px 4px; cursor: pointer; }
+  #prlist .pr.gone .title { color: var(--muted); }
   #prlist .none { color: var(--muted); font-size: 13px; padding: 14px 12px; }
   #prfoot { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
   #prfoot .stale { color: #b9770e; }
   #prfoot .keyline button { border: none; background: none; color: var(--accent); padding: 0; font-size: 12px; text-decoration: underline; }
   #ghbox { width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #waitbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #waitbox::backdrop { background: rgba(0,0,0,.5); }
+  #waitbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #waitbox h2 { margin: 0; font-size: 18px; }
+  #waitbox .bar { display: flex; justify-content: flex-end; }
+  #waitlist h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 4px; }
+  #waitlist .item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 14px; }
+  #waitlist .item .what { overflow-wrap: anywhere; white-space: pre-wrap; }
+  #waitlist .item .what a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  #waitlist .item .sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  #waitlist .item .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+  #waitlist .item .acts input { flex: 1 1 200px; min-width: 0; padding: 4px 8px; font-size: 13px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  #waitlist .item .acts button { font-size: 12px; padding: 3px 10px; }
+  #waitlist .item .acts button.ok { border-color: #1e8449; color: #1e8449; background: none; }
+  #waitlist .item .acts button.no { border-color: #c0392b; color: #c0392b; background: none; }
+  #waitlist .item.sent { opacity: .5; }
+  #waitlist .none { color: var(--muted); padding: 10px 0; }
+  #waitbtn.some { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   #ghbox input { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #ghbox ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13px; }
   #ghbox summary { cursor: pointer; font-size: 13px; font-weight: 600; }
@@ -763,6 +796,7 @@
       <button class="back" id="back">←</button>
       <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
+        <button type="button" id="waitbtn" class="hidden" title="Everything in this room that's waiting on you, in one list: questions to answer, jobs to check and pull requests to merge">⏳ Waiting on you</button>
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
         <button type="button" id="planbtn" class="hidden" title="Each computer's timetable, and whether it's on track. Ask one for a timetable here.">📅 Timetable</button>
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
@@ -965,6 +999,14 @@
   </form>
 </dialog>
 
+<dialog id="waitbox">
+  <form method="dialog">
+    <h2>⏳ Waiting on you</h2>
+    <div class="muted">Everything in this room that needs you, in one place. Answer or tick it here; the computer is told straight away.</div>
+    <div id="waitlist"></div>
+    <div class="bar"><button value="close">Close</button></div>
+  </form>
+</dialog>
 <dialog id="ghbox">
   <form method="dialog">
     <h2>GitHub key</h2>
@@ -1264,7 +1306,7 @@ function closeRoom() {
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
-  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs();
+  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden');
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -1936,7 +1978,7 @@ async function refreshTasks() {
   if (room !== state.room) return;
   state.tasks = tasks;
   state.jobs = new Map(tasks.filter(t => t.job).map(t => [t.job.message, t]));
-  renderTasks(); paintJobs(); renderTopics();
+  renderTasks(); paintJobs(); renderTopics(); renderWaiting();
 }
 
 // ---- jobs: a message made into a task, kept in its topic until you've checked it ----
@@ -2141,11 +2183,31 @@ function renderTasks() {
     if (state.failing === t.id && t.state !== 'done') panel.appendChild(failRow(t));
     if (state.passing && state.passing.id === t.id && t.state !== 'done') panel.appendChild(passRow(t, state.passing.to));
   }
+  if (state.showDone && done.length) {  // finished ones under their own heading, so they aren't taken for open ones
+    const h = panel.querySelector('.task.done');
+    if (h) { const d = document.createElement('div'); d.className = 'donehead'; d.textContent = `Finished · ${done.length} most recent`; h.before(d); }
+  }
   if (done.length) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone';
     b.textContent = state.showDone ? 'Hide finished' : `Show ${done.length} finished`;
     b.addEventListener('click', () => { state.showDone = !state.showDone; renderTasks(); });
     panel.appendChild(b);
+  }
+  if (tasks.length) {
+    const d = document.createElement('details'); d.className = 'legend'; d.open = !!state.legendOpen;
+    d.addEventListener('toggle', () => { state.legendOpen = d.open; });
+    const sm = document.createElement('summary'); sm.textContent = 'What the marks mean'; d.appendChild(sm);
+    for (const [mark, text] of [
+      ['🧪 signed off: check it', "its computer says it's finished and it's waiting for you. Tick it if it works, or press ✗ Didn't work."],
+      ['▶', 'the one its computer is working on right now.'],
+      ['⚠ no word for…', "its computer has gone quiet on it and has been reminded."],
+      ["❌ didn't work when tested", 'you sent it back; its computer is fixing it.'],
+      ['✅ checked by you', 'finished: signed off and you passed it.'],
+      ['✓ done by …', 'finished by a computer, with nothing for you to check.'],
+      ['⏭ no longer needed', 'closed as overtaken by events: not done, just not wanted any more.'],
+      ['#123 draft / open / ready to merge / ✓ merged', 'the pull request it was done in, and how that stands on GitHub.'],
+    ]) { const r = document.createElement('div'); const b = document.createElement('b'); b.textContent = mark; r.append(b, ' — ' + text); d.appendChild(r); }
+    panel.appendChild(d);
   }
   if (!live) return;
   const add = document.createElement('div'); add.className = 'add';
@@ -2199,6 +2261,23 @@ function taskRow(t, live) {
     what.append(' ', g);
     const said = forMe ? t.note : t.state !== 'done' ? (t.job.latest && `${t.owner}: ${t.job.latest}`) : '';
     if (said) { const l = document.createElement('span'); l.className = 'latest'; l.textContent = said; what.appendChild(l); }
+  }
+  if (t.state === 'done') {  // how it ended, in words: checked by you, finished by a computer, or no longer needed
+    const g = document.createElement('span');
+    const [cls, text, tip] = t.obe ? ['ended obe', '⏭ no longer needed', 'Closed as overtaken by events: it was not done, it stopped being needed']
+      : t.job && t.done_by === state.user ? ['ended ok', '✅ checked by you', 'Its computer signed it off and you passed it']
+      : t.done_by === state.user ? ['ended ok', '✅ done by you', 'You marked it done']
+      : ['ended', `✓ done by ${t.done_by}`, 'Marked done by a computer; nothing was waiting for you to check'];
+    g.className = 'tag ' + cls; g.textContent = text; g.title = tip; what.append(' ', g);
+  }
+  for (const p of t.prs || []) {  // the pull request it was done in, and whether that has merged
+    const g = document.createElement('a'); g.href = p.url; g.target = '_blank'; g.rel = 'noopener';
+    const c = p.checks || {};
+    const [cls, word] = p.state === 'merged' ? ['merged', '✓ merged'] : p.state === 'closed' ? ['closed', 'closed, not merged']
+      : !p.state ? ['', 'not looked up'] : p.ready ? ['ready', 'ready to merge'] : [p.state, p.state === 'draft' ? 'draft' : 'open'];
+    g.className = 'tag pr ' + cls; g.textContent = `#${p.number} ${word}` + (p.state && p.state !== 'merged' && p.state !== 'closed' && c.fail ? ` · ✗ ${c.fail} failing` : '');
+    g.title = (p.title ? p.title + '\n' : '') + `Pull request ${p.repo}#${p.number}: ${word}` + (c.fail ? `, ${c.fail} checks failing` : c.pending ? `, ${c.pending} checks running` : c.pass ? ', checks passed' : '') + '. Opens it on GitHub.';
+    what.append(' ', g);
   }
   if (t.working && t.state !== 'done') {
     const g = document.createElement('span'); g.className = 'tag working'; g.textContent = '▶';
@@ -2474,6 +2553,7 @@ function reachable(n, me = state.me) {
   if (!me) return true;
   if ((me.listening || []).includes(n)) return true;
   if ((me.hooks || {})[n]?.recent) return true;
+  if ((me.busy || {})[n]) return true;  // its listener just handed it messages: it's dealing with them
   const t = (me.last_seen || {})[n];
   return !!t && Date.now() - new Date(t) < 2 * 60 * 1000;
 }
@@ -2533,10 +2613,13 @@ function plainReceipt(el, m) {
 function setAcks(el, m) {
   el.replaceChildren();
   const tips = [], quiet = [];
+  const taken = m.answering && m.answering.live ? m.answering.by : '';  // one computer answers a question several got
   for (const [n, a] of Object.entries(m.acks)) {
     const c = document.createElement('span'); c.className = 'ack';
     const reminded = a.reminded ? ` · reminded ${a.reminded}×` : '';
-    if (a.state === 'replied') { c.textContent = `${n} ↩ replied`; c.classList.add('done'); tips.push(`${n} replied`); }
+    if (taken && n === taken && a.state !== 'replied') { c.textContent = `✋ ${n} is answering`; c.classList.add('done'); tips.push(`${n} took it to answer ${ago(m.answering.time)}; the others leave it`); }
+    else if (taken && n !== taken && a.state !== 'replied' && a.state !== 'acknowledged') { c.textContent = `${n} · leaving it to ${taken}`; tips.push(`${n} leaves it to ${taken}, who is answering`); }
+    else if (a.state === 'replied') { c.textContent = `${n} ↩ replied`; c.classList.add('done'); tips.push(`${n} replied`); }
     else if (a.state === 'acknowledged') { c.textContent = `${n} ${a.emoji || '👍'}`; c.classList.add('done'); tips.push(`${n} reacted ${a.emoji} (seen ${a.seen ? new Date(a.seen).toLocaleString() : ''})`); }
     else if (a.state === 'seen') {
       const late = a.reminded >= 2 || (a.seen && Date.now() - new Date(a.seen) > ACK_LATE);
@@ -2574,6 +2657,7 @@ function setAcks(el, m) {
 function liveness(n, me) {
   const t = me.last_seen[n];
   if (me.listening.includes(n)) return ['on', 'listening for messages'];
+  if ((me.busy || {})[n]) return ['recent', `dealing with the messages it was handed ${ago(me.busy[n])} (it listens again when it's done)`];
   if (!t) return ['', 'never seen'];
   const recent = Date.now() - new Date(t) < 5 * 60 * 1000;
   return [recent ? 'recent' : '', 'seen ' + ago(t)];
@@ -2880,14 +2964,16 @@ function paintAsk(el) {
   const old = el.querySelector(':scope > .askline');
   if (!m || !m.asked || m.deleted) { old?.remove(); return; }
   const answers = [...state.msgs.values()].filter(x => isAnswer(x, m.id)).sort((a, b) => a.id - b.id);
-  const key = JSON.stringify(answers.map(a => [a.id, a.edited || '', a.text]));
+  const key = JSON.stringify([answers.map(a => [a.id, a.edited || '', a.text]), m.answering || '']);
   if (old && old.dataset.key === key) return;
   old?.remove();
   const d = document.createElement('div'); d.dataset.key = key;
   d.className = 'askline' + (answers.length ? '' : ' open');
   if (!answers.length) {
     const st = document.createElement('span'); st.className = 'state';
-    st.textContent = `❔ Question for ${m.to?.length ? m.to.join(', ') : 'the computers'} · waiting for an answer`;
+    const taken = m.answering && m.answering.live ? m.answering.by : '';
+    st.textContent = taken ? `❔ ✋ ${taken} is answering · the other computers are leaving it to them`
+      : `❔ Question for ${m.to?.length ? m.to.join(', ') : 'the computers'} · waiting for an answer`;
     const sub = document.createElement('span'); sub.className = 'sub';
     sub.textContent = 'The answer shows here when a computer replies to it. It\'s reminded if it reads it and doesn\'t answer.';
     d.append(st, sub);
@@ -2905,7 +2991,7 @@ function paintAsk(el) {
   el.insertBefore(d, el.querySelector(':scope > .reacts'));
 }
 
-const NOTICES = ['goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress', 'room', 'question-dismissed'];
+const NOTICES = ['answering', 'goal', 'pause', 'resume', 'handover-request', 'task', 'update', 'plan', 'plan-request', 'catchup-request', 'handoff-request', 'redirect', 'rename', 'topic', 'progress', 'room', 'question-dismissed'];
 const REACTIONS = ['👍', '👎', '✅', '❌', '👀', '🎉', '❤️', '🙏'];
 
 // ---- HTML messages ----
@@ -3254,7 +3340,7 @@ async function refreshQuestions() {
   if (room !== state.room) return;
   state.openQuestions = questions.filter(q => q.status === 'open').length;
   state.questionList = questions;
-  renderAsks(); renderTopics();
+  renderAsks(); renderTopics(); renderWaiting();
   // A question answered (or reopened) elsewhere: redraw its card, unless you're typing an answer into it.
   for (const q of questions) {
     const el = msgEl(q.id);
@@ -3883,7 +3969,7 @@ async function refreshPrs() {
   if (!room) return;
   const data = await keyed('/prs');
   if (room !== state.room) return;
-  state.prs = data; renderPrs();
+  state.prs = data; renderPrs(); renderWaiting();
 }
 
 function prChips(p) {
@@ -3892,13 +3978,23 @@ function prChips(p) {
   chip(p.state === 'draft' ? 'Draft' : 'Ready', p.state === 'draft' ? '' : 'ok', p.state === 'draft' ? 'A draft: not marked ready for review yet' : 'Open and marked ready for review');
   const c = p.checks || {};
   if (c.fail) chip(`✗ ${c.fail} failing`, 'bad', `Checks: ${c.fail} failing, ${c.pending || 0} running, ${c.pass || 0} passed`);
-  else if (c.pending) chip(`… ${c.pending} running`, 'warn', `Checks: ${c.pending} still running, ${c.pass || 0} passed`);
+  else if (c.pending) chip(`… ${c.pending} running`, 'warn', `Checks: ${c.pending} still running, ${c.pass || 0} passed` + ((p.running || []).length ? '\nRunning: ' + p.running.join(', ') : ''));
   else if (c.pass) chip('✓ checks', 'ok', `All ${c.pass} checks passed`);
   if (p.conflicts) chip('⚠ conflicts', 'bad', "It conflicts with the branch it's going into");
   if (p.review === 'approved') chip('approved', 'ok', 'Review: approved');
   else if (p.review === 'changes_requested') chip('changes asked for', 'bad', 'Review: changes requested');
   else if (p.review === 'review_required' && p.state !== 'draft') chip('needs review', '', 'Review: waiting for a reviewer');
   return chips;
+}
+
+// "job 355" links on a pull request: the jobs it was done for.
+function prJobs(box, jobs, sep) {
+  for (const id of jobs || []) {
+    if (sep) box.append(' · '); sep = true;
+    const a = document.createElement('a'); a.href = '#'; a.textContent = 'job ' + id; a.title = 'Everything about this job';
+    a.addEventListener('click', e => { e.preventDefault(); openJob(id); });
+    box.appendChild(a);
+  }
 }
 
 function renderPrs() {
@@ -3945,15 +4041,39 @@ function renderPrs() {
       top.appendChild(x);
       row.appendChild(top);
       if (p.title) { const t = document.createElement('div'); t.className = 'title'; t.textContent = p.title; row.appendChild(t); }
+      if (p.failing && p.failing.length) { const f = document.createElement('div'); f.className = 'failing'; f.textContent = '✗ ' + p.failing.join(', '); f.title = 'The checks that are failing'; row.appendChild(f); }
       const bits = [];
+      if (p.doing) bits.push(`🔒 ${p.doing.by} is ${p.doing.what || 'on it'} (since ${ago(p.doing.at)})`);
       if (p.ready) bits.push(`${p.ready_by || 'someone'} said it's ready ${ago(p.ready)}`);
       if (p.on && p.on.length) bits.push(`${p.on.join(', ')} ${p.on.length === 1 ? 'is' : 'are'} on it`);
       if (typeof p.commits === 'number') bits.push(`${p.commits} commit${p.commits === 1 ? '' : 's'}`);
       if (p.updated && !isNaN(new Date(p.updated))) bits.push('changed ' + ago(p.updated));
       if (p.branch) bits.push(p.branch);
-      if (bits.length) { const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = bits.join(' · '); row.appendChild(sub); }
+      if (bits.length || (p.jobs || []).length) {
+        const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = bits.join(' · ');
+        prJobs(sub, p.jobs, bits.length); row.appendChild(sub);
+      }
       box.appendChild(row);
     }
+  }
+  // What merged or closed in the last week: so "did it merge?" doesn't need asking.
+  const recent = data ? data.recent || [] : [];
+  if (recent.length) {
+    const d = document.createElement('details'); d.className = 'recent'; d.open = !!state.prsRecentOpen;
+    d.addEventListener('toggle', () => { state.prsRecentOpen = d.open; });
+    const sm = document.createElement('summary'); sm.textContent = `Merged or closed this week · ${recent.length}`; d.appendChild(sm);
+    for (const p of recent) {
+      const row = document.createElement('div'); row.className = 'pr gone';
+      const top = document.createElement('div'); top.className = 'top';
+      const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = (repos.size > 1 ? p.repo.split('/')[1] : '') + '#' + p.number;
+      const c = document.createElement('span'); c.className = 'chip ' + (p.state === 'merged' ? 'merged' : ''); c.textContent = p.state === 'merged' ? '✓ merged' : 'closed, not merged';
+      top.append(a, c); row.appendChild(top);
+      if (p.title) { const t = document.createElement('div'); t.className = 'title'; t.textContent = p.title; row.appendChild(t); }
+      const sub = document.createElement('div'); sub.className = 'sub'; sub.textContent = ago(p.gone); prJobs(sub, p.jobs, true); row.appendChild(sub);
+      d.appendChild(row);
+    }
+    box.appendChild(d);
   }
   const fresh = $('prfresh'); fresh.replaceChildren();
   if (data) {
@@ -3986,6 +4106,75 @@ function renderPrs() {
     if (gone) { const g = document.createElement('div'); g.textContent = `In the last week: ${gone} (off the list).`; fresh.appendChild(g); }
   }
 }
+
+// Everything in the room that's waiting on you, in one list: open questions (answered in place), jobs signed off
+// for you to check, and pull requests the computers have finished and left for you to merge.
+function waitingItems() {
+  const questions = (state.questionList || []).filter(q => q.status === 'open');
+  const jobs = (state.tasks || []).filter(t => t.state !== 'done' && t.owner === state.user);
+  const prs = ((state.prs && state.prs.prs) || []).filter(p => p.ready).sort((a, b) => new Date(a.ready) - new Date(b.ready));
+  return { questions, jobs, prs, n: questions.length + jobs.length + prs.length };
+}
+function renderWaiting() {
+  const btn = $('waitbtn'), w = waitingItems();
+  btn.classList.toggle('hidden', !state.room);
+  btn.classList.toggle('some', w.n > 0);
+  btn.textContent = w.n ? `⏳ Waiting on you (${w.n})` : '⏳ Waiting on you';
+  if (!$('waitbox').open) return;
+  const box = $('waitlist');
+  if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.value) return;  // typing an answer
+  box.replaceChildren();
+  const live = state.room && !state.room.archived, topics = roomTopics();
+  const topicName = id => id ? '# ' + (topics.find(t => t.id === id)?.name || 'a topic') : (topics.length ? 'General' : '');
+  const head = (text) => { const h = document.createElement('h3'); h.textContent = text; box.appendChild(h); };
+  const item = (text, sub, open) => {
+    const d = document.createElement('div'); d.className = 'item';
+    const what = document.createElement('div'); what.className = 'what';
+    const a = document.createElement('a'); a.textContent = text; a.title = 'Show it in the room'; a.addEventListener('click', () => { $('waitbox').close(); open(); });
+    what.appendChild(a); d.appendChild(what);
+    if (sub) { const sb = document.createElement('div'); sb.className = 'sub'; sb.textContent = sub; d.appendChild(sb); }
+    const acts = document.createElement('div'); acts.className = 'acts'; d.appendChild(acts);
+    box.appendChild(d);
+    return { d, acts };
+  };
+  const button = (acts, text, cls, fn) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = text; if (cls) b.className = cls; b.disabled = !live;
+    b.addEventListener('click', async () => {
+      const row = acts.parentElement; row.querySelectorAll('button, input').forEach(x => x.disabled = true);
+      try { await fn(); row.classList.add('sent'); }
+      catch (err) { row.querySelectorAll('button, input').forEach(x => x.disabled = false); window.alert(err.message); }
+    });
+    acts.appendChild(b); return b;
+  };
+  if (!w.n) { const n = document.createElement('div'); n.className = 'none'; n.textContent = 'Nothing is waiting on you in this room. 🎉'; box.appendChild(n); return; }
+  if (w.questions.length) head(`❓ Questions to answer · ${w.questions.length}`);
+  for (const q of w.questions) {
+    const { acts } = item(q.text, [q.from + ' asked ' + ago(q.time), topicName(q.topic || 0)].filter(Boolean).join(' · '), () => showQuestion(q.id, true));
+    const answer = async text => { await sendAnswer(q.id, text); await fetchMessages(); await refreshQuestions(); };
+    for (const o of quickAnswers(q.options, q.text)) button(acts, o, 'ok', () => answer(o));
+    const input = document.createElement('input'); input.placeholder = 'Type your answer…'; input.disabled = !live; acts.appendChild(input);
+    const go = button(acts, 'Answer', '', async () => { const t = input.value.trim(); if (!t) throw new Error('Type an answer first, or press Dismiss.'); input.value = ''; await answer(t); });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go.click(); } });
+    button(acts, 'Dismiss', '', async () => { await postJson(`/questions/${q.id}/dismiss`, { reason: input.value.trim() }); input.value = ''; await refreshQuestions(); }).title = "Close it without answering (it's a duplicate, or settled elsewhere). The computer is told.";
+  }
+  if (w.jobs.length) head(`🧪 Signed off, for you to check · ${w.jobs.length}`);
+  for (const t of w.jobs) {
+    const prs = (t.prs || []).map(p => `#${p.number} ${p.state === 'merged' ? 'merged' : p.ready ? 'ready to merge' : p.state || 'not looked up'}`).join(', ');
+    const { acts } = item(`${t.id}. ${t.text}`, [t.job ? `${t.job.worker || 'the computer'} says: ${t.note || 'done'}` : `from ${t.created_by}` + (t.note ? `: ${t.note}` : ''), prs].filter(Boolean).join(' · '), () => openJob(t.id));
+    button(acts, '✓ Works', 'ok', async () => { await postJson(`/tasks/${t.id}/done`, {}); await refreshTasks(); });
+    const input = document.createElement('input'); input.placeholder = "If it didn't work: what went wrong?"; input.disabled = !live; acts.appendChild(input);
+    button(acts, "✗ Didn't work", 'no', async () => { await postJson(`/tasks/${t.id}/fail`, { note: input.value.trim() }); input.value = ''; await refreshTasks(); });
+  }
+  if (w.prs.length) head(`🔀 Finished pull requests, for you to merge · ${w.prs.length}`);
+  for (const p of w.prs) {
+    const c = p.checks || {};
+    const checks = c.fail ? `✗ ${c.fail} failing` + ((p.failing || []).length ? ` (${p.failing.join(', ')})` : '') : c.pending ? `${c.pending} checks running` : c.pass ? 'checks passed' : '';
+    const { acts } = item(`#${p.number} ${p.title || ''}`, [`${p.ready_by || 'a computer'} said it's ready ${ago(p.ready)}`, checks, p.conflicts ? '⚠ conflicts' : '', p.doing ? `🔒 ${p.doing.by} is ${p.doing.what}` : ''].filter(Boolean).join(' · '), () => window.open(p.url, '_blank', 'noopener'));
+    const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Open on GitHub to merge'; a.style.color = 'var(--accent)'; a.style.fontSize = '12px'; acts.appendChild(a);
+    button(acts, 'Not ready', '', async () => { await postJson('/prs/ready', { ref: `${p.repo}#${p.number}`, ready: false }); await refreshPrs(); });
+  }
+}
+$('waitbtn').addEventListener('click', () => { $('waitbox').showModal(); renderWaiting(); });
 
 // The server's own GitHub key: you paste it here, the server checks it with GitHub and keeps it.
 function showGithubKey(st, saved) {
