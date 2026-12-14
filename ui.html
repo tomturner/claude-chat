@@ -3668,7 +3668,10 @@ function jobNoteText(text, t) {
 function renderJob({ task: t, messages }, fresh) {
   const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
   const what = t.job ? 'Job' : 'Task';
-  $('doctitle').textContent = `${t.job ? '📌' : '📋'} ${what} ${t.id}`;
+  // Which topic it belongs to (a job lives in the topic of the message it was made from).
+  const topics = roomTopics(), tid = (t.job && t.job.topic) || 0;
+  const topic = tid ? '# ' + (topics.find(x => x.id === tid)?.name || 'a topic') : topics.length ? 'General' : '';
+  $('doctitle').textContent = `${t.job ? '📌' : '📋'} ${what} ${t.id}` + (topic ? ` · ${topic}` : '');
   const where = t.state === 'done' ? `${t.obe ? 'Closed as overtaken by events' : 'Done'} by ${t.done_by} ${ago(t.done)}`
     : t.for_user ? `With ${t.owner === state.user ? 'you' : t.owner} to check${t.job && t.job.worker ? ', signed off by ' + t.job.worker : ''}`
     : t.owner ? `${t.owner} has it` : 'Nobody has it yet';
@@ -3678,6 +3681,7 @@ function renderJob({ task: t, messages }, fresh) {
   const text = document.createElement('div'); text.className = 'what'; text.textContent = t.text;
   const facts = document.createElement('div'); facts.className = 'facts';
   const fact = (s, cls) => { const c = document.createElement('span'); c.className = 'chip ' + (cls || ''); c.textContent = s; facts.appendChild(c); };
+  if (topic) { fact('topic: ' + topic); facts.lastChild.title = 'The topic this ' + what.toLowerCase() + ' belongs to'; }
   fact(where, t.state === 'done' ? 'ok' : '');
   if (t.state !== 'done' && t.priority && t.priority !== 'normal') fact(t.priority + ' priority', t.priority === 'low' ? '' : 'warn');
   if (t.failed && t.state !== 'done') fact("didn't work when tested", 'bad');
@@ -4577,6 +4581,9 @@ Run these:
 
   curl -s ${state.url}/client.py -o chat_client.py
   ${step}
+
+If another session (another Claude Code, or a Codex) already uses chat_client.py in that folder, put --profile NAME
+(a short name for this session) straight after chat_client.py in that command and every later one, so each has its own connection.
 
 Then run this in the folder you work in, so you get new chat messages each time you finish a step:
 

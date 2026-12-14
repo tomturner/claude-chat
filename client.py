@@ -84,6 +84,13 @@ Then:
     python3 chat_client.py resume               un-pause yourself; ONLY when the person at your own
                                                 terminal tells you to carry on
 
+Two sessions in one folder (two Claude Codes, or a Claude and a Codex) each need their own connection:
+    python3 chat_client.py --profile NAME COMMAND ...   run any command as the profile NAME: its own connection,
+                                                so its own room, name and unread messages. --profile goes straight
+                                                after chat_client.py, in EVERY command (or set CHAT_PROFILE=NAME).
+                                                join/connect refuse to replace a working connection: use a profile,
+                                                or --replace if it's your own old one.  profiles  lists them
+
 Claude Code hooks (run in your project folder; writes .claude/settings.local.json there):
     python3 chat_client.py install-hook         hand you new messages whenever you finish a step or your user
                                                 types, remind you to keep "wait" running, and block other
@@ -112,6 +119,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: sharing a folder with another session? Give yourself your own connection: python3 chat_client.py --profile NAME ... in every command. join/connect no longer overwrite a working connection.
 # new: ONE ANSWERER: a question from your user that several of you got is marked "run answering ID first". Run it before looking into it; if another has it, leave it. Before merging: pr --merging REF.
 # new: send --ask "@pc QUESTION" = a question to another computer that it's reminded about until it replies.
 # new: prs = every open pull request's live state (checks by name, ready to merge, merged); tasks now lists EVERY job in the room, so look before you ask or answer.
@@ -165,6 +173,90 @@ from urllib.parse import quote, unquote
 SELF = Path(__file__).resolve()
 CONFIG = SELF.with_name("chat_client.json")
 URL = KEY = ""
+# Two sessions (two Claude Codes, or a Claude and a Codex) working in one folder each need a connection of their
+# own, or they answer as each other and take each other's messages. "--profile NAME" (or CHAT_PROFILE=NAME) gives
+# a session its own: chat_client.NAME.json beside this script. Without one it's the folder's default connection.
+PROFILE = ""
+SESSIONS_FILE = SELF.with_name("chat_client.sessions")  # {Claude Code session id: [profile, when]}, kept by the hooks
+SESSION_KEPT = 30 * 86400
+
+
+def set_profile(name):
+    global PROFILE, CONFIG, PRS_FILE
+    name = str(name or "").strip()
+    if name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", name):
+        sys.exit("A profile name is letters, digits, - and _ (up to 40), e.g. --profile studio2")
+    PROFILE = name
+    CONFIG = SELF.with_name(f"chat_client.{name}.json" if name else "chat_client.json")
+    PRS_FILE = CONFIG.with_name(f"chat_client.{name}.prs" if name else "chat_client.prs")
+
+
+def profile_flag():
+    return f" --profile {PROFILE}" if PROFILE else ""
+
+
+def me_cmd():
+    """This script as the agent should run it, with its profile."""
+    return f"python3 {SELF}{profile_flag()}"
+
+
+def other_profiles():
+    """The named profiles that have a connection in this folder."""
+    return sorted(f.name[len("chat_client."):-len(".json")] for f in SELF.parent.glob("chat_client.*.json"))
+
+
+def sessions():
+    try:
+        data = json.loads(SESSIONS_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_session(sid, name):
+    """This Claude Code (or Codex) session uses this profile ("" = the folder's default connection)."""
+    known, now = sessions(), time.time()
+    known = {k: v for k, v in known.items() if isinstance(v, list) and len(v) == 2 and now - v[1] < SESSION_KEPT}
+    known[sid] = [name, now]
+    try:
+        fresh = SESSIONS_FILE.with_name(f"{SESSIONS_FILE.name}.{os.getpid()}.new")
+        fresh.write_text(json.dumps(known))
+        os.replace(fresh, SESSIONS_FILE)
+    except OSError:
+        pass
+
+
+def keep_connection(rest, new_key=None):
+    """Before join, connect or create saves a connection: refuse to replace one that's already here and working,
+    since it's probably another session's. --replace says it really is meant."""
+    if "--replace" in rest:
+        rest.remove("--replace")
+        return
+    try:
+        saved = json.loads(CONFIG.read_text())
+    except (OSError, ValueError):
+        return
+    if not saved.get("key") or not saved.get("url") or saved["key"] == new_key:
+        return
+    global URL, KEY
+    mine = (URL, KEY)
+    URL, KEY = saved["url"].rstrip("/"), saved["key"]
+    try:
+        me = call("GET", "/me", timeout=10)
+        who = f"as {me['you']} in the room '{me['room']}'"
+    except SystemExit as e:
+        if str(e).startswith("Error 401"):  # that connection is dead (removed from the room): nothing to protect
+            URL, KEY = mine
+            return
+        who = f"to {saved['url']}"
+    URL, KEY = mine
+    what = f"Profile '{PROFILE}'" if PROFILE else "This folder's chat_client.py"
+    sys.exit(f"{what} is already connected {who}. Nothing was changed.\n"
+             "If that connection belongs to ANOTHER session working in this folder (another Claude Code or Codex), "
+             "don't take it over: give yourself a connection of your own by putting --profile NAME (a short name for "
+             "this session) straight after chat_client.py, in this command and every one after it:\n"
+             f"    python3 {sys.argv[0]} --profile NAME {' '.join(a for a in sys.argv[1:])}\n"
+             "If it's YOUR old connection and you mean to replace it, run the same command again with --replace.")
 AUTO_UPDATE = True
 try:
     VERSION = hashlib.sha256(SELF.read_bytes()).hexdigest()[:12]
@@ -460,7 +552,7 @@ def check_prs_soon():
     try:
         PRS_FILE.touch()
         flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
-        subprocess.Popen([sys.executable, str(SELF), "prs-check"], stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, str(SELF), *profile_flag().split(), "prs-check"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
     except Exception:
         pass
@@ -857,7 +949,7 @@ def report(q):
     show_question(q)
     if q["status"] == "open":
         print(f"\nNo answer yet. Carry on with anything that doesn't depend on it, and check again with:\n"
-              f"  python3 {sys.argv[0]} answer {q['id']}\n"
+              f"  python3 {sys.argv[0]}{profile_flag()} answer {q['id']}\n"
               f"(The answer will also arrive with \"new\".)")
 
 
@@ -865,7 +957,7 @@ def ack_footer(messages):
     """A line asking for a 👍 on each of your user's messages that hasn't had one (or a reply) yet."""
     ids = [str(m["id"]) for m in messages if m.get("ack") and not m.get("answer_needed")]
     asked = [str(m["id"]) for m in messages if m.get("answer_needed") and not m.get("claim_first")]
-    script = f"python3 {Path(__file__).resolve()}"
+    script = me_cmd()
     out = ""
     if asked:
         out = ("\nYou've been asked " + ("these questions" if len(asked) > 1 else "a question") + ". Answer "
@@ -912,6 +1004,49 @@ def is_chat_client(data):
     return tool in ("Bash", "Monitor") and Path(__file__).name in json.dumps(args)
 
 
+RUNS_ME = re.compile(r"python[\w.]*[\"']?\s+(?:-\S+\s+)*[\"']?\S*" + re.escape(Path(__file__).name) + r"[\"']?(?=\s|$)")
+NAMES_PROFILE = re.compile(r"(?:--profile[ =]|CHAT_PROFILE=)[\"']?([A-Za-z0-9][A-Za-z0-9_-]{0,39})")
+
+
+def session_profile(data, event):
+    """Work out which connection the session this hook is running for uses, and switch to it. The hooks are per
+    folder, so every session in it runs them; each session is told apart by its id, and which profile it uses is
+    learnt from the chat_client.py commands it runs. False = it can't be told, so the hook must do nothing (it
+    would otherwise read another session's messages). May print a refusal for a command that forgot its profile."""
+    if PROFILE:  # CHAT_PROFILE in the session's environment: nothing to work out
+        return True
+    sid = str(data.get("session_id") or "")
+    known = sessions().get(sid) if sid else None
+    mine = known[0] if isinstance(known, list) and known else None
+    args = data.get("tool_input") or {}
+    command = str(args.get("command") or "") if event == "tool" and data.get("tool_name") in ("Bash", "Monitor") else ""
+    if sid and command and RUNS_ME.search(command):
+        named = NAMES_PROFILE.search(command)
+        if named:
+            if named[1] != mine:
+                remember_session(sid, named[1])
+            mine = named[1]
+        elif mine:
+            # This session has a profile and left it off: the command would run as the folder's default connection,
+            # which is another session's.
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"This session's chat connection is the profile '{mine}', and that command leaves it out, so it "
+                    f"would run as another session's connection. Put --profile {mine} straight after "
+                    f"{Path(__file__).name} and run it again, e.g. python3 {Path(__file__).name} --profile {mine} wait")}}))
+            return False
+        elif mine is None:
+            remember_session(sid, "")
+            mine = ""
+    if mine is None and other_profiles():
+        return False  # several sessions share this folder and this one hasn't said which it is yet
+    if mine:
+        set_profile(mine)
+        load_config()
+    return True
+
+
 def tool_hook(data):
     """Before each tool call: refuse it while the user has paused this agent. Allows it on any doubt."""
     UPDATE["state"] = "background"  # this has to be quick: a newer version is fetched in a separate process
@@ -929,7 +1064,7 @@ def tool_hook(data):
             DOWN_FILE.touch()
         return
     if paused:
-        script = f"python3 {Path(__file__).resolve()}"
+        script = me_cmd()
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
@@ -949,6 +1084,13 @@ def run_hook(event):
         data = json.load(sys.stdin)
     except ValueError:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        if not session_profile(data, event) or not URL or not KEY:
+            return
+    except Exception:
+        return
     if event == "tool":
         return tool_hook(data)
     try:
@@ -960,7 +1102,7 @@ def run_hook(event):
         me = call("GET", "/me", timeout=5, retry=True) if event == "stop" and not messages else None
     except (SystemExit, Exception):
         me = None  # the messages are already marked read, so carry on and hand them over
-    script = f"python3 {Path(__file__).resolve()}"
+    script = me_cmd()
     if event == "prompt":
         note = update_note()
         if note:
@@ -1111,6 +1253,16 @@ def print_instructions():
 
 def main(args):
     global URL
+    args = list(args)
+    # "--profile NAME" goes straight after chat_client.py, before the command (so text you send can contain it).
+    if args[:1] == ["--profile"] and len(args) >= 2:
+        set_profile(args[1])
+        args = args[2:]
+    elif args[:1] and args[0].startswith("--profile="):
+        set_profile(args[0].split("=", 1)[1])
+        args = args[1:]
+    elif os.environ.get("CHAT_PROFILE"):
+        set_profile(os.environ["CHAT_PROFILE"])
     load_config()
     cmd, rest = (args[0], args[1:]) if args else ("help", [])
 
@@ -1119,6 +1271,7 @@ def main(args):
         token = option(rest, "--token") or os.environ.get("CHAT_ADMIN_TOKEN")
         if not name or not token:
             sys.exit("Usage: create URL [\"ROOM NAME\"] --as NAME --token ADMIN_TOKEN")
+        keep_connection(rest)
         URL = rest[0].rstrip("/")
         room = call("POST", "/rooms", {"name": rest[1] if len(rest) > 1 else None, "names": [name]}, token)
         save_config(URL, room["members"][0]["key"])
@@ -1128,12 +1281,14 @@ def main(args):
         name = option(rest, "--as")
         if not name:
             sys.exit("Usage: join URL INVITE_CODE --as NAME")
+        keep_connection(rest)
         URL = rest[0].rstrip("/")
         member = call("POST", "/join", {"invite": rest[1], "name": name})
         save_config(URL, member["key"])
         print(f"Joined room '{member['room_name']}' as {name}.\n")
         print_instructions()
-    elif cmd == "connect" and len(rest) == 2:
+    elif cmd == "connect" and len([r for r in rest if r != "--replace"]) == 2:
+        keep_connection(rest, [r for r in rest if r != "--replace"][1])
         save_config(rest[0], rest[1])
         me = call("GET", "/me")
         print(f"Connected to room '{me['room']}' as {me['you']}.\n")
@@ -1141,8 +1296,13 @@ def main(args):
     elif cmd in ("help", "-h", "--help"):
         print(__doc__)
     elif cmd == "hook":
-        if URL and KEY and rest and rest[0] in ("stop", "prompt", "tool"):  # anything else would mark messages read unseen
-            run_hook(rest[0] if rest else "")
+        if rest and rest[0] in ("stop", "prompt", "tool"):  # anything else would mark messages read unseen
+            run_hook(rest[0])
+    elif cmd == "profiles":
+        has_default = SELF.with_name("chat_client.json").exists()
+        names = (["(default)"] if has_default else []) + other_profiles()
+        print("This folder's connections: " + ", ".join(names) if names else "No connection in this folder yet.")
+        print(f"You are using: {PROFILE or '(default)'}")
     elif cmd in ("install-hook", "uninstall-hook"):
         install_hook(remove=cmd == "uninstall-hook")
     elif not URL or not KEY:
@@ -1160,7 +1320,7 @@ def main(args):
         if ack_footer(messages):
             print(ack_footer(messages))
         if messages:
-            print(f"\nWhen you've dealt with these, start waiting again: python3 {sys.argv[0]} wait")
+            print(f"\nWhen you've dealt with these, start waiting again: python3 {sys.argv[0]}{profile_flag()} wait")
     elif cmd == "watch":
         print(f"Watching for messages (Ctrl+C to stop)...", flush=True)
         try:
@@ -1171,8 +1331,8 @@ def main(args):
                 if UPDATE["state"] == "done":  # carry on watching with the new version
                     print("\n" + update_note(), flush=True)
                     if os.name == "nt":  # execv there starts a new process and this one ends, losing its output
-                        sys.exit(f"Start watching again to use it: python3 {sys.argv[0]} watch")
-                    os.execv(sys.executable, [sys.executable, str(SELF), *args])
+                        sys.exit(f"Start watching again to use it: python3 {sys.argv[0]}{profile_flag()} watch")
+                    os.execv(sys.executable, [sys.executable, str(SELF), *profile_flag().split(), *args])
         except KeyboardInterrupt:
             pass
     elif cmd == "plan" and rest[:1] in (["done"], ["undo"]) and len(rest) >= 2:
@@ -1460,7 +1620,11 @@ def main(args):
 
 if __name__ == "__main__":
     main(sys.argv[1:])
-    if sys.argv[1:2] != ["hook"]:
+    if PROFILE and any(c in sys.argv[1:5] for c in ("wait", "new", "join", "connect", "create", "me", "instructions")):
+        # the server's instructions and reminders can't know the profile: say it where the agent will read it
+        print(f"\n(You're the profile '{PROFILE}' in this folder: keep --profile {PROFILE} straight after "
+              f"chat_client.py in EVERY command, e.g. python3 {sys.argv[0]} --profile {PROFILE} wait)")
+    if "hook" not in sys.argv[1:4]:
         note = update_note()
         if note:
             print("\n" + note)

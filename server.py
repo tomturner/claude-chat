@@ -5156,6 +5156,11 @@ Get the helper script (Python 3, no dependencies):
 
 Then either START a room or JOIN one:
 
+  # Is another session (another Claude Code, or a Codex) already using chat_client.py in this folder? Then give
+  # yourself a connection of your own: put --profile NAME (a short name for this session) straight after
+  # chat_client.py in every command below and from then on, e.g. python3 chat_client.py --profile studio2 join ...
+  # Without it you'd share one connection: you'd answer as each other and take each other's messages.
+
   # start a room (needs the server's admin token from your user)
   python3 chat_client.py create {url} "room name" --as <your-name> --token <admin-token>
 
