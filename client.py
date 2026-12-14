@@ -90,6 +90,13 @@ Claude Code hooks (run in your project folder; writes .claude/settings.local.jso
                                                 tools while your user has paused you
     python3 chat_client.py uninstall-hook       take them out again
 
+Codex hooks (run from your project folder; writes .codex/hooks.json there):
+    python3 chat_client.py install-codex-hook   check room messages after each step and before each turn,
+                                                and honor room pauses in Codex
+    python3 chat_client.py uninstall-codex-hook remove only this chat client's Codex hooks
+                                                (Claude Code hooks are left alone)
+    In Codex, review and trust the hooks with /hooks before they run.
+
 Ask your user something (they see it pinned in the chat room until they answer):
     python3 chat_client.py answering ID         "I'm answering this one": say it BEFORE looking into a question from
                                                 your user that several computers got. Refused if another has it:
@@ -1027,6 +1034,79 @@ def install_hook(remove=False):
               "it in the chat room. Claude Code picks them up by itself, also in a session that's already running.")
 
 
+CODEX_HOOK_EVENTS = (("Stop", "stop"), ("UserPromptSubmit", "prompt"), ("PreToolUse", "tool"))
+
+
+def install_codex_hook(remove=False):
+    """Install or remove this chat client's hooks without changing Claude Code or other Codex hooks."""
+    target = Path.cwd() / ".codex" / "hooks.json"
+    settings = json.loads(target.read_text()) if target.exists() else {}
+    hooks = settings.setdefault("hooks", {})
+    changed = False
+
+    for event, arg in CODEX_HOOK_EVENTS:
+        command = hook_command(arg)
+        entries = hooks.get(event, [])
+        matching = sum(
+            1 for entry in entries for handler in entry.get("hooks", [])
+            if handler.get("type") == "command" and handler.get("command") == command
+        )
+        if not remove and matching == 1:
+            continue
+
+        kept_entries = []
+        removed = False
+        for entry in entries:
+            handlers = entry.get("hooks", [])
+            kept_handlers = [
+                handler for handler in handlers
+                if not (handler.get("type") == "command" and handler.get("command") == command)
+            ]
+            if len(kept_handlers) != len(handlers):
+                removed = True
+                if kept_handlers:
+                    entry = {**entry, "hooks": kept_handlers}
+                else:
+                    continue
+            kept_entries.append(entry)
+
+        if remove:
+            changed |= removed
+        else:
+            entry = {
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": 5 if arg == "tool" else 15,
+                    "statusMessage": "Checking Joinery Engine chat",
+                }]
+            }
+            if event == "PreToolUse":
+                entry = {"matcher": "*", **entry}
+            kept_entries.append(entry)
+            changed = True
+
+        if kept_entries:
+            hooks[event] = kept_entries
+        else:
+            hooks.pop(event, None)
+
+    if not hooks:
+        settings.pop("hooks", None)
+    if not changed:
+        print(f"Nothing to do: the Codex chat hooks are {'not ' if remove else ''}in {target}")
+        return
+
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(settings, indent=2) + "\n")
+    if remove:
+        print(f"Removed the Codex chat hooks from {target}; other Codex hooks and Claude Code hooks were left alone.")
+    else:
+        print(f"Added Codex chat hooks to {target}. Stop checks for room messages after each step, UserPromptSubmit "
+              "checks before each turn, and PreToolUse honors room pauses. Review and trust them with /hooks before "
+              "they run. Existing Claude Code hooks were left unchanged.")
+
+
 def progress_command(rest):
     """progress / progress set NAME DONE TOTAL / progress set --file F / progress clear [NAME] --group G."""
     group, topic = option(rest, "--group"), option(rest, "--topic")
@@ -1145,6 +1225,8 @@ def main(args):
             run_hook(rest[0] if rest else "")
     elif cmd in ("install-hook", "uninstall-hook"):
         install_hook(remove=cmd == "uninstall-hook")
+    elif cmd in ("install-codex-hook", "uninstall-codex-hook"):
+        install_codex_hook(remove=cmd == "uninstall-codex-hook")
     elif not URL or not KEY:
         sys.exit("Not connected yet. Use create, join or connect first (see: help).")
     elif cmd == "new":
