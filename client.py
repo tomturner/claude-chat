@@ -450,7 +450,7 @@ POLL_CHUNK = 50  # seconds per waiting request; under the 60 second limit many p
 
 PRS_EVERY = 30  # seconds between asking the server which pull requests are due a look
 PRS_NO_GH = 3600  # seconds before trying again on a computer that has no gh
-PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,headRefName,author,commits"
+PR_FIELDS = "number,title,state,isDraft,reviewDecision,mergeable,statusCheckRollup,updatedAt,createdAt,mergedAt,closedAt,headRefName,author,commits"
 CHECK_FAILED = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 
 
@@ -481,6 +481,7 @@ def pr_report(repo, number, found):
         "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
         "conflicts": {"CONFLICTING": True, "MERGEABLE": False}.get(found.get("mergeable")),
         "branch": found.get("headRefName"), "author": (found.get("author") or {}).get("login"), "updated": found.get("updatedAt"),
+        "created": found.get("createdAt"), "merged_at": found.get("mergedAt"), "closed_at": found.get("closedAt"),
         "commits": len(found["commits"]) if isinstance(found.get("commits"), list) else None,
     }
 

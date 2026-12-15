@@ -723,6 +723,42 @@
   #ghbox { width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
   #waitbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
   #waitbox::backdrop { background: rgba(0,0,0,.5); }
+  /* Statistics: raised against done. Two series, so two colours (validated apart for colour-blind readers, light and dark). */
+  #statbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(1040px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; --s1: #257de0; --s2: #f47230; }
+  @media (prefers-color-scheme: dark) { #statbox { --s1: #338ced; --s2: #e76624; } }
+  #statbox::backdrop { background: rgba(0,0,0,.5); }
+  #statbox form { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  #statbox h2 { margin: 0; font-size: 18px; }
+  #statbox h3 { margin: 8px 0 0; font-size: 15px; }
+  #statbox .bar { display: flex; justify-content: flex-end; gap: 8px; }
+  #statrange { display: flex; gap: 6px; flex-wrap: wrap; }
+  #statrange button[aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
+  #statbox .tiles { display: flex; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+  #statbox .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 120px; }
+  #statbox .tile .v { font-size: 22px; font-weight: 600; }
+  #statbox .tile .l { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  #statbox .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  #statbox .sw.s1 { background: var(--s1); } #statbox .sw.s2 { background: var(--s2); }
+  #statbox .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  #statbox .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  #statbox svg { width: 100%; height: auto; display: block; }
+  #statbox svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #statbox svg text.peak { fill: var(--text); font-weight: 600; }
+  #statbox svg .grid { stroke: var(--line); stroke-width: 1; }
+  #statbox svg .b1 { fill: var(--s1); } #statbox svg .b2 { fill: var(--s2); }
+  #statbox svg .hit { fill: transparent; outline: none; }
+  #statbox svg .hit:hover, #statbox svg .hit:focus { fill: var(--text); fill-opacity: .06; }
+  #statbox table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  #statbox th, #statbox td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  #statbox th:first-child, #statbox td:first-child { text-align: left; }
+  #statbox tfoot td { font-weight: 600; border-bottom: none; }
+  #stattip { position: fixed; z-index: 5; pointer-events: none; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.18); min-width: 150px; }
+  #stattip .t { color: var(--muted); margin-bottom: 4px; }
+  #stattip .r { display: flex; align-items: center; gap: 6px; }
+  #stattip .r b { min-width: 22px; text-align: right; }
+  #stattip .k { width: 12px; height: 3px; border-radius: 2px; flex: none; background: var(--muted); }
+  #stattip .k.s1 { background: var(--s1); } #stattip .k.s2 { background: var(--s2); }
+  #stattip .k.none { background: transparent; }
   #waitbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
   #waitbox h2 { margin: 0; font-size: 18px; }
   #waitbox .bar { display: flex; justify-content: flex-end; }
@@ -804,6 +840,7 @@
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
         <button type="button" id="progbtn" class="hidden" title="Progress bars the computers keep up to date">📊 Progress</button>
         <button type="button" id="prsbtn" class="hidden" title="The room's open pull requests: draft or ready, checks, review and conflicts. The computers keep it up to date.">🔀 PRs<span class="n"></span></button>
+        <button type="button" id="statsbtn" class="hidden" title="Statistics: jobs and pull requests raised against done, by day or week">📊 Stats</button>
         <button type="button" id="docsbtn" class="hidden" title="Read the documents shared in this room (markdown, HTML, text), with every version">📄 Docs</button>
         <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
       </div>
@@ -1005,6 +1042,16 @@
     <div class="muted">Everything in this room that needs you, in one place. Answer or tick it here; the computer is told straight away.</div>
     <div id="waitlist"></div>
     <div class="bar"><button value="close">Close</button></div>
+  </form>
+</dialog>
+<dialog id="statbox">
+  <form method="dialog">
+    <h2>📊 Statistics</h2>
+    <div class="muted">How much was raised and how much got done in this room, by day or week (in your own time zone).</div>
+    <div id="statrange"></div>
+    <div id="statbody"></div>
+    <div id="stattip" class="hidden"></div>
+    <div class="bar"><button type="button" id="stattable">Show as a table</button><button value="close">Close</button></div>
   </form>
 </dialog>
 <dialog id="ghbox">
@@ -1306,7 +1353,7 @@ function closeRoom() {
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
-  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden');
+  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden'); $('statsbtn').classList.add('hidden');
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -1336,7 +1383,7 @@ async function openRoom(id) {
   $('messages').innerHTML = ''; $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
-  $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {});
+  $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {}); $('statsbtn').classList.remove('hidden');
   closeDoc();
   showArchived(room);
   renderTopics(); topicPlaceholder(); updateTarget();  // who it'll reach: this room's topic, not the last room's
@@ -4214,6 +4261,175 @@ $('ghremove').addEventListener('click', async () => {
   catch (err) { $('ghmsg').textContent = err.message; }
 });
 
+// ---- statistics: raised against done, for jobs and for pull requests ----
+const STAT_RANGES = [['14d', 'Last 14 days', 14, 'day'], ['30d', 'Last 30 days', 30, 'day'], ['12w', 'Last 12 weeks', 12, 'week'], ['all', 'All time', 0, 'all']];
+const stat = { data: null, range: '30d', table: false };
+const SVGNS = 'http://www.w3.org/2000/svg';
+function statBuckets() {
+  const [, , n, unit] = STAT_RANGES.find(r => r[0] === stat.range), d = stat.data;
+  const now = new Date(d.now * 1000), day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const monday = x => new Date(x.getFullYear(), x.getMonth(), x.getDate() - (x.getDay() + 6) % 7);
+  let step = unit, first;
+  if (unit === 'day') first = new Date(day0.getFullYear(), day0.getMonth(), day0.getDate() - (n - 1));
+  else if (unit === 'week') { const m = monday(day0); first = new Date(m.getFullYear(), m.getMonth(), m.getDate() - 7 * (n - 1)); }
+  else {
+    const times = [...d.jobs.map(j => j.raised), ...d.prs.map(p => p.raised)].filter(Boolean);
+    const oldest = new Date((times.length ? Math.min(...times) : d.now) * 1000), days = (day0 - oldest) / 864e5;
+    step = days <= 45 ? 'day' : days <= 183 ? 'week' : 'month';
+    first = step === 'day' ? new Date(oldest.getFullYear(), oldest.getMonth(), oldest.getDate())
+      : step === 'week' ? monday(oldest) : new Date(oldest.getFullYear(), oldest.getMonth(), 1);
+  }
+  const out = [];
+  for (let a = first; a <= now && out.length < 400;) {
+    const b = step === 'day' ? new Date(a.getFullYear(), a.getMonth(), a.getDate() + 1)
+      : step === 'week' ? new Date(a.getFullYear(), a.getMonth(), a.getDate() + 7) : new Date(a.getFullYear(), a.getMonth() + 1, 1);
+    const dm = a.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    out.push({ from: a.getTime(), to: b.getTime(),
+      label: step === 'month' ? a.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) : dm,
+      long: step === 'day' ? a.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+        : step === 'week' ? 'Week starting ' + a.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+        : a.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) });
+    a = b;
+  }
+  return { step, buckets: out };
+}
+function statCount(buckets, times) {
+  const counts = buckets.map(() => 0), from = buckets[0].from, to = buckets[buckets.length - 1].to;
+  for (const t of times) {
+    const ms = t * 1000;
+    if (!t || ms < from || ms >= to) continue;
+    let lo = 0, hi = buckets.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (buckets[mid].from <= ms) lo = mid; else hi = mid - 1; }
+    counts[lo]++;
+  }
+  return counts;
+}
+const statSum = a => a.reduce((x, y) => x + y, 0);
+function statEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function statTile(label, value, sw) {
+  const t = statEl('div', 'tile'), l = statEl('div', 'l');
+  if (sw) l.appendChild(statEl('span', 'sw ' + sw));
+  l.appendChild(document.createTextNode(label));
+  t.append(statEl('div', 'v', value.toLocaleString()), l);
+  return t;
+}
+function statTip(ev, target, title, rows) {
+  const tip = $('stattip'); tip.textContent = '';
+  tip.appendChild(statEl('div', 't', title));
+  for (const [cls, value, name] of rows) {
+    const r = statEl('div', 'r');
+    r.append(statEl('span', 'k ' + cls), statEl('b', '', value.toLocaleString()), statEl('span', '', name));
+    tip.appendChild(r);
+  }
+  tip.classList.remove('hidden');
+  const box = target.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  const x = ev && ev.clientX != null && ev.type !== 'focus' ? ev.clientX : box.left + box.width / 2;
+  const y = ev && ev.clientY != null && ev.type !== 'focus' ? ev.clientY : box.top + 20;
+  tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px';
+  tip.style.top = Math.max(8, Math.min(innerHeight - h - 8, y - h - 10)) + 'px';
+}
+function statChart(buckets, step, a, b, names, extra) {
+  // Grouped columns on one axis: raised beside done for each day, week or month.
+  const W = 980, H = 230, L = 34, R = 8, T = 18, B = 26, pw = W - L - R, ph = H - T - B;
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${names[0]} and ${names[1]} for each ${step}; the table view has every number`);
+  const add = (tag, attrs, text) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  const top = Math.max(1, ...a, ...b), mag = Math.pow(10, Math.floor(Math.log10(top)));
+  const tick = [1, 2, 5, 10, 20, 50].map(m => Math.max(1, m * mag / 10)).find(t => top / t <= 5), max = Math.ceil(top / tick) * tick;
+  const y = v => T + ph - (v / max) * ph;
+  for (let v = 0; v <= max + 1e-9; v += tick) {
+    add('line', { class: 'grid', x1: L, x2: W - R, y1: y(v), y2: y(v) });
+    add('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, String(Math.round(v * 10) / 10));
+  }
+  const band = pw / buckets.length, bw = Math.max(2, Math.min(24, Math.floor((band * 0.72 - 2) / 2)));
+  const every = Math.max(1, Math.ceil(58 / band));
+  const column = (cls, x, v) => {
+    if (!v) return;
+    const h = Math.max(2, (v / max) * ph), r = Math.min(4, bw / 2, h), y0 = T + ph;
+    add('path', { class: cls, d: `M${x},${y0} V${y0 - h + r} Q${x},${y0 - h} ${x + r},${y0 - h} H${x + bw - r} Q${x + bw},${y0 - h} ${x + bw},${y0 - h + r} V${y0} Z` });
+  };
+  const peakA = a.indexOf(Math.max(...a)), peakB = b.indexOf(Math.max(...b));
+  buckets.forEach((bk, i) => {
+    const mid = L + band * (i + 0.5);
+    column('b1', mid - bw - 1, a[i]); column('b2', mid + 1, b[i]);
+    // one number on the tallest column of each series; the tooltip and the table have the rest
+    if (i === peakA && a[i]) add('text', { class: 'peak', x: mid - 1 - bw / 2, y: y(a[i]) - 4, 'text-anchor': 'middle' }, String(a[i]));
+    if (i === peakB && b[i]) add('text', { class: 'peak', x: mid + 1 + bw / 2, y: y(b[i]) - 4, 'text-anchor': 'middle' }, String(b[i]));
+    if ((buckets.length - 1 - i) % every === 0) add('text', { x: mid, y: H - 8, 'text-anchor': 'middle' }, bk.label);
+  });
+  buckets.forEach((bk, i) => {
+    const hit = add('rect', { class: 'hit', x: L + band * i, y: T, width: band, height: ph, tabindex: 0 });
+    const rows = [['s1', a[i], names[0]], ['s2', b[i], names[1]], ...extra.map(([name, counts]) => ['none', counts[i], name]).filter(r => r[1])];
+    hit.setAttribute('aria-label', `${bk.long}: ` + rows.map(r => `${r[1]} ${r[2]}`).join(', '));
+    const show = ev => statTip(ev, hit, bk.long, rows);
+    hit.addEventListener('pointermove', show); hit.addEventListener('focus', show);
+    hit.addEventListener('pointerleave', () => $('stattip').classList.add('hidden'));
+    hit.addEventListener('blur', () => $('stattip').classList.add('hidden'));
+  });
+  return svg;
+}
+function statLegend(first, second) {
+  const l = statEl('div', 'legend');
+  for (const [cls, name] of [['s1', first], ['s2', second]]) { const s = statEl('span'); s.append(statEl('span', 'sw ' + cls), document.createTextNode(name)); l.appendChild(s); }
+  return l;
+}
+function renderStats() {
+  const body = $('statbody'), d = stat.data;
+  $('stattip').classList.add('hidden');
+  const ranges = $('statrange'); ranges.textContent = '';
+  for (const [id, name] of STAT_RANGES) {
+    const b = statEl('button', '', name); b.type = 'button'; b.setAttribute('aria-pressed', String(id === stat.range));
+    b.addEventListener('click', () => { stat.range = id; renderStats(); });
+    ranges.appendChild(b);
+  }
+  $('stattable').textContent = stat.table ? 'Show as charts' : 'Show as a table';
+  if (!d) { body.textContent = 'Loading…'; return; }
+  body.textContent = '';
+  const { step, buckets } = statBuckets();
+  const jr = statCount(buckets, d.jobs.map(j => j.raised)), jd = statCount(buckets, d.jobs.map(j => j.done));
+  const jc = statCount(buckets, d.jobs.filter(j => !j.dropped).map(j => j.closed)), jx = statCount(buckets, d.jobs.filter(j => j.dropped).map(j => j.closed));
+  const pr = statCount(buckets, d.prs.map(p => p.raised)), pm = statCount(buckets, d.prs.filter(p => p.state === 'merged').map(p => p.ended));
+  const pc = statCount(buckets, d.prs.filter(p => p.state === 'closed').map(p => p.ended));
+  const per = step === 'day' ? 'day' : step === 'week' ? 'week (Monday to Sunday)' : 'month';
+  const undated = d.prs.filter(p => !p.dated).length;
+  const prNote = undated ? `No dates from GitHub yet for ${undated} of the ${d.prs.length} pull requests: those are counted from when they were put on this room's list and when they were seen to finish.` : '';
+  if (stat.table) {
+    const t = statEl('table'), head = statEl('tr');
+    for (const h of [step === 'day' ? 'Day' : step === 'week' ? 'Week starting' : 'Month', 'Jobs raised', 'Jobs done', 'Jobs ticked by you', 'Jobs no longer needed', 'PRs raised', 'PRs merged', 'PRs closed unmerged']) head.appendChild(statEl('th', '', h));
+    const thead = statEl('thead'); thead.appendChild(head); t.appendChild(thead);
+    const tb = statEl('tbody'), cols = [jr, jd, jc, jx, pr, pm, pc];
+    buckets.forEach((bk, i) => { const r = statEl('tr'); r.appendChild(statEl('td', '', bk.label)); for (const c of cols) r.appendChild(statEl('td', '', String(c[i]))); tb.prepend(r); });
+    t.appendChild(tb);
+    const foot = statEl('tr'); foot.appendChild(statEl('td', '', 'Total')); for (const c of cols) foot.appendChild(statEl('td', '', statSum(c).toLocaleString()));
+    const tf = statEl('tfoot'); tf.appendChild(foot); t.appendChild(tf);
+    body.appendChild(t);
+    if (prNote) body.appendChild(statEl('div', 'muted', prNote));
+    return;
+  }
+  const openJobs = d.jobs.filter(j => !j.closed && !j.done).length, toCheck = d.jobs.filter(j => j.done && !j.closed).length;
+  body.appendChild(statEl('h3', '', 'Jobs and tasks'));
+  body.appendChild(statEl('div', 'muted', `Raised: when it was put on the list. Done: when its computer signed it off (or when it was ticked, if it never was). Per ${per}.`));
+  const jt = statEl('div', 'tiles');
+  jt.append(statTile('Raised in this period', statSum(jr), 's1'), statTile('Done in this period', statSum(jd), 's2'),
+    statTile('Still being worked on', openJobs), statTile('Done, waiting for your tick', toCheck));
+  body.append(jt, statLegend('Raised', 'Done'));
+  body.appendChild(statChart(buckets, step, jr, jd, ['raised', 'done'], [['ticked by you', jc], ['closed as no longer needed', jx]]));
+  body.appendChild(statEl('h3', '', 'Pull requests'));
+  body.appendChild(statEl('div', 'muted', `Raised: when it was opened on GitHub. Merged: when it was merged. Per ${per}.`));
+  const pt = statEl('div', 'tiles');
+  pt.append(statTile('Raised in this period', statSum(pr), 's1'), statTile('Merged in this period', statSum(pm), 's2'),
+    statTile('Open now', d.prs.filter(p => p.state === 'open' || p.state === 'draft').length));
+  body.append(pt, statLegend('Raised', 'Merged'));
+  body.appendChild(statChart(buckets, step, pr, pm, ['raised', 'merged'], [['closed without merging', pc]]));
+  if (prNote) body.appendChild(statEl('div', 'muted', prNote));
+}
+$('statsbtn').addEventListener('click', async () => {
+  $('statbox').showModal(); renderStats();
+  try { stat.data = await keyed('/stats'); renderStats(); }
+  catch (err) { if (!stat.data) $('statbody').textContent = err.message; }
+});
+$('stattable').addEventListener('click', () => { stat.table = !stat.table; renderStats(); });
 $('prsbtn').addEventListener('click', () => {
   const open = $('app').classList.contains('prs-open');
   try { localStorage.setItem(prsKey(), open ? '0' : '1'); } catch {}

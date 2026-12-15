@@ -432,6 +432,11 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN task_id INTEGER")
             task_history_backfill(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id) WHERE task_id IS NOT NULL")
+        if "signed" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
+            # When its computer signed it off as done (your user often ticks jobs days later, many at once).
+            conn.execute("ALTER TABLE tasks ADD COLUMN signed REAL")
+            conn.execute("UPDATE tasks SET signed = (SELECT MAX(m.created) FROM messages m WHERE m.task_id = tasks.id "
+                         "AND m.room_id = tasks.room_id AND m.kind = 'task' AND m.text LIKE '🧪 % signed off job %')")
         if "priority" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
             conn.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2")  # see PRIORITIES
             conn.execute("ALTER TABLE tasks ADD COLUMN obe INTEGER")  # closed as overtaken by events, not done
@@ -866,6 +871,8 @@ def store_pr(conn, row, item, by, now):
         # an older chat_client.py doesn't count them: keep the last count
         "commits": min(item["commits"], 99999) if isinstance(item.get("commits"), int) and item["commits"] >= 0 else old.get("commits"),
     }
+    for key in ("created", "merged_at", "closed_at"):  # GitHub's own dates, for the statistics; an older chat_client.py sends none
+        info[key] = text(key, 40) or old.get(key)
     for key, n in (("failing", count("fail")), ("running", count("pending"))):  # which checks, by name
         names = item.get(key)
         if isinstance(names, list) and n:
@@ -890,8 +897,9 @@ GH_EVERY_LONG = 90
 GH_LONG_LIST = 60
 GH_BATCH = 40  # pull requests asked about in one request
 GH_NAME = "GitHub key"  # who looked, as the page shows it
+GH_DATES_TRIED = set()  # finished pull requests whose dates have been asked for since the server started
 GITHUB = {"wake": threading.Event(), "error": None, "ok": None, "warn": None, "until": 0}
-GH_PR_FIELDS = ("number title state isDraft reviewDecision mergeable updatedAt headRefName author { login } "
+GH_PR_FIELDS = ("number title state isDraft reviewDecision mergeable updatedAt createdAt mergedAt closedAt headRefName author { login } "
                 "count: commits { totalCount } "
                 "last: commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename "
                 "... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }")
@@ -954,6 +962,7 @@ def github_item(repo, number, found):
         "checks": checks, "review": (found.get("reviewDecision") or "").lower() or None,
         "conflicts": {"CONFLICTING": True, "MERGEABLE": False}.get(found.get("mergeable")),
         "branch": found.get("headRefName"), "author": (found.get("author") or {}).get("login"), "updated": found.get("updatedAt"),
+        "created": found.get("createdAt"), "merged_at": found.get("mergedAt"), "closed_at": found.get("closedAt"),
         "commits": (found.get("count") or {}).get("totalCount"),
     }
 
@@ -1090,6 +1099,17 @@ def github_round(asked=False):
         missed = failed_at(failed, GH_NAME)  # one it couldn't see isn't asked for every time
         if (now - missed >= PR_FAILED_FOR / 2 or asked) and (r["checked"] or 0) < now - every + 2:
             due[(r["repo"], r["number"])] = True
+    if len(due) < GH_BATCH:
+        # Once each: when GitHub says a finished pull request was raised and merged, for the statistics (those
+        # that finished before the server kept dates, or were first seen already merged).
+        with db() as conn:
+            for r in conn.execute("SELECT repo, number, info FROM room_prs WHERE removed IS NULL AND state IN ('merged', 'closed')"):
+                key = (r["repo"], r["number"])
+                if key not in GH_DATES_TRIED and key not in due and '"created": "' not in (r["info"] or ""):
+                    GH_DATES_TRIED.add(key)
+                    due[key] = True
+                    if len(due) >= GH_BATCH:
+                        break
     wanted, changed = [k for k in due if re.fullmatch(r"[\w.-]+/[\w.-]+", k[0])], False
     for start in range(0, len(wanted), GH_BATCH):
         try:
@@ -2016,6 +2036,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.whoami(conn, self.member(conn))
             case ("POST", ["pr"]):
                 self.set_pr(conn, self.member(conn))
+            case ("GET", ["stats"]):
+                self.stats(conn, self.member(conn))
             case ("GET", ["prs"]):
                 self.list_prs(conn, self.member(conn))
             case ("POST", ["prs"]):
@@ -2236,6 +2258,43 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"prs": prs})
 
     # ---- the room's pull requests: which are still open, and how each one stands ----
+
+    def stats(self, conn, me):
+        """When each job and pull request in the room was raised and when it was done, as plain times (seconds),
+        for the statistics page to count by day or week in the viewer's own time zone.
+        A job is done when its computer signed it off (your user often ticks them much later, many at once);
+        one never signed off counts from when it was closed."""
+        humans = self.human_names(conn, me)
+        jobs = []
+        for r in conn.execute("SELECT id, created, done, obe, signed, failed, owner, worker, message_id FROM tasks "
+                              "WHERE room_id = ? ORDER BY id", (me["room_id"],)):
+            waiting = not r["done"] and r["worker"] and r["owner"] in humans and not r["failed"]  # signed off, with you to check
+            finished = None if r["obe"] else (r["signed"] if r["signed"] and (r["done"] or waiting) else r["done"])
+            if finished and r["done"]:
+                finished = min(finished, r["done"])
+            jobs.append({"id": r["id"], "raised": r["created"], "done": finished, "closed": r["done"],
+                         "dropped": bool(r["obe"]), "job": r["message_id"] is not None})
+        def when(text):
+            try:
+                return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
+            except ValueError:
+                return None
+        prs = []
+        for r in conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND state IS NOT NULL "
+                              "ORDER BY number", (me["room_id"],)):
+            try:
+                info = json.loads(r["info"]) if r["info"] else {}
+            except ValueError:
+                info = {}
+            raised, gone = when(info.get("created")), info.get("gone") if isinstance(info.get("gone"), (int, float)) else None
+            ended = None
+            if r["state"] == "merged":
+                ended = when(info.get("merged_at")) or gone or r["checked"]
+            elif r["state"] == "closed":
+                ended = when(info.get("closed_at")) or gone or r["checked"]
+            prs.append({"repo": r["repo"], "number": r["number"], "raised": raised or r["added"], "state": r["state"],
+                        "ended": ended, "dated": raised is not None})
+        self.send_json({"now": time.time(), "jobs": jobs, "prs": prs})
 
     def list_prs(self, conn, me):
         """The room's outstanding pull requests (open or draft), newest first, and how fresh that is.
@@ -4041,7 +4100,7 @@ class Handler(BaseHTTPRequestHandler):
                                      f'user knows what to check: task done {row["id"]} "Times now show as 1h 05m; '
                                      f'tested with 65 and 600 minutes".')
             conn.execute("UPDATE tasks SET owner = ?, worker = ?, claimed = ?, note = ?, touched = ?, reminders = 0, "
-                         "reminded = NULL, latest = NULL WHERE id = ?", (user, me["name"], now, note, now, row["id"]))
+                         "reminded = NULL, latest = NULL, signed = ? WHERE id = ?", (user, me["name"], now, note, now, now, row["id"]))
             self.clear_task_status(conn, row)
             self.notice(conn, me, "task", f"🧪 {me['name']} signed off job {row['id']}: {row['text']}\n\n{note}\n\n"
                                           "Check it, then tick it in the topic's jobs, or press ✗ Didn't work.", sorted(humans))
