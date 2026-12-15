@@ -724,6 +724,60 @@
   #waitbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
   #waitbox::backdrop { background: rgba(0,0,0,.5); }
   /* Statistics: raised against done. Two series, so two colours (validated apart for colour-blind readers, light and dark). */
+  #main.jobs-on > :not(#roomhead):not(#jobspage) { display: none !important; }
+  #jobsbtn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  #jobspage { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+  #jobspage .top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 20px 8px; }
+  #jobspage .top h2 { margin: 0; font-size: 18px; white-space: nowrap; }
+  #jobspage .top #jobsq { flex: 1 1 260px; min-width: 180px; width: auto; padding: 7px 12px; }
+  #jobspage .top select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 190px; }
+  #jobsfilters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 0 20px 10px; border-bottom: 1px solid var(--line); }
+  #jobsfilters button { font-size: 13px; padding: 4px 11px; border-radius: 999px; white-space: nowrap; }
+  #jobsfilters button .n { color: var(--muted); margin-left: 5px; font-variant-numeric: tabular-nums; }
+  #jobsfilters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #jobsfilters button[aria-pressed="true"] .n { color: #fff; opacity: .85; }
+  #jobsfilters .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+  #jobsfilters .count { margin-left: auto; font-size: 12px; color: var(--muted); }
+  #jobsfilters .closeall { border-color: #1e8449; color: #1e8449; background: none; }
+  #jobslist { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 30px; }
+  #jobslist table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  #jobslist th { position: sticky; top: 0; background: var(--bg); text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1; }
+  #jobslist td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  #jobslist tbody tr { cursor: pointer; }
+  #jobslist tbody tr:hover, #jobslist tbody tr:focus { background: var(--panel); outline: none; }
+  #jobslist tbody tr.sel { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+  #jobslist td.id { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #jobslist td.what { overflow-wrap: anywhere; min-width: 160px; }
+  #jobslist td.what .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #jobslist tr.closed td.what .t { color: var(--muted); }
+  #jobslist td.what .sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; color: var(--muted); margin-top: 2px; }
+  #jobslist td.what .tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+  #jobslist td.what .tags:empty { display: none; }
+  #jobslist .tag { font-size: 11px; border-radius: 6px; padding: 0 5px; white-space: nowrap; border: 1px solid var(--line); color: var(--muted); text-decoration: none; }
+  #jobslist a.tag.merged { border-color: #8e44ad; color: #8e44ad; }
+  #jobslist a.tag.ready { border-color: #1e8449; color: #1e8449; }
+  #jobslist a.tag.open { border-color: var(--accent); color: var(--accent); }
+  #jobslist .tag.prio-urgent { border-color: #c0392b; color: #fff; background: #c0392b; }
+  #jobslist .tag.prio-high { border-color: #b9770e; color: #b9770e; }
+  #jobslist td.topic, #jobslist td.who, #jobslist td.when { white-space: nowrap; font-size: 13px; color: var(--muted); }
+  #jobslist td.topic a { color: var(--muted); text-decoration: none; margin-left: 4px; }
+  #jobslist td.topic a:hover { color: var(--accent); }
+  #jobslist td.st { white-space: nowrap; }
+  #jobslist .pill { display: inline-block; font-size: 12px; border-radius: 999px; padding: 1px 9px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  #jobslist .pill.check { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  #jobslist .pill.doing { border-color: #1e8449; color: #1e8449; }
+  #jobslist .pill.back { border-color: #c0392b; color: #c0392b; }
+  #jobslist .pill.done { border-color: #1e8449; color: #1e8449; }
+  #jobslist td.act { white-space: nowrap; text-align: right; }
+  #jobslist td.act button { font-size: 12px; padding: 2px 8px; background: none; margin-left: 4px; }
+  #jobslist td.act .ok { border-color: #1e8449; color: #1e8449; }
+  #jobslist td.act .no { border-color: #c0392b; color: #c0392b; }
+  #jobslist td.act .quiet { color: var(--muted); }
+  #jobslist .none { color: var(--muted); padding: 40px 0; text-align: center; }
+  #jobslist .more { display: block; margin: 14px auto 0; }
+  #jobspage { container-type: inline-size; }
+  @container (max-width: 900px) { #jobslist .c-topic, #jobslist .c-closed { display: none; } }
+  @container (max-width: 640px) { #jobslist .c-who, #jobslist .c-raised { display: none; } #jobspage .top, #jobsfilters, #jobslist { padding-left: 10px; padding-right: 10px; } }
   #statbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(1040px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; --s1: #257de0; --s2: #f47230; }
   @media (prefers-color-scheme: dark) { #statbox { --s1: #338ced; --s2: #e76624; } }
   #statbox::backdrop { background: rgba(0,0,0,.5); }
@@ -834,6 +888,7 @@
       <div class="tools">
         <button type="button" id="waitbtn" class="hidden" title="Everything in this room that's waiting on you, in one list: questions to answer, jobs to check and pull requests to merge">⏳ Waiting on you</button>
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
+        <button type="button" id="jobsbtn" class="hidden" aria-pressed="false" title="Every job and task in this room on one page: search them, and filter by open, waiting for your check or closed">📋 Jobs</button>
         <button type="button" id="planbtn" class="hidden" title="Each computer's timetable, and whether it's on track. Ask one for a timetable here.">📅 Timetable</button>
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
         <button type="button" id="handoverbtn" class="hidden" title="Ask an agent to write up the room: decisions, open questions, who's doing what">📝 Handover</button>
@@ -846,6 +901,23 @@
       </div>
       <div class="muted" id="roominfo"></div>
     </div>
+    <section id="jobspage" class="hidden" aria-label="Every job and task in this room">
+      <div class="top">
+        <button type="button" id="jobsback" title="Back to the chat (Esc)">← Chat</button>
+        <h2>📋 Jobs</h2>
+        <input id="jobsq" type="search" placeholder="Search jobs: words, a job number, a computer, a pull request number…  ( / )" autocomplete="off" spellcheck="false">
+        <select id="jobstopic" title="Only the jobs of one topic"></select>
+        <select id="jobswho" title="Only the jobs one computer (or you) has or had"></select>
+        <select id="jobssort" title="The order they're listed in">
+          <option value="new">Newest first</option>
+          <option value="old">Oldest first</option>
+          <option value="closed">Latest closed first</option>
+          <option value="prio">Most urgent first</option>
+        </select>
+      </div>
+      <div id="jobsfilters"></div>
+      <div id="jobslist"></div>
+    </section>
     <div id="topicbar" class="hidden" title="Topics: separate conversations in this room"></div>
     <div id="progstrip" class="hidden"></div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
@@ -1134,6 +1206,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const state = { url: location.origin, invite: '', taken: [], user: null, rooms: [], room: null, key: null, lastId: 0, pending: [], poll: null, imgCache: new Map(), members: [], msgs: new Map(), els: new Map() };
+// The full page of a room's jobs and tasks: what's typed and picked there, and every job (finished ones too).
+const jobsPg = { on: false, list: null, filter: 'all', q: '', topic: '', who: '', sort: 'new', limit: 200, key: '', error: '' };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: 'same-origin', ...opts });
@@ -1187,8 +1261,9 @@ async function start() {
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
   $('whoami').textContent = state.user;
-  const id = decodeURIComponent(location.hash.slice(1));
-  if (id && state.rooms.some(r => r.id === id)) openRoom(id);
+  const [first, view] = location.hash.slice(1).split('/');
+  const id = decodeURIComponent(first);
+  if (id && state.rooms.some(r => r.id === id)) openRoom(id).then(() => { if (view === 'jobs' && state.room?.id === id) openJobsPage('replace'); });
   clearInterval(state.poll);
   state.poll = setInterval(tick, 15000);  // a safety net, and keeps "seen 2m ago" current; listen() does the rest
   listen();
@@ -1353,7 +1428,7 @@ function closeRoom() {
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
-  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden'); $('statsbtn').classList.add('hidden');
+  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden'); $('statsbtn').classList.add('hidden'); $('jobsbtn').classList.add('hidden'); hideJobsPage();
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -1384,6 +1459,7 @@ async function openRoom(id) {
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {}); $('statsbtn').classList.remove('hidden');
+  $('jobsbtn').classList.remove('hidden'); hideJobsPage(); jobsPg.list = null; jobsPg.topic = ''; jobsPg.who = '';
   closeDoc();
   showArchived(room);
   renderTopics(); topicPlaceholder(); updateTarget();  // who it'll reach: this room's topic, not the last room's
@@ -1559,7 +1635,11 @@ function accuracyTag(sm) {
 function plansOpen() { try { return JSON.parse(localStorage.getItem('plans-open') || '[]'); } catch { return state.plansOpenList || []; } }
 function setPlansOpen(list) { state.plansOpenList = list; try { localStorage.setItem('plans-open', JSON.stringify(list)); } catch {} }
 
-$('planbtn').addEventListener('click', () => { state.plansShow = $('planpanel').classList.contains('hidden'); renderPlans(); });
+$('planbtn').addEventListener('click', () => {
+  state.plansShow = jobsPg.on || $('planpanel').classList.contains('hidden');
+  if (jobsPg.on) closeJobsPage();  // the timetable is in the chat view
+  renderPlans();
+});
 
 // Every step of a timetable, one row each: ticked, due, late, and which is next.
 function planStepRows(box, sm, cls, owner) {
@@ -2011,7 +2091,8 @@ setInterval(() => { if (state.me) renderRoomExtras(); renderRooms(); renderAllPl
 // Shown when the room has tasks, unless you've hidden it with the button (remembered in this browser).
 function tasksPref() { try { return localStorage.getItem('tasks-shown'); } catch { return null; } }
 $('tasksbtn').addEventListener('click', () => {
-  const show = $('taskpanel').classList.contains('hidden');
+  const show = jobsPg.on || $('taskpanel').classList.contains('hidden');  // from the jobs page: back to the chat, with the list
+  if (jobsPg.on) closeJobsPage();
   try { localStorage.setItem('tasks-shown', show ? '1' : '0'); } catch {}
   state.tasksShow = show;
   renderTasks();
@@ -2026,6 +2107,7 @@ async function refreshTasks() {
   state.tasks = tasks;
   state.jobs = new Map(tasks.filter(t => t.job).map(t => [t.job.message, t]));
   renderTasks(); paintJobs(); renderTopics(); renderWaiting();
+  if (jobsPg.on) await refreshJobsPage();
 }
 
 // ---- jobs: a message made into a task, kept in its topic until you've checked it ----
@@ -2238,6 +2320,12 @@ function renderTasks() {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone';
     b.textContent = state.showDone ? 'Hide finished' : `Show ${done.length} finished`;
     b.addEventListener('click', () => { state.showDone = !state.showDone; renderTasks(); });
+    panel.appendChild(b);
+  }
+  {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'showdone'; b.style.marginLeft = '14px';
+    b.textContent = '📋 Every job on one page, with search';
+    b.addEventListener('click', () => openJobsPage());
     panel.appendChild(b);
   }
   if (tasks.length) {
@@ -2465,6 +2553,221 @@ async function taskAction(t, action, body = {}) {
   await refreshTasks(); await tick();
 }
 
+// ---- the jobs page: every job and task in the room, searched and filtered ----
+
+// Where a job stands, as one word: free, doing, back (sent back to its computer), check, done or obe.
+function jobStatus(t) {
+  if (t.state === 'done') return t.obe ? 'obe' : 'done';
+  if (t.for_user) return 'check';
+  if (!t.owner) return 'free';
+  return t.failed ? 'back' : 'doing';
+}
+const JOB_FILTERS = [
+  ['all', 'All', () => true, ''],
+  ['open', 'Open', s => s === 'free' || s === 'doing' || s === 'back', 'Not finished and not waiting for you: not started, or a computer has it'],
+  ['free', 'Not started', s => s === 'free', 'Nobody has taken it yet'],
+  ['doing', 'In progress', s => s === 'doing' || s === 'back', 'A computer has it, including ones you sent back'],
+  ['check', 'Waiting for your check', s => s === 'check', 'Signed off by its computer: yours to check and tick'],
+  ['closed', 'Closed', s => s === 'done' || s === 'obe', 'Finished, or closed as no longer needed'],
+];
+const jobTopicName = t => t.job ? (t.job.topic ? t.topic_name || roomTopics().find(x => x.id === t.job.topic)?.name || 'a topic' : 'General') : '';
+const jobWho = t => t.state === 'done' ? (t.job && t.job.worker) || t.done_by : t.for_user ? (t.job && t.job.worker) || t.created_by : t.owner || '';
+function jobHay(t) {  // everything a search looks through, in lower case
+  return [`#${t.id}`, t.text, t.note, t.job && t.job.latest, t.owner, t.job && t.job.worker, t.created_by, t.done_by, jobTopicName(t),
+    t.priority !== 'normal' ? t.priority : '', ...(t.prs || []).flatMap(p => [`#${p.number}`, p.repo, p.title])].filter(Boolean).join('\n').toLowerCase();
+}
+
+function hideJobsPage() {
+  const was = jobsPg.on, chat = jobsPg.chat;
+  jobsPg.on = false; jobsPg.chat = null; jobsPg.pushed = false;
+  $('main').classList.remove('jobs-on'); $('jobspage').classList.add('hidden'); $('jobsbtn').setAttribute('aria-pressed', 'false');
+  if (!was) return;
+  // The chat was out of sight, which loses its place: put it back where it was (or at the end, if that's where it was).
+  const box = $('messages');
+  if (chat) box.scrollTop = chat.atBottom ? box.scrollHeight : chat.top;
+  if (state.room && state.key) { keyed('/messages/new').catch(() => {}); markTopicSeen(); }  // you can see the chat again
+}
+function closeJobsPage(fromHistory) {
+  const pushed = jobsPg.pushed;
+  hideJobsPage();
+  if (fromHistory || !state.room) return;
+  if (pushed) history.back();  // the page was one step on from the chat: step back, so Back doesn't return to it
+  else history.replaceState(null, '', '#' + encodeURIComponent(state.room.id));
+}
+async function openJobsPage(how) {
+  if (!state.room) return;
+  if (!jobsPg.on) {
+    const box = $('messages');
+    jobsPg.chat = { top: box.scrollTop, atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 80 };
+    if (how !== 'history') history[how === 'replace' ? 'replaceState' : 'pushState'](null, '', '#' + encodeURIComponent(state.room.id) + '/jobs');
+    jobsPg.pushed = !how;
+  }
+  jobsPg.on = true; jobsPg.limit = 200; jobsPg.key = '';
+  $('main').classList.add('jobs-on'); $('jobspage').classList.remove('hidden'); $('jobsbtn').setAttribute('aria-pressed', 'true');
+  $('jobsq').value = jobsPg.q; $('jobssort').value = jobsPg.sort;
+  renderJobsPage();
+  $('jobsq').focus();
+  await refreshJobsPage();
+}
+async function refreshJobsPage() {
+  const room = state.room;
+  if (!room || !state.key) return;
+  try {
+    const { tasks } = await keyed('/tasks?all=1');
+    if (room !== state.room) return;
+    jobsPg.list = tasks; jobsPg.error = '';
+  } catch (err) { if (room !== state.room) return; jobsPg.error = err.message; }
+  renderJobsPage();
+}
+
+function renderJobsPage() {
+  if (!jobsPg.on) return;
+  const list = jobsPg.list, live = !state.room?.archived, picked = docState.cur?.job || 0;
+  // Only redraw when something changed, so the list doesn't jump while you're reading it.
+  const key = JSON.stringify([list, jobsPg.filter, jobsPg.q, jobsPg.topic, jobsPg.who, jobsPg.sort, jobsPg.limit, live, picked, jobsPg.error, state.user]);
+  if (key === jobsPg.key) return;
+  jobsPg.key = key;
+  const box = $('jobslist'), bar = $('jobsfilters');
+  if (!list) { bar.replaceChildren(); box.replaceChildren(Object.assign(document.createElement('div'), { className: 'none', textContent: jobsPg.error || 'Loading…' })); return; }
+
+  // The topic and computer pickers, from what the jobs themselves have.
+  const fill = (sel, first, values, cur) => {
+    const want = [['', first], ...values.map(v => [v, v])];
+    if (JSON.stringify(want) !== sel.dataset.key) {
+      sel.dataset.key = JSON.stringify(want);
+      sel.replaceChildren(...want.map(([v, label]) => Object.assign(document.createElement('option'), { value: v, textContent: label })));
+    }
+    sel.value = want.some(([v]) => v === cur) ? cur : '';
+    return sel.value;
+  };
+  const uniq = xs => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  jobsPg.topic = fill($('jobstopic'), 'Every topic', uniq(list.map(jobTopicName)), jobsPg.topic);
+  jobsPg.who = fill($('jobswho'), 'Anyone', uniq(list.map(jobWho)), jobsPg.who);
+
+  const words = jobsPg.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = list.filter(t => (!jobsPg.topic || jobTopicName(t) === jobsPg.topic) && (!jobsPg.who || jobWho(t) === jobsPg.who)
+    && (!words.length || (h => words.every(w => h.includes(w)))(jobHay(t))));
+  const test = JOB_FILTERS.find(f => f[0] === jobsPg.filter)[2];
+  const shown = found.filter(t => test(jobStatus(t)));
+  const when = t => new Date(t.time).getTime();
+  const order = { new: (a, b) => when(b) - when(a) || b.id - a.id, old: (a, b) => when(a) - when(b) || a.id - b.id,
+    closed: (a, b) => (b.done ? new Date(b.done).getTime() : 0) - (a.done ? new Date(a.done).getTime() : 0) || when(b) - when(a),
+    prio: (a, b) => (a.state === 'done') - (b.state === 'done') || prioRank(a) - prioRank(b) || when(a) - when(b) }[jobsPg.sort];
+  shown.sort(order);
+
+  bar.replaceChildren();
+  for (const [id, label, ok, tip] of JOB_FILTERS) {
+    const b = document.createElement('button'); b.type = 'button'; b.setAttribute('aria-pressed', String(jobsPg.filter === id));
+    if (tip) b.title = tip;
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = found.filter(t => ok(jobStatus(t))).length;
+    b.append(label, n);
+    b.addEventListener('click', () => { jobsPg.filter = id; jobsPg.limit = 200; renderJobsPage(); $('jobslist').scrollTop = 0; });
+    bar.appendChild(b);
+    if (id === 'all' || id === 'doing' || id === 'check') bar.appendChild(Object.assign(document.createElement('span'), { className: 'sep' }));
+  }
+  const signed = shown.filter(t => t.job && jobStatus(t) === 'check' && t.owner === state.user);
+  if (live && jobsPg.filter === 'check' && signed.length > 1) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'closeall'; b.textContent = `✓ Close all ${signed.length}`;
+    b.title = "Tick every one listed as working, as if you'd pressed ✓ Works on each. Each computer is told.";
+    b.addEventListener('click', () => closeSigned(signed));
+    bar.appendChild(b);
+  }
+  const count = document.createElement('span'); count.className = 'count';
+  count.textContent = (jobsPg.error ? `Couldn't refresh (${jobsPg.error}) · ` : '') + (shown.length === list.length ? `${list.length} in all` : `${shown.length} of ${list.length}`);
+  bar.appendChild(count);
+
+  if (!shown.length) {
+    const none = document.createElement('div'); none.className = 'none';
+    none.textContent = !list.length ? 'No jobs or tasks in this room yet. Press 📌 next to Send to make a message a job.'
+      : found.length ? `Nothing under "${JOB_FILTERS.find(f => f[0] === jobsPg.filter)[1]}" here. ${found.length} under All.`
+      : 'Nothing matches. Search looks at each job\'s text, number, latest note, computer, topic and pull requests.';
+    box.replaceChildren(none);
+    return;
+  }
+  const table = document.createElement('table'), head = document.createElement('thead'), body = document.createElement('tbody');
+  const hr = document.createElement('tr');
+  for (const [label, cls] of [['#', ''], ['Job', ''], ['Topic', 'c-topic'], ['Who', 'c-who'], ['Status', ''], ['Raised', 'c-raised'], ['Closed', 'c-closed'], ['', '']])
+    hr.appendChild(Object.assign(document.createElement('th'), { textContent: label, className: cls }));
+  head.appendChild(hr);
+  for (const t of shown.slice(0, jobsPg.limit)) body.appendChild(jobsRow(t, live, picked));
+  table.append(head, body);
+  const top = box.scrollTop;
+  box.replaceChildren(table);
+  if (shown.length > jobsPg.limit) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'more'; b.textContent = `Show the other ${shown.length - jobsPg.limit}`;
+    b.addEventListener('click', () => { jobsPg.limit = Infinity; renderJobsPage(); });
+    box.appendChild(b);
+  }
+  box.scrollTop = top;
+}
+
+function jobsRow(t, live, picked) {
+  const s = jobStatus(t), closed = s === 'done' || s === 'obe';
+  const tr = document.createElement('tr'); tr.tabIndex = 0; tr.className = (closed ? 'closed' : '') + (t.id === picked ? ' sel' : '');
+  const td = (cls, text) => { const c = document.createElement('td'); c.className = cls; if (text != null) c.textContent = text; tr.appendChild(c); return c; };
+  td('id', (t.job ? '📌 ' : '☑ ') + t.id).title = t.job ? 'A job: made from a message' : 'A task: added to the list by hand or by a computer';
+  const what = td('what');
+  what.appendChild(Object.assign(document.createElement('div'), { className: 't', textContent: t.text, title: t.text }));
+  const said = closed || s === 'check' ? t.note : (t.job && t.job.latest && `${t.owner}: ${t.job.latest}`) || (t.failed && t.note && 'What was wrong: ' + t.note) || '';
+  if (said) what.appendChild(Object.assign(document.createElement('div'), { className: 'sub', textContent: said, title: said }));
+  const tags = document.createElement('div'); tags.className = 'tags';
+  if (!closed && t.priority && t.priority !== 'normal') tags.appendChild(Object.assign(document.createElement('span'), { className: 'tag prio-' + t.priority, textContent: PRIORITIES.find(([p]) => p === t.priority)[1] }));
+  if (!closed && t.job && jobStale(t)) tags.appendChild(Object.assign(document.createElement('span'), { className: 'tag', textContent: `⚠ no word for ${ago(t.job.touched || t.time).replace(' ago', '')}` }));
+  for (const p of t.prs || []) {
+    const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
+    const [cls, word] = p.state === 'merged' ? ['merged', '✓ merged'] : p.state === 'closed' ? ['closed', 'closed, not merged']
+      : !p.state ? ['', 'not looked up'] : p.ready ? ['ready', 'ready to merge'] : [p.state, p.state === 'draft' ? 'draft' : 'open'];
+    a.className = 'tag ' + cls; a.textContent = `#${p.number} ${word}`; a.title = (p.title ? p.title + '\n' : '') + `Pull request ${p.repo}#${p.number}. Opens it on GitHub.`;
+    tags.appendChild(a);
+  }
+  what.appendChild(tags);
+  const topic = td('topic c-topic', t.job ? (t.job.topic ? '# ' : '') + jobTopicName(t) : '');
+  if (t.job) {
+    const a = document.createElement('a'); a.href = '#'; a.textContent = '↗'; a.title = 'Go to the message it was made from, in the chat';
+    a.addEventListener('click', e => { e.preventDefault(); showQuestion(t.job.message); });
+    topic.appendChild(a);
+  }
+  td('who c-who', jobWho(t) === state.user ? 'you' : jobWho(t) || '—');
+  const [label, tip] = { free: ['Not started', 'Nobody has taken it yet'], doing: [t.working ? '▶ Working on it now' : 'In progress', `${t.owner} has it`],
+    back: ['❌ Sent back', `It didn't work when tested; ${t.owner} is fixing it`], check: [t.owner === state.user ? '🧪 Waiting for your check' : `🧪 With ${t.owner} to check`, 'Signed off: tick it if it works'],
+    done: ['✅ Done', `Closed by ${t.done_by}`], obe: ['⏭ No longer needed', `Closed by ${t.done_by} as overtaken by events, not done`] }[s];
+  td('st').appendChild(Object.assign(document.createElement('span'), { className: 'pill ' + s, textContent: label, title: tip }));
+  td('when c-raised', ago(t.time)).title = `Raised by ${t.created_by}, ${new Date(t.time).toLocaleString()}`;
+  const c = td('when c-closed', t.done ? ago(t.done) : '');
+  if (t.done) c.title = `Closed by ${t.done_by}, ${new Date(t.done).toLocaleString()}`;
+  const act = td('act');
+  const btn = (text, cls, title, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = text; b.title = title; b.addEventListener('click', fn); act.appendChild(b); };
+  if (live && s === 'check' && t.owner === state.user) {
+    btn('✓ Works', 'ok', 'Close it: it works', () => taskAction(t, 'done'));
+    btn("✗ Didn't work", 'no', 'Send it back with what is still wrong', () => {
+      const why = window.prompt(`What's still wrong with ${t.job ? 'job' : 'task'} ${t.id}?\n"${t.text.slice(0, 200)}"\n\n${(t.job && t.job.worker) || t.created_by} gets this:`, '');
+      if (why !== null) taskAction(t, 'fail', { note: why.trim() });
+    });
+  } else if (live && !closed) btn('⏭ OBE', 'quiet', OBE_TITLE, () => obeTask(t));
+  else if (live) btn('Reopen', 'quiet', 'Not finished after all: open it again', () => taskAction(t, 'reopen'));
+  const open = e => { if (e.target.closest('a, button') || String(window.getSelection()).trim()) return; openJob(t.id).then(renderJobsPage); renderJobsPage(); };
+  tr.addEventListener('click', open);
+  tr.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === tr) open(e); });
+  return tr;
+}
+
+$('jobsbtn').addEventListener('click', () => jobsPg.on ? closeJobsPage() : openJobsPage());
+$('jobsback').addEventListener('click', () => closeJobsPage());
+$('jobsq').addEventListener('input', () => { jobsPg.q = $('jobsq').value; jobsPg.limit = 200; renderJobsPage(); $('jobslist').scrollTop = 0; });
+$('jobstopic').addEventListener('change', () => { jobsPg.topic = $('jobstopic').value; renderJobsPage(); });
+$('jobswho').addEventListener('change', () => { jobsPg.who = $('jobswho').value; renderJobsPage(); });
+$('jobssort').addEventListener('change', () => { jobsPg.sort = $('jobssort').value; renderJobsPage(); });
+document.addEventListener('keydown', e => {  // "/" jumps to the search box
+  if (e.key !== '/' || !jobsPg.on || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') || e.target.closest?.('textarea, input, select')) return;
+  e.preventDefault(); $('jobsq').focus(); $('jobsq').select();
+});
+window.addEventListener('popstate', () => {  // Back and Forward move between the chat and the jobs page
+  const [first, view] = location.hash.slice(1).split('/');
+  const jobs = view === 'jobs' && !!state.room && decodeURIComponent(first) === state.room.id;
+  if (jobs && !jobsPg.on) openJobsPage('history');
+  else if (!jobs && jobsPg.on) closeJobsPage(true);
+});
+
 // Opening a room: the newest messages of the topic you're in first, so there's something to read at once,
 // then the newest of the whole room, then everything older in the background (state.older, a promise that
 // it's all there). Loading the lot before showing any took seconds in a room with thousands of messages.
@@ -2526,7 +2829,7 @@ async function fetchMessages() {
     if (data.messages.length && (atBottom || data.messages.some(m => m.from === state.user && !['reaction', 'reminder', 'plan', 'update'].includes(m.kind)))) box.scrollTop = box.scrollHeight;
     if (data.messages.length < 500) break;
   }
-  keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
+  if (!jobsPg.on) keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts (not while the jobs page covers the chat)
   topicEmpty(); markTopicSeen(); paintAsks();
 }
 
@@ -3458,6 +3761,7 @@ function renderAsks() {
 }
 
 async function showQuestion(id, focus) {
+  if (jobsPg.on) closeJobsPage();  // the message is in the chat
   let el = msgEl(id);
   if (!el && state.older) { await state.older; el = msgEl(id); }  // an old one, in a room that's still filling in
   if (!el) return;
@@ -3546,6 +3850,7 @@ function closeDoc() {
   docState.cur = null; docState.files = null;
   $('docbody').replaceChildren(); $('docnew').classList.add('hidden');
   docShow(false);
+  if (jobsPg.on) renderJobsPage();  // nothing is picked out in the list any more
 }
 
 function docButtons(kind) {  // kind: 'list', 'file', 'message' or 'job'
@@ -3824,9 +4129,11 @@ $('docver').addEventListener('change', () => {
   if (f) openDoc({ file: f });
 });
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || $('docview').classList.contains('hidden')) return;
-  if (document.querySelector('dialog[open]') || e.target.closest?.('textarea, input, select')) return;
-  closeDoc();
+  if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+  if (e.target === $('jobsq')) { if ($('jobsq').value) { e.preventDefault(); $('jobsq').value = ''; jobsPg.q = ''; renderJobsPage(); } else $('jobsq').blur(); return; }
+  if (e.target.closest?.('textarea, input, select')) return;
+  if (!$('docview').classList.contains('hidden')) { closeDoc(); return; }
+  if (jobsPg.on) closeJobsPage();
 });
 
 // ---- previews of text attachments (logs, diffs, code) ----
@@ -5115,7 +5422,7 @@ function topicEmpty() {
 
 // Tell the server how far you've read this topic, so its unread count (and the room's) is right.
 function markTopicSeen() {
-  if (!state.room || document.hidden) return;
+  if (!state.room || document.hidden || jobsPg.on) return;
   const id = Math.max(0, ...[...state.msgs.values()].filter(m => topicOf(m) === (state.topic || 0)).map(m => m.id));
   const k = state.topic || 0;
   if (!id || (state.topicSeen || {})[k] >= id) return;

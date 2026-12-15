@@ -3841,12 +3841,13 @@ class Handler(BaseHTTPRequestHandler):
         topic = conn.execute("SELECT * FROM topics WHERE id = ?", (row["topic_id"],)).fetchone()
         return topic is None or self.in_topic(topic, me)
 
-    def tasks(self, conn, me):
-        """Unfinished tasks (most urgent, then oldest, first), then the most recently finished ones."""
+    def tasks(self, conn, me, every=False):
+        """Unfinished tasks (most urgent, then oldest, first), then the most recently finished ones
+        (every finished one for the page's full list of jobs)."""
         todo = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NULL ORDER BY priority, id",
                             (me["room_id"],)).fetchall()
         done = conn.execute("SELECT * FROM tasks WHERE room_id = ? AND done IS NOT NULL ORDER BY done DESC LIMIT ?",
-                            (me["room_id"], DONE_SHOWN)).fetchall()
+                            (me["room_id"], -1 if every else DONE_SHOWN)).fetchall()
         humans = self.human_names(conn, me)
         topics = self.topic_rows(conn, me["room_id"])
         out = []
@@ -3861,7 +3862,7 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def list_tasks(self, conn, me):
-        self.send_json({"tasks": self.tasks(conn, me)})
+        self.send_json({"tasks": self.tasks(conn, me, every=self.query.get("all") == "1")})
 
     def task_history(self, conn, me, task_id):
         """Everything about one task or job, oldest first: the message a job was made from, the replies under it
