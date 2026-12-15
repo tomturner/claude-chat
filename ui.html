@@ -4569,7 +4569,7 @@ $('ghremove').addEventListener('click', async () => {
 });
 
 // ---- statistics: raised against done, for jobs and for pull requests ----
-const STAT_RANGES = [['14d', 'Last 14 days', 14, 'day'], ['30d', 'Last 30 days', 30, 'day'], ['12w', 'Last 12 weeks', 12, 'week'], ['all', 'All time', 0, 'all']];
+const STAT_RANGES = [['7d', 'Last 7 days', 7, 'day'], ['14d', 'Last 14 days', 14, 'day'], ['30d', 'Last 30 days', 30, 'day'], ['12w', 'Last 12 weeks', 12, 'week'], ['all', 'All time', 0, 'all']];
 const stat = { data: null, range: '30d', table: false };
 const SVGNS = 'http://www.w3.org/2000/svg';
 function statBuckets() {
@@ -4591,7 +4591,7 @@ function statBuckets() {
     const b = step === 'day' ? new Date(a.getFullYear(), a.getMonth(), a.getDate() + 1)
       : step === 'week' ? new Date(a.getFullYear(), a.getMonth(), a.getDate() + 7) : new Date(a.getFullYear(), a.getMonth() + 1, 1);
     const dm = a.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-    out.push({ from: a.getTime(), to: b.getTime(),
+    out.push({ from: a.getTime(), to: b.getTime(), day: step === 'day' ? a.toLocaleDateString(undefined, { weekday: 'short' }) : '',
       label: step === 'month' ? a.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }) : dm,
       long: step === 'day' ? a.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
         : step === 'week' ? 'Week starting ' + a.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
@@ -4637,7 +4637,7 @@ function statTip(ev, target, title, rows) {
 }
 function statChart(buckets, step, a, b, names, extra) {
   // Grouped columns on one axis: raised beside done for each day, week or month.
-  const W = 980, H = 230, L = 34, R = 8, T = 18, B = 26, pw = W - L - R, ph = H - T - B;
+  const W = 980, H = step === 'day' ? 244 : 230, L = 34, R = 8, T = 18, B = step === 'day' ? 40 : 26, pw = W - L - R, ph = H - T - B;
   const svg = document.createElementNS(SVGNS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', `${names[0]} and ${names[1]} for each ${step}; the table view has every number`);
@@ -4663,7 +4663,7 @@ function statChart(buckets, step, a, b, names, extra) {
     // one number on the tallest column of each series; the tooltip and the table have the rest
     if (i === peakA && a[i]) add('text', { class: 'peak', x: mid - 1 - bw / 2, y: y(a[i]) - 4, 'text-anchor': 'middle' }, String(a[i]));
     if (i === peakB && b[i]) add('text', { class: 'peak', x: mid + 1 + bw / 2, y: y(b[i]) - 4, 'text-anchor': 'middle' }, String(b[i]));
-    if ((buckets.length - 1 - i) % every === 0) add('text', { x: mid, y: H - 8, 'text-anchor': 'middle' }, bk.label);
+    if ((buckets.length - 1 - i) % every === 0) { if (bk.day) add('text', { class: 'peak', x: mid, y: H - 22, 'text-anchor': 'middle' }, bk.day); add('text', { x: mid, y: H - 8, 'text-anchor': 'middle' }, bk.label); }
   });
   buckets.forEach((bk, i) => {
     const hit = add('rect', { class: 'hit', x: L + band * i, y: T, width: band, height: ph, tabindex: 0 });
@@ -4706,7 +4706,7 @@ function renderStats() {
     for (const h of [step === 'day' ? 'Day' : step === 'week' ? 'Week starting' : 'Month', 'Jobs raised', 'Jobs done', 'Jobs ticked by you', 'Jobs no longer needed', 'PRs raised', 'PRs merged', 'PRs closed unmerged']) head.appendChild(statEl('th', '', h));
     const thead = statEl('thead'); thead.appendChild(head); t.appendChild(thead);
     const tb = statEl('tbody'), cols = [jr, jd, jc, jx, pr, pm, pc];
-    buckets.forEach((bk, i) => { const r = statEl('tr'); r.appendChild(statEl('td', '', bk.label)); for (const c of cols) r.appendChild(statEl('td', '', String(c[i]))); tb.prepend(r); });
+    buckets.forEach((bk, i) => { const r = statEl('tr'); r.appendChild(statEl('td', '', (bk.day ? bk.day + ' ' : '') + bk.label)); for (const c of cols) r.appendChild(statEl('td', '', String(c[i]))); tb.prepend(r); });
     t.appendChild(tb);
     const foot = statEl('tr'); foot.appendChild(statEl('td', '', 'Total')); for (const c of cols) foot.appendChild(statEl('td', '', statSum(c).toLocaleString()));
     const tf = statEl('tfoot'); tf.appendChild(foot); t.appendChild(tf);
