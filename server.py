@@ -1028,7 +1028,14 @@ GEMINI_API = os.environ.get("GEMINI_BASE_URL", "").rstrip("/") or "https://gener
 GEMINI_MODELS = [("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"), ("gemini-3.6-flash", "Gemini 3.6 Flash"),
                  ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("gemini-4-hydrogen", "Gemini 4 Hydrogen")]
 GEMINI = {"listed": None, "levels": {}}  # listed: (key, when, [(id, name)]); levels: the least thinking each model accepts
-PROVIDERS = {"anthropic": "Anthropic (Claude)", "google": "Google AI Studio (Gemini)"}
+PROVIDERS = {"anthropic": "Anthropic (Claude)", "google": "Google AI Studio (Gemini)", "openrouter": "OpenRouter"}
+# OpenRouter: one key for hundreds of models from many makers, some of them free. Plain HTTPS as well.
+OPENROUTER_API = os.environ.get("OPENROUTER_BASE_URL", "").rstrip("/") or "https://openrouter.ai/api/v1"
+OPENROUTER = {"listed": None, "levels": {}}  # listed: (when, [(id, name)]); levels: the least reasoning each model accepts
+# For each provider: the settings its key and model are kept under, and the model it starts on.
+PROVIDER_SETTINGS = {"anthropic": ("claude_key", "predict_model", "claude-opus-5-5"),
+                     "google": ("google_key", "google_model", "gemini-3.5-flash-lite"),
+                     "openrouter": ("openrouter_key", "openrouter_model", "google/gemma-4-26b-a4b-it:free")}
 
 
 def gemini_send(key, path, body=None):
@@ -1107,19 +1114,103 @@ def gemini_call(key, model, context, draft):
     return predict_tidy(draft, more), took
 
 
+def openrouter_send(key, path, body=None):
+    """One call to OpenRouter: the decoded answer. Raises PredictError in OpenRouter's own words."""
+    headers = {"Content-Type": "application/json", "User-Agent": "chat-server"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(OPENROUTER_API + path, data=json.dumps(body).encode() if body is not None else None,
+                                 method="POST" if body is not None else "GET", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:
+            out, code = json.loads(res.read()), 200
+    except urllib.error.HTTPError as e:
+        try:
+            out, code = json.loads(e.read()), e.code
+        except ValueError:
+            out, code = {"error": {"message": str(e.reason)}}, e.code
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        raise PredictError("Couldn't reach OpenRouter in time.", 5)
+    # trouble can also come inside a 200 answer, at the top or on the choice
+    inner = out.get("error") or ((out.get("choices") or [{}])[0] or {}).get("error") if isinstance(out, dict) else None
+    if not inner and code == 200:
+        return out
+    inner = inner if isinstance(inner, dict) else {}
+    code = inner.get("code") if isinstance(inner.get("code"), int) else code
+    said = " ".join(str(inner.get("message") or "").split())[:300]
+    if code == 401:
+        raise PredictError("OpenRouter rejected the key (wrong, disabled or deleted).", 3600)
+    if code == 402:
+        raise PredictError(f"OpenRouter says the account is out of credit: {said}", 3600)
+    if code == 429:
+        raise PredictError(f"OpenRouter says the limit is reached for now (free models allow 50 requests a day, or 1,000 once "
+                           f"the account has bought $10 of credit): {said}", 300)
+    err = PredictError(f"OpenRouter answered {code}: {said}", 120)
+    err.status = code
+    raise err
+
+
+def openrouter_models():
+    """Every text model OpenRouter offers, [(id, name)], asked for at most once an hour. The list needs no key."""
+    held = OPENROUTER["listed"]
+    if held and held[0] > time.time() - 3600:
+        return held[1]
+    try:
+        found = [(str(m["id"]), str(m.get("name") or m["id"])) for m in openrouter_send(None, "/models").get("data") or []
+                 if isinstance(m, dict) and m.get("id")]
+    except PredictError:
+        found = []
+    OPENROUTER["listed"] = (time.time() if found else time.time() - 3300, found)  # nothing came: ask again in five minutes
+    return found
+
+
+def openrouter_call(key, model, context, draft):
+    """Ask a model on OpenRouter for the rest of the sentence: (text to put after the draft, seconds it took)."""
+    body = {"model": model, "max_tokens": 2000, "messages": [
+        {"role": "system", "content": PREDICT_SYSTEM},
+        # Not every model there can be held to a JSON schema, so the shape is asked for in words and read leniently.
+        {"role": "user", "content": context + "\n\nThe draft, with the cursor at its end:\n<draft>" + draft + "</draft>\n\n"
+                                    'Reply with only this JSON and nothing else: {"continuation": "<the text to insert>"}'}]}
+    # As little reasoning as the model allows, for speed: some can't turn it off, so find out once which setting it takes.
+    known = OPENROUTER["levels"]
+    levels = [known[model]] if model in known else ["none", "minimal", "low", None]
+    started = time.time()
+    for n, level in enumerate(levels):
+        body.pop("reasoning", None)
+        if level:
+            body["reasoning"] = {"effort": level}
+        try:
+            res = openrouter_send(key, "/chat/completions", body)
+        except PredictError as e:
+            if getattr(e, "status", None) == 400 and n < len(levels) - 1:
+                continue
+            raise
+        known[model] = level
+        break
+    took = time.time() - started
+    choice = (res.get("choices") or [{}])[0] or {}
+    text = str((choice.get("message") or {}).get("content") or "")
+    if choice.get("finish_reason") in ("length", "content_filter", "error"):
+        return "", took
+    found = re.search(r"\{.*\}", text, re.S)  # the JSON, whatever the model wrapped round it
+    try:
+        more = json.loads(found.group(0)).get("continuation") if found else ""
+    except (ValueError, AttributeError):
+        more = ""
+    return predict_tidy(draft, more), took
+
+
 def predictor(conn):
     """Who is asked for the suggestions: (provider, key, model). The key is None when that provider has none."""
-    keys = {"anthropic": setting(conn, "claude_key"), "google": setting(conn, "google_key")}
     provider = setting(conn, "predict_provider")
-    if provider not in PROVIDERS:
-        provider = "google" if keys["google"] and not keys["anthropic"] else "anthropic"
-    model = (setting(conn, "predict_model") or PREDICT_MODELS[0][0]) if provider == "anthropic" \
-        else (setting(conn, "google_model") or GEMINI_MODELS[0][0])
-    return provider, keys[provider], model
+    if provider not in PROVIDERS:  # never picked: whichever has a key
+        provider = next((p for p in PROVIDERS if setting(conn, PROVIDER_SETTINGS[p][0])), "anthropic")
+    key_name, model_name, first = PROVIDER_SETTINGS[provider]
+    return provider, setting(conn, key_name), setting(conn, model_name) or first
 
 
 def predict_with(provider, key, model, context, draft):
-    return (gemini_call if provider == "google" else predict_call)(key, model, context, draft)
+    return {"google": gemini_call, "openrouter": openrouter_call}.get(provider, predict_call)(key, model, context, draft)
 
 
 def plain_reason(e):
@@ -1889,18 +1980,20 @@ class Handler(BaseHTTPRequestHandler):
     def predict_state(self, conn):
         """How sentence prediction stands. Never a key itself: only its last four characters."""
         provider, key, _ = predictor(conn)
-        claude, google = setting(conn, "claude_key"), setting(conn, "google_key")
-        return {"provider": provider, "on": bool(key) and setting(conn, "predict_off") != "1", "error": PREDICT["error"] if key else None,
-                "providers": {
-                    "anthropic": {"name": PROVIDERS["anthropic"], "set": bool(claude), "hint": claude[-4:] if claude else None,
-                                  "model": setting(conn, "predict_model") or PREDICT_MODELS[0][0], "installed": bool(anthropic_sdk()),
-                                  "models": [{"id": m, "name": f"{n}: {note}"} for m, n, note in PREDICT_MODELS]},
-                    "google": {"name": PROVIDERS["google"], "set": bool(google), "hint": google[-4:] if google else None,
-                               "model": setting(conn, "google_model") or GEMINI_MODELS[0][0], "installed": True,
-                               "models": [{"id": m, "name": n} for m, n in (gemini_models(google) if google else GEMINI_MODELS)]}}}
+        out = {}
+        for p, (key_name, model_name, first) in PROVIDER_SETTINGS.items():
+            k = setting(conn, key_name)
+            models = [(m, f"{n}: {note}") for m, n, note in PREDICT_MODELS] if p == "anthropic" \
+                else (gemini_models(k) if k else GEMINI_MODELS) if p == "google" \
+                else openrouter_models() if k or provider == p else []  # a long list from outside: only when it is in use
+            out[p] = {"name": PROVIDERS[p], "set": bool(k), "hint": k[-4:] if k else None, "model": setting(conn, model_name) or first,
+                      "installed": p != "anthropic" or bool(anthropic_sdk()), "typed": p == "openrouter",  # typed: too many to pick from a list
+                      "models": [{"id": m, "name": n} for m, n in models]}
+        return {"provider": provider, "on": bool(key) and setting(conn, "predict_off") != "1",
+                "error": PREDICT["error"] if key else None, "providers": out}
 
     def ui_set_predictor(self, conn):
-        """{"provider": "anthropic" or "google", "key": "...", "model": "...", "on": true}, any of them. A new key or
+        """{"provider": "anthropic", "google" or "openrouter", "key": "...", "model": "...", "on": true}, any of them. A new key or
         model is tried first with one sample prediction and saved only if it answers: the reply says how long it took."""
         self.require_session(conn)
         body = self.read_json()
@@ -1909,7 +2002,7 @@ class Handler(BaseHTTPRequestHandler):
             provider = predictor(conn)[0]
         if provider not in PROVIDERS:
             raise HTTPError(400, "Unknown provider.")
-        key_name, model_name = ("claude_key", "predict_model") if provider == "anthropic" else ("google_key", "google_model")
+        key_name, model_name, first = PROVIDER_SETTINGS[provider]
         key = setting(conn, key_name)
         if new_key is not None:
             key = str(new_key).strip()
@@ -1917,10 +2010,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(400, "That doesn't look like an Anthropic API key. Paste the whole thing: it starts with sk-ant-.")
             if provider == "google" and not re.fullmatch(r"[A-Za-z0-9_\-.]{20,400}", key):
                 raise HTTPError(400, "That doesn't look like a Google AI Studio key. Paste the whole thing.")
+            if provider == "openrouter" and not re.fullmatch(r"sk-or-[A-Za-z0-9_\-]{20,400}", key):
+                raise HTTPError(400, "That doesn't look like an OpenRouter key. Paste the whole thing: it starts with sk-or-.")
         if model is not None:
-            model = str(model)
+            model = str(model).strip()
             known = [m for m, _, _ in PREDICT_MODELS] if provider == "anthropic" else None
-            if (known and model not in known) or not re.fullmatch(r"[A-Za-z0-9.\-_]{3,80}", model):
+            if (known and model not in known) or not re.fullmatch(r"[A-Za-z0-9.\-_/:~@]{3,120}", model):
                 raise HTTPError(400, "Unknown model.")
         if not key:  # nothing to try yet: remember which provider was picked, so its key can be pasted next
             if body.get("provider") is None:
@@ -1930,7 +2025,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({**self.predict_state(conn), "tried": None})
         tried = None
         if new_key is not None or model is not None or body.get("provider") is not None:
-            use = model or setting(conn, model_name) or (PREDICT_MODELS[0][0] if provider == "anthropic" else GEMINI_MODELS[0][0])
+            use = model or setting(conn, model_name) or first
             try:
                 more, took = predict_with(provider, key, use, *PREDICT_SAMPLE)
             except PredictError as e:
@@ -2367,7 +2462,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.require_session(conn)
                 if self.query.get("provider") not in PROVIDERS:
                     raise HTTPError(400, "Unknown provider.")
-                conn.execute("DELETE FROM settings WHERE key = ?", ("google_key" if self.query["provider"] == "google" else "claude_key",))
+                conn.execute("DELETE FROM settings WHERE key = ?", (PROVIDER_SETTINGS[self.query["provider"]][0],))
                 PREDICT.update(error=None, until=0.0, client=None)
                 GEMINI.update(listed=None)
                 self.send_json(self.predict_state(conn))

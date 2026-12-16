@@ -168,15 +168,15 @@ While you type a message, an AI model can suggest the rest of the sentence in gr
 the end of the line) takes it, **Esc** drops it, and Enter only ever sends what you typed. It works in the message box
 and in the box at the bottom of a job's panel.
 
-Press ✨ beside the message box (or **⚙ Settings**) to set it up. Pick the provider, **Anthropic (Claude)** or
-**Google AI Studio (Gemini)**, paste its API key (kept on the server and never shown again), and pick the model: it
+Press ✨ beside the message box (or **⚙ Settings**) to set it up. Pick the provider, **Anthropic (Claude)**,
+**Google AI Studio (Gemini)** or **OpenRouter** (any model it offers, some of them free), paste its API key (kept on the server and never shown again), and pick the model: it
 runs one sample so you see how long that model takes. Each suggestion sends the provider what you've typed, the last
 dozen messages of the topic, some of your earlier messages in the room, what the room is for and the job or message
 you're replying to, and counts against the key's account. The tick in the same dialog turns it off.
 
 Claude needs the `anthropic` package, and nothing else does. `start.sh` installs it into `data/pylib` in the
 background when the server starts (so it needs the internet once); until it's there, everything else works as usual.
-Gemini needs no package.
+Gemini and OpenRouter need no package.
 
 ### Settings
 
