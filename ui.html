@@ -870,7 +870,9 @@
   .ghost b { font-weight: inherit; color: var(--muted); opacity: .8; }
   #jobsay .ghost { font-size: 14px; }
   .ghosttake { display: none; position: absolute; right: 4px; bottom: 4px; padding: 0 8px; font-size: 13px; z-index: 1; }
-  @media (pointer: coarse) { .ghosttake:not(.hidden) { display: block; } }
+  @media (pointer: coarse) { .ghosttake:not(.hidden) { display: block; } .ghostwrap textarea, .ghost { padding-right: 44px; } }
+  /* on a phone the box gets the whole width, with its buttons under it */
+  @media (max-width: 520px) { #composer .row { flex-wrap: wrap; justify-content: flex-end; } #composer .ghostwrap { flex-basis: 100%; } }
   #predictbtn { padding: 0 9px; opacity: .55; }
   #predictbtn[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
   #predictbtn.trouble { opacity: 1; border-color: #c0392b; }
