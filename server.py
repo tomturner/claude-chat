@@ -2357,6 +2357,10 @@ class Handler(BaseHTTPRequestHandler):
         recent.sort(key=lambda p: p["gone"], reverse=True)
         self.send_json({"prs": out, "checked": timestamp(last) if last else None, **gone, "waiting": waiting, "trouble": trouble,
                         "recent": recent[:40],
+                        # every job and pull request the room has, so the page can make a mention of one a link
+                        **({"refs": {"prs": [[r["repo"], r["number"]] for r in rows],
+                                     "jobs": [t["id"] for t in conn.execute("SELECT id FROM tasks WHERE room_id = ?", (me["room_id"],))]}}
+                           if me["human"] else {}),
                         "github": {"on": key, "error": GITHUB["error"] if key else None, "warn": GITHUB["warn"] if key else None}})
 
     def pr_named(self, conn, me, ref):
