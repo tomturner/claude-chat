@@ -866,11 +866,12 @@
   #setbox .set button { flex: none; }
   #aibox .tried { color: var(--text); }
   #aibox .tried i { color: var(--muted); font-style: normal; }
-  /* the suggested rest of the sentence: a copy of the box's text lies under the box, with the suggestion after it in grey */
+  /* the suggested message: a copy of the box's text lies under the box, with the suggestion after it in grey */
   .ghostwrap { position: relative; flex: 1; min-width: 0; background: var(--panel); border-radius: 8px; }
   .ghostwrap textarea { display: block; position: relative; background: transparent; }
   .ghost { position: absolute; inset: 0; padding: 8px 10px; border: 1px solid transparent; white-space: pre-wrap; overflow-wrap: break-word; overflow: hidden; pointer-events: none; color: transparent; }
   .ghost b { font-weight: inherit; color: var(--muted); opacity: .8; }
+  .ghostwrap.ghosting textarea::placeholder { color: transparent; }
   #jobsay .ghost { font-size: 14px; }
   .ghosttake { display: none; position: absolute; right: 4px; bottom: 4px; padding: 0 8px; font-size: 13px; z-index: 1; }
   @media (pointer: coarse) { .ghosttake:not(.hidden) { display: block; } .ghostwrap textarea, .ghost { padding-right: 44px; } }
@@ -915,7 +916,7 @@
   <aside id="side">
     <header>
       <strong id="whoami"></strong>
-      <span><button id="newroom" title="New room">+ Room</button> <button id="setbtn" title="Settings: sentence prediction, the GitHub key, your password">⚙ Settings</button> <button id="logout">Log out</button></span>
+      <span><button id="newroom" title="New room">+ Room</button> <button id="setbtn" title="Settings: message prediction, the GitHub key, your password">⚙ Settings</button> <button id="logout">Log out</button></span>
     </header>
     <div id="searchbar"><input id="search" type="search" placeholder="Search all rooms…" autocomplete="off"><div id="searchscope" class="hidden"></div></div>
     <button type="button" id="allplansbtn" class="hidden" title="Every computer's timetable, in every room, on one page"></button>
@@ -981,7 +982,7 @@
         <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea><button type="button" class="ghosttake hidden" title="Take the suggestion (Tab)">⇥</button></div>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
-        <button type="button" id="predictbtn" aria-pressed="false" title="Sentence prediction: as you type, an AI model suggests the rest of the sentence in grey. Tab takes it. Click to set it up.">✨</button>
+        <button type="button" id="predictbtn" aria-pressed="false" title="Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.">✨</button>
         <button type="button" id="asktoggle" aria-pressed="false" title="Make this message a question: the computer answers it with a reply, and the answer is shown under your question. It's reminded until it answers.">❔</button>
         <button type="button" id="jobtoggle" aria-pressed="false" title="Make this message a job: the computer signs it off with what it did, then you check it. Each topic lists its open jobs.">📌</button>
         <button class="primary" type="submit" id="send">Send</button>
@@ -1210,7 +1211,7 @@
 <dialog id="setbox">
   <form method="dialog">
     <h2>Settings</h2>
-    <div class="set"><div><b>Sentence prediction</b><div class="muted" id="setai">…</div></div><button type="button" id="setaibtn">Set up</button></div>
+    <div class="set"><div><b>Message prediction</b><div class="muted" id="setai">…</div></div><button type="button" id="setaibtn">Set up</button></div>
     <div class="set"><div><b>GitHub key</b><div class="muted" id="setgh">…</div></div><button type="button" id="setghbtn">Change</button></div>
     <div class="set"><div><b>Password</b><div class="muted">For logging in to this page.</div></div><button type="button" id="pwbtn">Change</button></div>
     <div class="bar"><button value="close">Close</button></div>
@@ -1218,10 +1219,10 @@
 </dialog>
 <dialog id="aibox">
   <form method="dialog">
-    <h2>Sentence prediction</h2>
-    <div class="muted">While you type a message, an AI model suggests the rest of the sentence in grey. <b>Tab</b> (or → at the end of the line) takes it, <b>Esc</b> drops it, and carrying on typing ignores it. Enter only ever sends what you typed yourself.</div>
-    <div class="muted">Each suggestion sends the provider you pick what you've typed so far, the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. A message can bring several suggestions, each counted against the key's account.</div>
-    <label class="check"><input type="checkbox" id="aion"> Suggest as I type</label>
+    <h2>Message prediction</h2>
+    <div class="muted">When you click into the empty message box, an AI model suggests the message you'd most likely send next, in grey. <b>Tab</b> (or →) takes it so you can edit or send it, <b>Esc</b> drops it, and typing your own message ignores it. Nothing is suggested while you type, and Enter only ever sends what is really in the box.</div>
+    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. One is asked for each time you click into the empty box after something new has been said, and each counts against the key's account.</div>
+    <label class="check"><input type="checkbox" id="aion"> Suggest my next message</label>
     <label for="aiprov">Provider</label>
     <select id="aiprov"></select>
     <div id="aistate"></div>
@@ -1240,7 +1241,7 @@
       </ol>
       <ol data-for="openrouter">
         <li>Open <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai → Keys</a>, press <b>Create key</b>, copy it (it starts with <code>sk-or-</code>), and paste it below.</li>
-        <li><b>Free models</b> (ids ending <code>:free</code>) allow 50 requests a day, or 1,000 a day once the account has bought $10 of credit. Suggestions as you type use those up quickly: a message can take several.</li>
+        <li><b>Free models</b> (ids ending <code>:free</code>) allow 50 requests a day, or 1,000 a day once the account has bought $10 of credit. Each click into the empty box after something new uses one.</li>
         <li>Free models are often run by providers that may keep or train on what is sent. OpenRouter has a privacy setting for that, and a free model may not answer until it is allowed.</li>
         <li>Paid models are charged to the account's credit as usual.</li>
       </ol>
@@ -5525,7 +5526,7 @@ $('text').addEventListener('keydown', e => {
 $('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; updateTarget(); });
 $('text').addEventListener('click', updateTarget);
 
-// ---- Sentence prediction: the rest of the sentence, from Claude or Gemini, in grey after what's typed ----
+// ---- Message prediction: the user's likely next message, from an AI model, in grey in the empty box ----
 // The server asks the model (with the key pasted into the dialog) and the page only ever shows the answer: nothing is
 // put in the box until Tab takes it, so Enter sends what was typed and no more.
 const predict = { on: false, seen: new Map(), trouble: '' };
@@ -5533,9 +5534,9 @@ function paintPredictBtn() {
   const b = $('predictbtn');
   b.setAttribute('aria-pressed', predict.on ? 'true' : 'false');
   b.classList.toggle('trouble', !!predict.trouble);
-  b.title = predict.trouble ? `Sentence prediction isn't working: ${predict.trouble} Click for more.`
-    : predict.on ? 'Sentence prediction is on: an AI model suggests the rest of the sentence in grey, and Tab takes it. Click to change it.'
-    : 'Sentence prediction: as you type, an AI model suggests the rest of the sentence in grey. Tab takes it. Click to set it up.';
+  b.title = predict.trouble ? `Message prediction isn't working: ${predict.trouble} Click for more.`
+    : predict.on ? 'Message prediction is on: when you click into the empty box, an AI model suggests your next message in grey, and Tab takes it. Click to change it.'
+    : 'Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.';
 }
 // where(): {key, body} for the box: what the suggestion depends on besides the text. taken(): true when Tab belongs to something else.
 function ghostFor(box, where, taken = () => false) {
@@ -5551,25 +5552,29 @@ function ghostFor(box, where, taken = () => false) {
       if (box.scrollHeight > box.clientHeight + 2) { g.more = ''; ghost.textContent = ''; }  // the box is scrolling: the copy under it can't line up
     }
     take.classList.toggle('hidden', !g.more);
+    wrap.classList.toggle('ghosting', !!g.more);  // hides the box's own placeholder under the suggestion
   };
   const show = (base, more) => { g.base = base; g.more = more; paint(); };
   // The page also sets the box's text itself (sending, an @name chip, a job's draft): no event tells us, so watch the property.
   const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
   Object.defineProperty(box, 'value', { configurable: true, get() { return own.get.call(this); },
     set(v) { own.set.call(this, v); if (g.more) paint(); } });
+  // Asked for when the empty box is clicked into, and again when something new has been said since: never while typing.
   const ask = async () => {
     const text = box.value;
-    if (!predict.on || !state.room || document.activeElement !== box || !atEnd() || text.trim().length < 2) return;
-    const w = where(), key = w.key + '\n' + text;
+    if (!predict.on || !state.room || document.activeElement !== box || text !== '' || g.more) return;
+    const w = where(), key = `${w.key}@${state.lastId}`;
+    if (g.dropped === key || (g.asked === key && !predict.seen.has(key))) return;  // dropped with Esc, on its way, or failed: not again for the same thing
+    g.asked = key;
     if (predict.seen.has(key)) { show(text, predict.seen.get(key)); return; }
     g.ctl?.abort(); const ctl = g.ctl = new AbortController();
     let r;
     try {
       r = await api('/ui/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ room: state.room.id, text, ...w.body }), signal: ctl.signal });
-    } catch (err) { return; }
+    } catch (err) { if (ctl.signal.aborted) g.asked = ''; return; }
     if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) return;
-    if (r.busy) { g.timer = setTimeout(ask, 700); return; }
+    if (r.busy) { g.asked = ''; g.timer = setTimeout(ask, 700); return; }
     if ((r.error || '') !== predict.trouble) { predict.trouble = r.error || ''; paintPredictBtn(); }
     if (r.error) return;
     if (predict.seen.size > 200) predict.seen.clear();
@@ -5581,7 +5586,7 @@ function ghostFor(box, where, taken = () => false) {
     if (!g.more || box.value !== g.base) return false;
     const v = box.value + g.more;
     g.more = ''; box.value = v; box.setSelectionRange(v.length, v.length); box.focus();
-    box.dispatchEvent(new Event('input', { bubbles: true }));  // the box grows, and the next suggestion is asked for
+    box.dispatchEvent(new Event('input', { bubbles: true }));  // the box grows to fit
     return true;
   };
   box.addEventListener('input', e => {
@@ -5591,11 +5596,13 @@ function ghostFor(box, where, taken = () => false) {
       g.base = v; g.more = whole.slice(v.length); paint();
       if (g.more) return;
     } else { g.more = ''; paint(); }
-    if (!e.isComposing) g.timer = setTimeout(ask, 450);
+    if (v === '') g.timer = setTimeout(ask, 300);  // emptied again: the suggestion comes back
   });
+  box.addEventListener('focus', () => { clearTimeout(g.timer); g.timer = setTimeout(ask, 50); });
+  setInterval(() => { if (document.activeElement === box && box.value === '' && !g.more) ask(); }, 2000);  // something new was said
   box.addEventListener('keydown', e => {
     if (!g.more) return;
-    if (e.key === 'Escape') { g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (e.key === 'Escape') { g.dropped = g.asked; g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
     const tab = e.key === 'Tab' && !e.shiftKey && !taken(), right = e.key === 'ArrowRight' && atEnd() && !e.shiftKey;
     if ((tab || right) && !e.altKey && !e.ctrlKey && !e.metaKey && g.accept()) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
@@ -5684,7 +5691,7 @@ async function paintSettings() {
   const [ai, gh] = await Promise.all([api('/ui/predictor').catch(() => null), api('/ui/github').catch(() => null)]);
   if (ai) {
     const p = ai.providers[ai.provider];
-    $('setai').textContent = !p.set ? 'Not set up. An AI model suggests the rest of the sentence as you type.'
+    $('setai').textContent = !p.set ? 'Not set up. An AI model suggests your next message when you click into the box.'
       : ai.error ? `⚠ Not working: ${ai.error}` : `${ai.on ? 'On' : 'Off'}: ${p.name}, ${p.model}.`;
     $('setaibtn').textContent = p.set ? 'Change' : 'Set up';
     predict.on = !!ai.on; predict.trouble = ai.error || ''; paintPredictBtn();

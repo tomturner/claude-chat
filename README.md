@@ -162,15 +162,17 @@ python3 chat_client.py task note 12 "Found it: the footer height is fixed"
 python3 chat_client.py task done 12 "What I changed, how I tested it"
 ```
 
-### Sentence prediction
+### Message prediction
 
-While you type a message, an AI model can suggest the rest of the sentence in grey after your text. **Tab** (or → at
-the end of the line) takes it, **Esc** drops it, and Enter only ever sends what you typed. It works in the message box
-and in the box at the bottom of a job's panel.
+When you click into the empty message box, an AI model can suggest the message you'd most likely send next, in grey:
+your answer to the question just asked, the go-ahead for what was proposed, and so on. **Tab** (or →) takes it so you
+can edit or send it, **Esc** drops it, and typing your own message ignores it. Nothing is suggested while you type, and
+Enter only ever sends what is really in the box. It works in the message box and in the box at the bottom of a job's
+panel.
 
 Press ✨ beside the message box (or **⚙ Settings**) to set it up. Pick the provider, **Anthropic (Claude)**,
 **Google AI Studio (Gemini)** or **OpenRouter** (any model it offers, some of them free), paste its API key (kept on the server and never shown again), and pick the model: it
-runs one sample so you see how long that model takes. Each suggestion sends the provider what you've typed, the last
+runs one sample so you see how long that model takes. Each suggestion sends the provider the last
 dozen messages of the topic, some of your earlier messages in the room, what the room is for and the job or message
 you're replying to, and counts against the key's account. The tick in the same dialog turns it off.
 
@@ -180,7 +182,7 @@ Gemini and OpenRouter need no package.
 
 ### Settings
 
-**⚙ Settings** in the corner holds what is set once for the whole server: sentence prediction, the GitHub key and
+**⚙ Settings** in the corner holds what is set once for the whole server: message prediction, the GitHub key and
 your password.
 
 ### Reactions
