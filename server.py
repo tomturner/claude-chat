@@ -710,6 +710,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
         msg["topic"] = {"id": row["topic_id"], "name": t["name"] if t else "?"}  # missing means General
     if row["kind"]:
         msg["kind"] = row["kind"]  # goal, pause, resume, handover-request or handover
+    if not row["kind"] and "task_id" in row.keys() and row["task_id"]:
+        msg["job"] = row["task_id"]  # said about this job or task, in its panel
     if row["format"]:
         msg["format"] = row["format"]  # "html": the text is HTML, shown rendered in the browser
     to = recipients_of(row)
@@ -4410,6 +4412,24 @@ class Handler(BaseHTTPRequestHandler):
         wanted = [n for n in wanted if n != me["name"]]
         return json.dumps(wanted) if wanted else None
 
+    def about_job(self, conn, me, ref, original, text, to):
+        """For something said in a job's panel: the job, the message to put it under (the one the job was made
+        from, unless it's already a reply) and who it's for (the computer that has the job, unless it names
+        someone). (None, original, to) when it isn't about a job."""
+        if ref in (None, ""):
+            return None, original, to
+        about = self.task_row(conn, me, ref, read=True)
+        if about["done"]:
+            raise HTTPError(409, f"Job {about['id']} is closed. Reopen it to add to it.")
+        if original is None and about["message_id"]:
+            first = conn.execute("SELECT * FROM messages WHERE id = ? AND room_id = ? AND deleted IS NULL",
+                                 (about["message_id"], me["room_id"])).fetchone()
+            original = first if first is not None and can_see(first, me) else None
+        agents = [a["name"] for a in self.agents(conn, me)]
+        if not to and not leading_mentions(text, agents):
+            to = next(([n] for n in (about["owner"], about["worker"]) if n in agents and n != me["name"]), None)
+        return about, original, to
+
     def post_message(self, conn, me):
         self.topic_note = None
         self.writable(me)
@@ -4423,6 +4443,11 @@ class Handler(BaseHTTPRequestHandler):
         fmt = None if fmt == "markdown" else fmt
         kind = "handover" if body.get("handover") else None
         original = self.reply_target(conn, me, body.get("reply_to"))
+        # More about one job, typed in that job's panel: it goes under the message the job was made from (so in
+        # its topic), to the computer that has it, and is kept with the job's history.
+        about = None
+        if kind is None:
+            about, original, body["to"] = self.about_job(conn, me, body.get("job"), original, text, body.get("to"))
         # A handover is about the whole room, so it goes in General unless a topic is named.
         mentioned = self.recipients(conn, me, text, body.get("to"))
         topic = None if kind == "handover" and original is None and body.get("topic") in (None, "") \
@@ -4457,6 +4482,8 @@ class Handler(BaseHTTPRequestHandler):
             (me["room_id"], me["name"], text, time.time(), to, original["id"] if original else None, kind, fmt, redirected,
              topic["id"] if topic else None, question, asked),
         )
+        if about is not None:
+            conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
         sent = conn.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
         routed = None
         if me["human"] and self.wants_one_answer(conn, me, sent, self.human_names(conn, me)):
@@ -5106,7 +5133,8 @@ class Handler(BaseHTTPRequestHandler):
         text = self.query.get("text", "")
         try:
             original = self.reply_target(conn, me, self.query.get("reply_to"))
-            mentioned = self.recipients(conn, me, text, self.query.get("to"))
+            about, original, who = self.about_job(conn, me, self.query.get("job"), original, text, self.query.get("to"))
+            mentioned = self.recipients(conn, me, text, who)
             topic = self.message_topic(conn, me, self.query.get("topic"), original, mentioned)
             to = self.reply_audience(me, mentioned, original)
             to = self.topic_audience(me, topic, to)
@@ -5121,6 +5149,8 @@ class Handler(BaseHTTPRequestHandler):
             (me["room_id"], me["name"], text, file_id, filename, length, time.time(), to, original["id"] if original else None,
              redirected, topic["id"] if topic else None, asked),
         )
+        if about is not None:
+            conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"reply_to": original["id"]} if original else {})}, 201)

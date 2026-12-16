@@ -632,6 +632,18 @@
   #doctoc a:hover { color: var(--accent); }
   #doctoc a.l2 { padding-left: 14px; } #doctoc a.l3, #doctoc a.l4, #doctoc a.l5, #doctoc a.l6 { padding-left: 28px; color: var(--muted); }
   #docbody { flex: 1; overflow: auto; min-height: 0; }
+  #jobsay { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); }
+  #jobsay textarea { resize: vertical; min-height: 44px; max-height: 40vh; font-size: 14px; }
+  #jobsay .hint { grid-column: 1 / -1; font-size: 12px; }
+  #jobsay .btns { display: flex; gap: 6px; }
+  #jobsay .attach { padding: 6px 9px; }
+  #jobsay.over { outline: 2px dashed var(--accent); outline-offset: -4px; }
+  #jobsay .files { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  #jobsay .files:empty { display: none; }
+  #jobsay .files .f { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: 12px; display: flex; align-items: center; gap: 6px; max-width: 100%; }
+  #jobsay .files .f img { height: 44px; max-width: 90px; object-fit: cover; border-radius: 4px; }
+  #jobsay .files .f span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+  #jobsay .files .f button { border: none; background: none; color: var(--muted); padding: 0 2px; font-size: 14px; }
   #docbody article { max-width: 760px; margin: 0 auto; padding: 24px 28px 48px; font-size: 15.5px; line-height: 1.65; }
   #docbody article.md p { margin: 0 0 .9em; }
   #docbody article.md .h { margin: 1.2em 0 .5em; line-height: 1.3; scroll-margin-top: 12px; }
@@ -971,6 +983,16 @@
     <div id="docnew" class="hidden"><span></span><button type="button">Show it</button></div>
     <nav id="doctoc" class="hidden"></nav>
     <div id="docbody"></div>
+    <form id="jobsay" class="hidden">
+      <div class="files"></div>
+      <textarea id="jobsaytext" rows="2" maxlength="20000"></textarea>
+      <div class="btns">
+        <button type="button" class="attach" title="Attach pictures or files (or paste or drop them here)">📎</button>
+        <button type="submit" class="primary">Send</button>
+      </div>
+      <input type="file" multiple class="hidden">
+      <div class="hint muted"></div>
+    </form>
   </aside>
 </div>
 
@@ -3860,6 +3882,7 @@ function docButtons(kind) {  // kind: 'list', 'file', 'message' or 'job'
   $('docdl').classList.toggle('hidden', kind !== 'file');
   $('docver').classList.add('hidden'); $('doctocbtn').classList.add('hidden'); $('doctoc').classList.add('hidden');
   $('docnew').classList.add('hidden');
+  if (kind !== 'job') $('jobsay').classList.add('hidden');
 }
 
 // Every document in the room, newest first, one row per name (the newest version).
@@ -4088,7 +4111,70 @@ function renderJob({ task: t, messages }, fresh) {
   }
   body.replaceChildren(box);
   if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;  // new word on it while you're reading the end
+  // While it's still open: a box to add more about it. What you type goes under the job's own message (in its
+  // topic), to the computer that has it, and stays in this history.
+  const say = $('jobsay'), open = t.state !== 'done' && !state.room?.archived;
+  say.classList.toggle('hidden', !open);
+  if (open) {
+    const input = $('jobsaytext'), drafts = docState.jobDrafts || (docState.jobDrafts = {});
+    if (say.dataset.job !== String(t.id)) {  // another job: keep what was being typed for the last one
+      if (say.dataset.job) drafts[say.dataset.job] = { text: input.value, files: jobSayFiles };
+      say.dataset.job = String(t.id); input.value = drafts[t.id]?.text || ''; jobSayFiles = drafts[t.id]?.files || [];
+      paintJobSayFiles();
+    }
+    const has = [t.owner, t.job && t.job.worker].find(n => n && state.members.includes(n));
+    input.placeholder = `Add more about ${what.toLowerCase()} ${t.id}…`;
+    say.querySelector('.hint').textContent = (has ? `Goes to ${has}` : 'Goes to every computer') + (t.job ? `, under the job's message in ${topic || 'the chat'}` : ', in General')
+      + '. Enter to send, Shift+Enter for a new line.';
+  }
 }
+let jobSayFiles = [];  // pictures and files waiting to go with what's typed in the job's box
+function paintJobSayFiles() {
+  const box = $('jobsay').querySelector('.files'); box.replaceChildren();
+  for (const f of jobSayFiles) {
+    const d = document.createElement('div'); d.className = 'f';
+    if (f.type.startsWith('image/')) { const img = document.createElement('img'); img.src = URL.createObjectURL(f); img.onload = () => URL.revokeObjectURL(img.src); d.appendChild(img); }
+    const n = document.createElement('span'); n.textContent = f.name; n.title = `${f.name} (${size(f.size)})`;
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = 'Leave it out';
+    x.addEventListener('click', () => { jobSayFiles = jobSayFiles.filter(y => y !== f); paintJobSayFiles(); });
+    d.append(n, x); box.appendChild(d);
+  }
+}
+function addJobSayFiles(files) {
+  for (const f of files) jobSayFiles = [...jobSayFiles, namedFile(f, jobSayFiles.length)];  // a pasted screenshot gets a proper name
+  paintJobSayFiles(); $('jobsaytext').focus();
+}
+$('jobsaytext').addFiles = addJobSayFiles;  // pasting into the box
+$('jobsay').querySelector('.attach').addEventListener('click', () => $('jobsay').querySelector('input[type=file]').click());
+$('jobsay').querySelector('input[type=file]').addEventListener('change', e => { addJobSayFiles(e.target.files); e.target.value = ''; });
+$('jobsay').addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.stopPropagation(); $('jobsay').classList.add('over'); } });
+$('jobsay').addEventListener('dragleave', () => $('jobsay').classList.remove('over'));
+$('jobsay').addEventListener('drop', e => {
+  $('jobsay').classList.remove('over');
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault(); e.stopPropagation(); addJobSayFiles(e.dataTransfer.files);
+});
+async function sendJobSay() {
+  const say = $('jobsay'), input = $('jobsaytext'), id = Number(say.dataset.job), text = input.value.trim(), files = jobSayFiles.slice();
+  if ((!text && !files.length) || !id || say.dataset.busy) return;
+  say.dataset.busy = '1';
+  try {
+    // What's typed goes on the first attachment, so the computer gets the words and the picture together.
+    for (const [i, f] of files.entries()) {
+      await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(i === 0 ? text : '')}&job=${id}`, { method: 'POST', body: f });
+      jobSayFiles = jobSayFiles.filter(y => y !== f); if (i === 0) input.value = '';
+      paintJobSayFiles();
+    }
+    if (!files.length) await postJson('/messages', { text, job: id });
+    if (say.dataset.job === String(id)) input.value = '';
+    if (docState.jobDrafts) delete docState.jobDrafts[id];
+    await tick();
+    if (docState.cur?.job === id) { await openJob(id); $('docbody').scrollTop = $('docbody').scrollHeight; }
+  } catch (err) { window.alert('Could not send it: ' + err.message); }
+  finally { delete say.dataset.busy; }
+}
+$('jobsay').addEventListener('submit', e => { e.preventDefault(); sendJobSay(); });
+$('jobsaytext').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendJobSay(); } });
 
 // A new version of the open document arrived: switch to it if you were on the latest, otherwise offer it.
 function docNewFile(m) {

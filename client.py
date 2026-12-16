@@ -630,6 +630,8 @@ def show(messages, receipts=False):
             pairs = ", ".join(f"for {a} → also sent to {b}" for a, b in m["redirected"].items())
             print(f"    REDIRECTED ({pairs}, because it was offline). The stand-in deals with anything urgent; "
                   f"the one it was for checks what the stand-in did before redoing it.")
+        if m.get("job"):
+            print(f"    ABOUT job {m['job']}: {m['from']} added this to that job. Take it into account in the work on it.")
         if m.get("reply_to"):
             r = m["reply_to"]
             what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
