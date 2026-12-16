@@ -206,7 +206,7 @@ messages and puts a stripe beside the room in the list.
 
 ### Change your password
 
-Press **Password** at the top left of the page. Let your browser or password manager save the new one.
+Press **⚙ Settings** at the top left of the page, then **Change** beside Password. Let your browser or password manager save the new one.
 Other browsers you're logged in on are logged out. The new password is kept (hashed) in the database and
 replaces `CHAT_ADMIN_PASSWORD` / `data/admin_password` from then on, so it survives restarts.
 
