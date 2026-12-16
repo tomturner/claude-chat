@@ -1206,7 +1206,7 @@
   <form method="dialog">
     <h2>Sentence prediction</h2>
     <div class="muted">While you type a message, Claude suggests the rest of the sentence in grey. <b>Tab</b> (or → at the end of the line) takes it, <b>Esc</b> drops it, and carrying on typing ignores it. Enter only ever sends what you typed yourself.</div>
-    <div class="muted">Each suggestion sends Anthropic what you've typed so far, the last dozen messages of the topic you're in, and some of your earlier messages in the room (for your wording). It's charged to the key's Anthropic account: up to about a penny a suggestion on Opus, and a small fraction of that on Haiku.</div>
+    <div class="muted">Each suggestion sends Anthropic what you've typed so far, the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. Each one is charged to the key's Anthropic account, and a message can bring several: by the published prices Haiku costs a small fraction of what Opus does. A monthly spend limit in the Console keeps it bounded.</div>
     <div id="aistate"></div>
     <label class="check"><input type="checkbox" id="aion"> Suggest as I type</label>
     <label for="aimodel">Model</label>
@@ -5523,6 +5523,10 @@ function ghostFor(box, where, taken = () => false) {
     take.classList.toggle('hidden', !g.more);
   };
   const show = (base, more) => { g.base = base; g.more = more; paint(); };
+  // The page also sets the box's text itself (sending, an @name chip, a job's draft): no event tells us, so watch the property.
+  const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  Object.defineProperty(box, 'value', { configurable: true, get() { return own.get.call(this); },
+    set(v) { own.set.call(this, v); if (g.more) paint(); } });
   const ask = async () => {
     const text = box.value;
     if (!predict.on || !state.room || document.activeElement !== box || !atEnd() || text.trim().length < 2) return;
@@ -5536,7 +5540,7 @@ function ghostFor(box, where, taken = () => false) {
     } catch (err) { return; }
     if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) return;
     if (r.busy) { g.timer = setTimeout(ask, 700); return; }
-    if ((r.error || '') !== predict.trouble && (r.error || r.text)) { predict.trouble = r.error || ''; paintPredictBtn(); }
+    if ((r.error || '') !== predict.trouble) { predict.trouble = r.error || ''; paintPredictBtn(); }
     if (r.error) return;
     if (predict.seen.size > 200) predict.seen.clear();
     predict.seen.set(key, r.text || '');
@@ -5557,7 +5561,7 @@ function ghostFor(box, where, taken = () => false) {
       g.base = v; g.more = whole.slice(v.length); paint();
       if (g.more) return;
     } else { g.more = ''; paint(); }
-    if (!e.isComposing) g.timer = setTimeout(ask, 350);
+    if (!e.isComposing) g.timer = setTimeout(ask, 450);
   });
   box.addEventListener('keydown', e => {
     if (!g.more) return;
