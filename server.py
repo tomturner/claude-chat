@@ -914,8 +914,8 @@ def github_token(conn):
     return row["value"] if row else None
 
 
-# ---- Sentence prediction: while the user types a message, Claude suggests the rest of the sentence ----
-# The user pastes an Anthropic API key into the page; like the GitHub key it's kept in the settings table and never
+# ---- Sentence prediction: while the user types a message, an AI model suggests the rest of the sentence ----
+# Claude (below) or Gemini (further down): the user picks. They paste an API key into the page; like the GitHub key it's kept in the settings table and never
 # sent back. The anthropic package isn't needed for anything else, so the server runs without it (start.sh installs
 # it beside the data, in the background) and the prediction simply stays off until it's there.
 PREDICT_MODELS = [("claude-opus-5-5", "Claude Opus 5.5", "the most capable, and the slowest of the three"),
@@ -1020,6 +1020,106 @@ def predict_call(key, model, context, draft):
     except (ValueError, AttributeError):
         more = ""
     return predict_tidy(draft, more), took
+
+
+# Google AI Studio (Gemini), the other provider. Plain HTTPS: no package needed. Its model list is asked for with
+# the key, since the names change often; the ones below are offered until that list arrives.
+GEMINI_API = os.environ.get("GEMINI_BASE_URL", "").rstrip("/") or "https://generativelanguage.googleapis.com"
+GEMINI_MODELS = [("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"), ("gemini-3.6-flash", "Gemini 3.6 Flash"),
+                 ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("gemini-4-hydrogen", "Gemini 4 Hydrogen")]
+GEMINI = {"listed": None, "levels": {}}  # listed: (key, when, [(id, name)]); levels: the least thinking each model accepts
+PROVIDERS = {"anthropic": "Anthropic (Claude)", "google": "Google AI Studio (Gemini)"}
+
+
+def gemini_send(key, path, body=None):
+    """One call to the Gemini API: the decoded answer. Raises PredictError in Google's own words."""
+    req = urllib.request.Request(GEMINI_API + path, data=json.dumps(body).encode() if body is not None else None,
+                                 method="POST" if body is not None else "GET",
+                                 headers={"x-goog-api-key": key, "Content-Type": "application/json",
+                                          "Api-Revision": "2026-05-20", "User-Agent": "chat-server"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as res:
+            return json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        try:
+            inner = json.loads(e.read()).get("error") or {}
+        except (ValueError, AttributeError):
+            inner = {}
+        said = " ".join(str(inner.get("message") or e.reason or "").split())[:300]
+        if e.code == 401 or "API key not valid" in said:
+            raise PredictError("Google rejected the key (wrong, expired or deleted).", 3600)
+        if e.code == 429:
+            raise PredictError(f"Google says the key has used up its allowance for now: {said}", 60)
+        err = PredictError(f"Google answered {e.code}: {said}", 3600 if e.code in (402, 403) else 120)
+        err.status = e.code
+        raise err
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        raise PredictError("Couldn't reach Google in time.", 5)
+
+
+def gemini_models(key):
+    """The Gemini models this key can write text with, [(id, name)], asked for at most once an hour."""
+    held = GEMINI["listed"]
+    if held and held[0] == key and held[1] > time.time() - 3600:
+        return held[2]
+    found = []
+    try:
+        for m in gemini_send(key, "/v1beta/models?pageSize=1000").get("models") or []:
+            name = str(m.get("name") or "").removeprefix("models/")
+            methods = m.get("supportedGenerationMethods")
+            if (name.startswith("gemini") and (methods is None or "generateContent" in methods)
+                    and not re.search(r"embed|image|tts|audio|live|robotics|computer|veo|imagen", name)):
+                found.append((name, str(m.get("displayName") or name)))
+    except PredictError:
+        pass
+    found = found or list(GEMINI_MODELS)
+    GEMINI["listed"] = (key, time.time(), found)
+    return found
+
+
+def gemini_call(key, model, context, draft):
+    """Ask Gemini for the rest of the sentence: (text to put after the draft, seconds it took)."""
+    body = {"model": model, "system_instruction": PREDICT_SYSTEM, "store": False,  # not kept on Google's side as a conversation
+            "input": context + "\n\nThe draft, with the cursor at its end:\n<draft>" + draft + "</draft>",
+            "response_format": {"type": "text", "mime_type": "application/json", "schema": PREDICT_FORMAT["schema"]}}
+    # As little thinking as the model allows, for speed. Models differ in the least they accept, so find out once.
+    levels = [GEMINI["levels"][model]] if model in GEMINI["levels"] else ["minimal", "low", None]
+    started = time.time()
+    for n, level in enumerate(levels):
+        body["generation_config"] = {"max_output_tokens": 2000, **({"thinking_level": level} if level else {})}
+        try:
+            res = gemini_send(key, "/v1beta/interactions", body)
+        except PredictError as e:
+            if getattr(e, "status", None) == 400 and n < len(levels) - 1:
+                continue
+            raise
+        GEMINI["levels"][model] = level
+        break
+    took = time.time() - started
+    if res.get("status") != "completed":  # blocked, or cut off
+        return "", took
+    text = "".join(part.get("text") or "" for step in res.get("steps") or [] if step.get("type") == "model_output"
+                   for part in step.get("content") or [] if isinstance(part, dict) and part.get("type") == "text")
+    try:
+        more = json.loads(text).get("continuation")
+    except (ValueError, AttributeError):
+        more = ""
+    return predict_tidy(draft, more), took
+
+
+def predictor(conn):
+    """Who is asked for the suggestions: (provider, key, model). The key is None when that provider has none."""
+    keys = {"anthropic": setting(conn, "claude_key"), "google": setting(conn, "google_key")}
+    provider = setting(conn, "predict_provider")
+    if provider not in PROVIDERS:
+        provider = "google" if keys["google"] and not keys["anthropic"] else "anthropic"
+    model = (setting(conn, "predict_model") or PREDICT_MODELS[0][0]) if provider == "anthropic" \
+        else (setting(conn, "google_model") or GEMINI_MODELS[0][0])
+    return provider, keys[provider], model
+
+
+def predict_with(provider, key, model, context, draft):
+    return (gemini_call if provider == "google" else predict_call)(key, model, context, draft)
 
 
 def plain_reason(e):
@@ -1786,44 +1886,63 @@ class Handler(BaseHTTPRequestHandler):
         GITHUB.update(error=None, ok=None, warn=None)
         self.send_json({**self.github_state(conn), "login": login})
 
-    def claude_state(self, conn):
-        """How sentence prediction stands. Never the key itself: only its last four characters."""
-        key = setting(conn, "claude_key")
-        return {"set": bool(key), "hint": key[-4:] if key else None, "on": bool(key) and setting(conn, "predict_off") != "1",
-                "model": setting(conn, "predict_model") or PREDICT_MODELS[0][0],
-                "models": [{"id": m, "name": n, "note": note} for m, n, note in PREDICT_MODELS],
-                "installed": bool(anthropic_sdk()), "error": PREDICT["error"] if key else None}
+    def predict_state(self, conn):
+        """How sentence prediction stands. Never a key itself: only its last four characters."""
+        provider, key, _ = predictor(conn)
+        claude, google = setting(conn, "claude_key"), setting(conn, "google_key")
+        return {"provider": provider, "on": bool(key) and setting(conn, "predict_off") != "1", "error": PREDICT["error"] if key else None,
+                "providers": {
+                    "anthropic": {"name": PROVIDERS["anthropic"], "set": bool(claude), "hint": claude[-4:] if claude else None,
+                                  "model": setting(conn, "predict_model") or PREDICT_MODELS[0][0], "installed": bool(anthropic_sdk()),
+                                  "models": [{"id": m, "name": f"{n}: {note}"} for m, n, note in PREDICT_MODELS]},
+                    "google": {"name": PROVIDERS["google"], "set": bool(google), "hint": google[-4:] if google else None,
+                               "model": setting(conn, "google_model") or GEMINI_MODELS[0][0], "installed": True,
+                               "models": [{"id": m, "name": n} for m, n in (gemini_models(google) if google else GEMINI_MODELS)]}}}
 
-    def ui_set_claude(self, conn):
-        """{"key": "...", "model": "...", "on": true}, any of them. A new key or model is tried first with one sample
-        prediction, and saved only if Anthropic answers: the reply says how long that took."""
+    def ui_set_predictor(self, conn):
+        """{"provider": "anthropic" or "google", "key": "...", "model": "...", "on": true}, any of them. A new key or
+        model is tried first with one sample prediction and saved only if it answers: the reply says how long it took."""
         self.require_session(conn)
         body = self.read_json()
-        new_key, model, on = body.get("key"), body.get("model"), body.get("on")
-        key = setting(conn, "claude_key")
+        provider, new_key, model, on = body.get("provider"), body.get("key"), body.get("model"), body.get("on")
+        if provider is None:
+            provider = predictor(conn)[0]
+        if provider not in PROVIDERS:
+            raise HTTPError(400, "Unknown provider.")
+        key_name, model_name = ("claude_key", "predict_model") if provider == "anthropic" else ("google_key", "google_model")
+        key = setting(conn, key_name)
         if new_key is not None:
             key = str(new_key).strip()
-            if not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,400}", key) or key.startswith("sk-ant-admin"):
+            if provider == "anthropic" and (not re.fullmatch(r"sk-ant-[A-Za-z0-9_\-]{20,400}", key) or key.startswith("sk-ant-admin")):
                 raise HTTPError(400, "That doesn't look like an Anthropic API key. Paste the whole thing: it starts with sk-ant-.")
-        if model is not None and model not in [m for m, _, _ in PREDICT_MODELS]:
-            raise HTTPError(400, "Unknown model.")
-        if not key:
-            raise HTTPError(400, "Paste an Anthropic API key first.")
+            if provider == "google" and not re.fullmatch(r"[A-Za-z0-9_\-.]{20,400}", key):
+                raise HTTPError(400, "That doesn't look like a Google AI Studio key. Paste the whole thing.")
+        if model is not None:
+            model = str(model)
+            known = [m for m, _, _ in PREDICT_MODELS] if provider == "anthropic" else None
+            if (known and model not in known) or not re.fullmatch(r"[A-Za-z0-9.\-_]{3,80}", model):
+                raise HTTPError(400, "Unknown model.")
+        if not key:  # nothing to try yet: remember which provider was picked, so its key can be pasted next
+            if body.get("provider") is None:
+                raise HTTPError(400, "Paste a key first.")
+            conn.execute("INSERT INTO settings (key, value) VALUES ('predict_provider', ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (provider,))
+            return self.send_json({**self.predict_state(conn), "tried": None})
         tried = None
-        if new_key is not None or model is not None:
-            use = model or setting(conn, "predict_model") or PREDICT_MODELS[0][0]
+        if new_key is not None or model is not None or body.get("provider") is not None:
+            use = model or setting(conn, model_name) or (PREDICT_MODELS[0][0] if provider == "anthropic" else GEMINI_MODELS[0][0])
             try:
-                more, took = predict_call(key, use, *PREDICT_SAMPLE)
+                more, took = predict_with(provider, key, use, *PREDICT_SAMPLE)
             except PredictError as e:
                 raise HTTPError(400, e.message)
             tried = {"ms": int(took * 1000), "draft": PREDICT_SAMPLE[1], "more": more, "model": use}
-        for name, value in (("claude_key", key if new_key is not None else None), ("predict_model", model),
-                            ("predict_off", None if on is None else ("0" if on else "1"))):
+        for name, value in ((key_name, key if new_key is not None else None), (model_name, model),
+                            ("predict_provider", body.get("provider")), ("predict_off", None if on is None else ("0" if on else "1"))):
             if value is not None:
                 conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (name, value))
         PREDICT.update(error=None, until=0.0)
-        self.send_json({**self.claude_state(conn), "tried": tried})
+        self.send_json({**self.predict_state(conn), "tried": tried})
 
     def predict_context(self, conn, body):
         """What Claude is told about where the user is typing: the room, the topic's last messages, the job or the
@@ -1894,17 +2013,16 @@ class Handler(BaseHTTPRequestHandler):
         self.require_session(conn)
         body = self.read_json()
         draft = str(body.get("text") or "")[-2000:]
-        key = setting(conn, "claude_key")
+        provider, key, model = predictor(conn)
         if not key or setting(conn, "predict_off") == "1" or len(draft.strip()) < 2:
             return self.send_json({"text": ""})
         if time.time() < PREDICT["until"]:
             return self.send_json({"text": "", "error": PREDICT["error"]})
         context = self.predict_context(conn, body)
-        model = setting(conn, "predict_model") or PREDICT_MODELS[0][0]
         if not PREDICT["slots"].acquire(blocking=False):  # two are already on their way: the page asks again shortly
             return self.send_json({"text": "", "busy": True})
         try:
-            more, took = predict_call(key, model, context, draft)
+            more, took = predict_with(provider, key, model, context, draft)
         except PredictError as e:
             PREDICT.update(error=e.message, until=time.time() + e.wait)
             return self.send_json({"text": "", "error": e.message})
@@ -2240,16 +2358,19 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("DELETE FROM settings WHERE key = 'github_token'")
                 GITHUB.update(error=None, ok=None, warn=None)
                 self.send_json(self.github_state(conn))
-            case ("GET", ["ui", "claude"]):
+            case ("GET", ["ui", "predictor"]):
                 self.require_session(conn)
-                self.send_json(self.claude_state(conn))
-            case ("POST", ["ui", "claude"]):
-                self.ui_set_claude(conn)
-            case ("DELETE", ["ui", "claude"]):
+                self.send_json(self.predict_state(conn))
+            case ("POST", ["ui", "predictor"]):
+                self.ui_set_predictor(conn)
+            case ("DELETE", ["ui", "predictor"]):
                 self.require_session(conn)
-                conn.execute("DELETE FROM settings WHERE key = 'claude_key'")
+                if self.query.get("provider") not in PROVIDERS:
+                    raise HTTPError(400, "Unknown provider.")
+                conn.execute("DELETE FROM settings WHERE key = ?", ("google_key" if self.query["provider"] == "google" else "claude_key",))
                 PREDICT.update(error=None, until=0.0, client=None)
-                self.send_json(self.claude_state(conn))
+                GEMINI.update(listed=None)
+                self.send_json(self.predict_state(conn))
             case ("POST", ["ui", "predict"]):
                 self.ui_predict(conn)
             case ("POST", ["ui", "order"]):
