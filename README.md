@@ -167,8 +167,9 @@ python3 chat_client.py task done 12 "What I changed, how I tested it"
 When you click into the empty message box, an AI model can suggest the message you'd most likely send next, in grey:
 your answer to the question just asked, the go-ahead for what was proposed, and so on. **Tab** (or →) takes it so you
 can edit or send it, **Esc** drops it, and typing your own message ignores it. Nothing is suggested while you type, and
-Enter only ever sends what is really in the box. It works in the message box and in the box at the bottom of a job's
-panel.
+Enter only ever sends what is really in the box. It works in the message box, in the answer box under a question a computer has
+asked you, and in the box at the bottom of a job's panel. A suggestion is asked for once: clicking away and back, or
+reloading the page, reuses it, until something new is said in that topic.
 
 Press ✨ beside the message box (or **⚙ Settings**) to set it up. Pick the provider, **Anthropic (Claude)**,
 **Google AI Studio (Gemini)** or **OpenRouter** (any model it offers, some of them free), paste its API key (kept on the server and never shown again), and pick the model: it

@@ -2095,6 +2095,10 @@ class Handler(BaseHTTPRequestHandler):
         task = job and conn.execute("SELECT id, text, owner, topic_id FROM tasks WHERE id = ? AND room_id = ?", (job, room["id"])).fetchone()
         if task:  # a note typed in a job's panel belongs to the job's topic, whichever one is open behind it
             topic = task["topic_id"] or 0
+        answered = reply and conn.execute(f"SELECT sender, text, filename, question, topic_id FROM messages WHERE {usable} AND id = ?",
+                                          (room["id"], reply)).fetchone()
+        if answered and answered["question"] is not None:  # a question is answered where it was asked, whichever topic is open
+            topic = answered["topic_id"] or 0
         recent = conn.execute(f"SELECT sender, text, filename FROM messages WHERE {usable} AND COALESCE(topic_id, 0) = ? "
                               "ORDER BY id DESC LIMIT 12", (room["id"], topic)).fetchall()[::-1]
         if recent:
@@ -2105,8 +2109,16 @@ class Handler(BaseHTTPRequestHandler):
                                  "ORDER BY id DESC LIMIT 8", (room["id"], job)).fetchall()[::-1]
             out.append(f"They are adding a note to job {task['id']}" + (f" (with {task['owner']})" if task["owner"] else "")
                        + f": {cut(task['text'], 1200)}" + ("\nSaid about that job so far:\n" + "\n".join(said(m) for m in notes) if notes else ""))
-        answered = reply and conn.execute(f"SELECT sender, text, filename FROM messages WHERE {usable} AND id = ?", (room["id"], reply)).fetchone()
-        if answered:
+        if answered and answered["question"] is not None:
+            try:
+                options = [str(o) for o in json.loads(answered["question"]) or []]
+            except (ValueError, TypeError):
+                options = []
+            out.append(f"They are typing their answer to this question, which {answered['sender']} asked them and is waiting on:\n"
+                       + said(answered, 2500) + ("\nAnswers it offered: " + " | ".join(options) if options else "")
+                       + "\nSuggest the answer they would most likely give, going by what they have said and decided before. "
+                         "If the conversation doesn't show which way they'd go, reply with an empty string.")
+        elif answered:
             out.append("They are replying to this message:\n" + said(answered, 1500))
         return "\n\n".join(out)
 

@@ -1221,7 +1221,7 @@
   <form method="dialog">
     <h2>Message prediction</h2>
     <div class="muted">When you click into the empty message box, an AI model suggests the message you'd most likely send next, in grey. <b>Tab</b> (or →) takes it so you can edit or send it, <b>Esc</b> drops it, and typing your own message ignores it. Nothing is suggested while you type, and Enter only ever sends what is really in the box.</div>
-    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. One is asked for each time you click into the empty box after something new has been said, and each counts against the key's account.</div>
+    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. It works in the message box, a question's answer box and a job's box. One is asked for when you click into an empty box, and it is reused when you click away and back or reload: another is only asked for once something new has been said in that topic. Each counts against the key's account.</div>
     <label class="check"><input type="checkbox" id="aion"> Suggest my next message</label>
     <label for="aiprov">Provider</label>
     <select id="aiprov"></select>
@@ -3845,7 +3845,8 @@ function answerBox(m, el) {
       window.alert('Could not dismiss it: ' + err.message);
     }
   });
-  row.append(area, go, skip);
+  row.append(ghostWrap(area), go, skip);
+  ghostFor(area, () => ({ key: `${state.room.id}/q${m.id}`, topic: m.topic?.id || 0, body: { reply: m.id } }));  // a suggested answer when the box is clicked into
   area.addFiles = addFiles;  // the page's paste handler hands files here
   box.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); });
   box.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); $('main').classList.remove('drag'); addFiles(e.dataTransfer.files); area.focus(); });
@@ -5530,6 +5531,19 @@ $('text').addEventListener('click', updateTarget);
 // The server asks the model (with the key pasted into the dialog) and the page only ever shows the answer: nothing is
 // put in the box until Tab takes it, so Enter sends what was typed and no more.
 const predict = { on: false, seen: new Map(), trouble: '' };
+// Suggestions already paid for are kept for the tab's lifetime, so a reload or clicking back into a box doesn't ask again.
+try { for (const [k, v] of JSON.parse(sessionStorage.getItem('predicted') || '[]')) predict.seen.set(k, v); } catch (e) {}
+function keepPredicted(key, text) {
+  if (predict.seen.size > 200) predict.seen.clear();
+  predict.seen.set(key, text);
+  try { sessionStorage.setItem('predicted', JSON.stringify([...predict.seen].slice(-60))); } catch (e) {}
+}
+// The newest message in a topic: what a suggestion there depends on. Messages in the room's other topics don't change it.
+function lastIn(topic) {
+  let last = 0;
+  for (const m of state.msgs.values()) if ((m.topic?.id || 0) === (topic || 0) && m.id > last) last = m.id;
+  return last;
+}
 function paintPredictBtn() {
   const b = $('predictbtn');
   b.setAttribute('aria-pressed', predict.on ? 'true' : 'false');
@@ -5537,6 +5551,14 @@ function paintPredictBtn() {
   b.title = predict.trouble ? `Message prediction isn't working: ${predict.trouble} Click for more.`
     : predict.on ? 'Message prediction is on: when you click into the empty box, an AI model suggests your next message in grey, and Tab takes it. Click to change it.'
     : 'Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.';
+}
+// A box that isn't in the page from the start gets its wrapping made here.
+function ghostWrap(box) {
+  const wrap = document.createElement('div'); wrap.className = 'ghostwrap';
+  const ghost = document.createElement('div'); ghost.className = 'ghost'; ghost.setAttribute('aria-hidden', 'true');
+  const take = document.createElement('button'); take.type = 'button'; take.className = 'ghosttake hidden'; take.title = 'Take the suggestion (Tab)'; take.textContent = '⇥';
+  wrap.append(ghost, box, take);
+  return wrap;
 }
 // where(): {key, body} for the box: what the suggestion depends on besides the text. taken(): true when Tab belongs to something else.
 function ghostFor(box, where, taken = () => false) {
@@ -5559,11 +5581,12 @@ function ghostFor(box, where, taken = () => false) {
   const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
   Object.defineProperty(box, 'value', { configurable: true, get() { return own.get.call(this); },
     set(v) { own.set.call(this, v); if (g.more) paint(); } });
+  const now = () => { const w = where(); return `${w.key}@${lastIn(w.topic ?? state.topic)}`; };  // what the suggestion depends on
   // Asked for when the empty box is clicked into, and again when something new has been said since: never while typing.
   const ask = async () => {
     const text = box.value;
     if (!predict.on || !state.room || document.activeElement !== box || text !== '' || g.more) return;
-    const w = where(), key = `${w.key}@${state.lastId}`;
+    const key = now();
     if (g.dropped === key || (g.asked === key && !predict.seen.has(key))) return;  // dropped with Esc, on its way, or failed: not again for the same thing
     g.asked = key;
     if (predict.seen.has(key)) { show(text, predict.seen.get(key)); return; }
@@ -5571,14 +5594,13 @@ function ghostFor(box, where, taken = () => false) {
     let r;
     try {
       r = await api('/ui/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ room: state.room.id, text, ...w.body }), signal: ctl.signal });
+        body: JSON.stringify({ room: state.room.id, text, ...where().body }), signal: ctl.signal });
     } catch (err) { if (ctl.signal.aborted) g.asked = ''; return; }
     if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) return;
     if (r.busy) { g.asked = ''; g.timer = setTimeout(ask, 700); return; }
     if ((r.error || '') !== predict.trouble) { predict.trouble = r.error || ''; paintPredictBtn(); }
     if (r.error) return;
-    if (predict.seen.size > 200) predict.seen.clear();
-    predict.seen.set(key, r.text || '');
+    keepPredicted(key, r.text || '');
     show(text, r.text || '');
   };
   g.clear = () => { clearTimeout(g.timer); g.ctl?.abort(); g.ctl = null; g.more = ''; paint(); };
@@ -5599,7 +5621,15 @@ function ghostFor(box, where, taken = () => false) {
     if (v === '') g.timer = setTimeout(ask, 300);  // emptied again: the suggestion comes back
   });
   box.addEventListener('focus', () => { clearTimeout(g.timer); g.timer = setTimeout(ask, 50); });
-  setInterval(() => { if (document.activeElement === box && box.value === '' && !g.more) ask(); }, 2000);  // something new was said
+  const watch = setInterval(() => {  // something new was said
+    if (!box.isConnected && wrap.dataset.seen) clearInterval(watch);  // the box is gone (an answered question's)
+    else if (box.isConnected) {
+      wrap.dataset.seen = '1';
+      if (document.activeElement !== box || box.value !== '' || !state.room) return;
+      if (g.more && g.asked !== now()) { g.more = ''; paint(); }  // it answered what was said before: out of date now
+      if (!g.more) ask();
+    }
+  }, 2000);
   box.addEventListener('keydown', e => {
     if (!g.more) return;
     if (e.key === 'Escape') { g.dropped = g.asked; g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
@@ -5619,7 +5649,7 @@ ghostFor($('jobsaytext'), () => ({ key: `${state.room.id}/job${$('jobsay').datas
 
 // The dialog shows the provider that is saved on the server; picking another one there saves that choice at once.
 function showPredictState(st, tried) {
-  predict.st = st; predict.on = !!st.on; predict.trouble = st.error || ''; predict.seen.clear(); paintPredictBtn();
+  predict.st = st; predict.on = !!st.on; predict.trouble = st.error || ''; paintPredictBtn();
   const prov = $('aiprov');
   if (!prov.options.length) for (const [id, p] of Object.entries(st.providers)) { const o = document.createElement('option'); o.value = id; o.textContent = p.name; prov.appendChild(o); }
   prov.value = st.provider;
@@ -5654,6 +5684,7 @@ async function savePredict(body, doing) {
     const st = await api('/ui/predictor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (body.key) $('aikey').value = '';
     if (!st.tried) { msg.className = 'ok'; msg.textContent = 'on' in body ? (st.on ? 'On.' : 'Off.') : ''; }
+    if (st.tried) { predict.seen.clear(); try { sessionStorage.removeItem('predicted'); } catch (e) {} }  // another model or key: its own suggestions
     showPredictState(st, st.tried);
   } catch (err) {
     msg.textContent = err.message;
