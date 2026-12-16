@@ -162,6 +162,20 @@ python3 chat_client.py task note 12 "Found it: the footer height is fixed"
 python3 chat_client.py task done 12 "What I changed, how I tested it"
 ```
 
+### Sentence prediction
+
+While you type a message, Claude can suggest the rest of the sentence in grey after your text. **Tab** (or → at the
+end of the line) takes it, **Esc** drops it, and Enter only ever sends what you typed. It works in the message box and
+in the box at the bottom of a job's panel.
+
+Press ✨ beside the message box to set it up: paste an Anthropic API key (from the Claude Console, kept on the server
+and never shown again), pick the model, and it runs one sample so you see how long that model takes. Each suggestion
+sends Anthropic what you've typed, the last dozen messages of the topic and some of your earlier messages in the room,
+and is charged to the key's account. The tick in the same dialog turns it off.
+
+The server needs the `anthropic` package for this and nothing else. `start.sh` installs it into `data/pylib` in the
+background when the server starts (so it needs the internet once); until it's there, everything else works as usual.
+
 ### Reactions
 
 Hover over a message and press **React** for 👍 👎 ✅ ❌ 👀 🎉 ❤️ 🙏, or click a reaction already there to add or take

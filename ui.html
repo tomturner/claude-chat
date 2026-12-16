@@ -555,14 +555,14 @@
   #topicbox select, #topicbox textarea, #topicbox input[type=text] { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #topicbox textarea { resize: vertical; min-height: 60px; }
   #topicbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-  #movebox, #ghbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
-  #movebox::backdrop, #ghbox::backdrop { background: rgba(0,0,0,.5); }
-  #movebox form, #ghbox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
-  #movebox h2, #ghbox h2 { margin: 0; font-size: 18px; }
-  #movebox label, #ghbox label, #movebox .label, #ghbox .label { font-size: 13px; font-weight: 600; }
+  #movebox, #ghbox, #aibox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
+  #movebox::backdrop, #ghbox, #aibox::backdrop { background: rgba(0,0,0,.5); }
+  #movebox form, #ghbox, #aibox form { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  #movebox h2, #ghbox, #aibox h2 { margin: 0; font-size: 18px; }
+  #movebox label, #ghbox label, #aibox label, #movebox .label, #ghbox .label { font-size: 13px; font-weight: 600; }
   #movebox select, #movebox textarea { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
   #movebox textarea { resize: vertical; min-height: 60px; }
-  #movebox .bar, #ghbox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+  #movebox .bar, #ghbox .bar, #aibox .bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
   #topicbar .topic.dragging { opacity: .4; }
   #topicbar .topic.drop-before { box-shadow: -3px 0 0 var(--accent); }
   #topicbar .topic.drop-after { box-shadow: 3px 0 0 var(--accent); }
@@ -732,7 +732,7 @@
   #prfoot { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
   #prfoot .stale { color: #b9770e; }
   #prfoot .keyline button { border: none; background: none; color: var(--accent); padding: 0; font-size: 12px; text-decoration: underline; }
-  #ghbox { width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #ghbox, #aibox { width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
   #waitbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
   #waitbox::backdrop { background: rgba(0,0,0,.5); }
   /* Statistics: raised against done. Two series, so two colours (validated apart for colour-blind readers, light and dark). */
@@ -852,6 +852,28 @@
   #ghbox #ghmsg.ok, #ghbox #ghstate.ok { color: #1e8449; }
   #ghbox #ghstate { font-size: 13px; }
   #ghbox #ghremove { margin-right: auto; }
+  #aibox input:not([type=checkbox]), #aibox select { min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+  #aibox ol { margin: 8px 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13px; }
+  #aibox summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+  #aibox #aimsg { color: #c0392b; font-size: 13px; }
+  #aibox #aimsg.ok, #aibox #aistate.ok { color: #1e8449; }
+  #aibox #aistate { font-size: 13px; }
+  #aibox #airemove { margin-right: auto; }
+  #aibox label.check { display: flex; gap: 8px; align-items: center; font-weight: 400; font-size: 14px; }
+  #aibox label.check input { width: auto; }
+  #aibox .tried { color: var(--text); }
+  #aibox .tried i { color: var(--muted); font-style: normal; }
+  /* the suggested rest of the sentence: a copy of the box's text lies under the box, with the suggestion after it in grey */
+  .ghostwrap { position: relative; flex: 1; min-width: 0; background: var(--panel); border-radius: 8px; }
+  .ghostwrap textarea { display: block; position: relative; background: transparent; }
+  .ghost { position: absolute; inset: 0; padding: 8px 10px; border: 1px solid transparent; white-space: pre-wrap; overflow-wrap: break-word; overflow: hidden; pointer-events: none; color: transparent; }
+  .ghost b { font-weight: inherit; color: var(--muted); opacity: .8; }
+  #jobsay .ghost { font-size: 14px; }
+  .ghosttake { display: none; position: absolute; right: 4px; bottom: 4px; padding: 0 8px; font-size: 13px; z-index: 1; }
+  @media (pointer: coarse) { .ghosttake:not(.hidden) { display: block; } }
+  #predictbtn { padding: 0 9px; opacity: .55; }
+  #predictbtn[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  #predictbtn.trouble { opacity: 1; border-color: #c0392b; }
   #prfoot form { display: flex; gap: 6px; margin-top: 6px; }
   #prfoot input { flex: 1; min-width: 0; padding: 5px 8px; font-size: 13px; }
   #prfoot button { padding: 4px 10px; font-size: 13px; }
@@ -951,9 +973,10 @@
       <div id="target"></div>
       <div id="deaf"></div>
       <div class="row">
-        <textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea>
+        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea><button type="button" class="ghosttake hidden" title="Take the suggestion (Tab)">⇥</button></div>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
+        <button type="button" id="predictbtn" aria-pressed="false" title="Sentence prediction: as you type, Claude suggests the rest of the sentence in grey. Tab takes it. Click to set it up.">✨</button>
         <button type="button" id="asktoggle" aria-pressed="false" title="Make this message a question: the computer answers it with a reply, and the answer is shown under your question. It's reminded until it answers.">❔</button>
         <button type="button" id="jobtoggle" aria-pressed="false" title="Make this message a job: the computer signs it off with what it did, then you check it. Each topic lists its open jobs.">📌</button>
         <button class="primary" type="submit" id="send">Send</button>
@@ -988,7 +1011,7 @@
     <div id="docbody"></div>
     <form id="jobsay" class="hidden">
       <div class="files"></div>
-      <textarea id="jobsaytext" rows="2" maxlength="20000"></textarea>
+      <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="jobsaytext" rows="2" maxlength="20000"></textarea><button type="button" class="ghosttake hidden" title="Take the suggestion (Tab)">⇥</button></div>
       <div class="btns">
         <button type="button" class="attach" title="Attach pictures or files (or paste or drop them here)">📎</button>
         <button type="submit" class="primary">Send</button>
@@ -1179,6 +1202,35 @@
     </div>
   </form>
 </dialog>
+<dialog id="aibox">
+  <form method="dialog">
+    <h2>Sentence prediction</h2>
+    <div class="muted">While you type a message, Claude suggests the rest of the sentence in grey. <b>Tab</b> (or → at the end of the line) takes it, <b>Esc</b> drops it, and carrying on typing ignores it. Enter only ever sends what you typed yourself.</div>
+    <div class="muted">Each suggestion sends Anthropic what you've typed so far, the last dozen messages of the topic you're in, and some of your earlier messages in the room (for your wording). It's charged to the key's Anthropic account: up to about a penny a suggestion on Opus, and a small fraction of that on Haiku.</div>
+    <div id="aistate"></div>
+    <label class="check"><input type="checkbox" id="aion"> Suggest as I type</label>
+    <label for="aimodel">Model</label>
+    <select id="aimodel"></select>
+    <div class="muted">The faster the model, the sooner the grey text appears. Changing it runs one sample and tells you how long it took.</div>
+    <details id="aihow">
+      <summary>How to get a key</summary>
+      <ol>
+        <li>Open <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com → Settings → API keys</a> (the Claude Console: its account and billing are separate from a claude.ai plan).</li>
+        <li>Press <b>Create key</b>, name it e.g. "chat prediction", copy it (it starts with <code>sk-ant-</code> and is shown once), and paste it below.</li>
+        <li>The account needs some credit under <b>Billing</b>. Setting a monthly spend limit there is a good idea.</li>
+      </ol>
+    </details>
+    <label for="aikey">Paste the key</label>
+    <input id="aikey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+    <div class="muted">It's kept on this server only and never shown again: just its last four characters.</div>
+    <div id="aimsg"></div>
+    <div class="bar">
+      <button type="button" id="airemove" class="hidden">Remove the key</button>
+      <button value="close">Close</button>
+      <button type="button" class="primary" id="aisave">Check and save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="movebox">
   <form method="dialog">
     <h2>Move to another topic</h2>
@@ -1286,6 +1338,7 @@ async function start() {
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
   $('whoami').textContent = state.user;
+  api('/ui/claude').then(st => { predict.on = !!st.on; predict.trouble = st.error || ''; paintPredictBtn(); }).catch(() => {});
   const [first, view] = location.hash.slice(1).split('/');
   const id = decodeURIComponent(first);
   if (id && state.rooms.some(r => r.id === id)) openRoom(id).then(() => { if (view === 'jobs' && state.room?.id === id) openJobsPage('replace'); });
@@ -5441,6 +5494,140 @@ $('text').addEventListener('keydown', e => {
 });
 $('text').addEventListener('input', e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px'; updateTarget(); });
 $('text').addEventListener('click', updateTarget);
+
+// ---- Sentence prediction: the rest of the sentence, from Claude, in grey after what's typed ----
+// The server asks Claude (with the key pasted into the dialog) and the page only ever shows the answer: nothing is
+// put in the box until Tab takes it, so Enter sends what was typed and no more.
+const predict = { on: false, seen: new Map(), trouble: '' };
+function paintPredictBtn() {
+  const b = $('predictbtn');
+  b.setAttribute('aria-pressed', predict.on ? 'true' : 'false');
+  b.classList.toggle('trouble', !!predict.trouble);
+  b.title = predict.trouble ? `Sentence prediction isn't working: ${predict.trouble} Click for more.`
+    : predict.on ? 'Sentence prediction is on: Claude suggests the rest of the sentence in grey, and Tab takes it. Click to change it.'
+    : 'Sentence prediction: as you type, Claude suggests the rest of the sentence in grey. Tab takes it. Click to set it up.';
+}
+// where(): {key, body} for the box: what the suggestion depends on besides the text. taken(): true when Tab belongs to something else.
+function ghostFor(box, where, taken = () => false) {
+  const wrap = box.parentElement, ghost = wrap.querySelector('.ghost'), take = wrap.querySelector('.ghosttake');
+  const g = { more: '', base: '', timer: 0, ctl: null };
+  const atEnd = () => box.selectionStart === box.value.length && box.selectionEnd === box.value.length;
+  const paint = () => {
+    ghost.textContent = '';
+    if (g.more && box.value !== g.base) g.more = '';  // the box was changed behind our back (sent, another room)
+    if (g.more) {
+      const b = document.createElement('b'); b.textContent = g.more; ghost.append(box.value, b);
+      if (ghost.scrollHeight > box.clientHeight + 2) box.style.height = ghost.scrollHeight + 2 + 'px';  // the suggestion wraps onto a new line
+      if (box.scrollHeight > box.clientHeight + 2) { g.more = ''; ghost.textContent = ''; }  // the box is scrolling: the copy under it can't line up
+    }
+    take.classList.toggle('hidden', !g.more);
+  };
+  const show = (base, more) => { g.base = base; g.more = more; paint(); };
+  const ask = async () => {
+    const text = box.value;
+    if (!predict.on || !state.room || document.activeElement !== box || !atEnd() || text.trim().length < 2) return;
+    const w = where(), key = w.key + '\n' + text;
+    if (predict.seen.has(key)) { show(text, predict.seen.get(key)); return; }
+    g.ctl?.abort(); const ctl = g.ctl = new AbortController();
+    let r;
+    try {
+      r = await api('/ui/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: state.room.id, text, ...w.body }), signal: ctl.signal });
+    } catch (err) { return; }
+    if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) return;
+    if (r.busy) { g.timer = setTimeout(ask, 700); return; }
+    if ((r.error || '') !== predict.trouble && (r.error || r.text)) { predict.trouble = r.error || ''; paintPredictBtn(); }
+    if (r.error) return;
+    if (predict.seen.size > 200) predict.seen.clear();
+    predict.seen.set(key, r.text || '');
+    show(text, r.text || '');
+  };
+  g.clear = () => { clearTimeout(g.timer); g.ctl?.abort(); g.ctl = null; g.more = ''; paint(); };
+  g.accept = () => {
+    if (!g.more || box.value !== g.base) return false;
+    const v = box.value + g.more;
+    g.more = ''; box.value = v; box.setSelectionRange(v.length, v.length); box.focus();
+    box.dispatchEvent(new Event('input', { bubbles: true }));  // the box grows, and the next suggestion is asked for
+    return true;
+  };
+  box.addEventListener('input', e => {
+    const v = box.value, whole = g.base + g.more;
+    clearTimeout(g.timer); g.ctl?.abort();
+    if (g.more && v.length > g.base.length && whole.startsWith(v) && atEnd()) {  // typing along the suggestion: keep the rest of it
+      g.base = v; g.more = whole.slice(v.length); paint();
+      if (g.more) return;
+    } else { g.more = ''; paint(); }
+    if (!e.isComposing) g.timer = setTimeout(ask, 350);
+  });
+  box.addEventListener('keydown', e => {
+    if (!g.more) return;
+    if (e.key === 'Escape') { g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+    const tab = e.key === 'Tab' && !e.shiftKey && !taken(), right = e.key === 'ArrowRight' && atEnd() && !e.shiftKey;
+    if ((tab || right) && !e.altKey && !e.ctrlKey && !e.metaKey && g.accept()) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  for (const ev of ['keyup', 'click']) box.addEventListener(ev, () => { if (g.more && !atEnd()) g.clear(); });
+  box.addEventListener('blur', () => g.clear());
+  box.form?.addEventListener('submit', () => g.clear());
+  take.addEventListener('mousedown', e => e.preventDefault());  // keep the box focused
+  take.addEventListener('click', () => g.accept());
+  return g;
+}
+ghostFor($('text'), () => ({ key: `${state.room.id}/${state.topic || 0}/${state.replyTo?.id || 0}`, body: { topic: state.topic || 0, reply: state.replyTo?.id || 0 } }),
+  () => !!$('suggest').querySelector('button'));
+ghostFor($('jobsaytext'), () => ({ key: `${state.room.id}/job${$('jobsay').dataset.job}`, body: { job: Number($('jobsay').dataset.job) || 0 } }));
+
+function showPredictState(st, tried) {
+  predict.on = !!st.on; predict.trouble = st.error || ''; predict.seen.clear(); paintPredictBtn();
+  const box = $('aistate'); box.className = st.set && !st.error && st.installed ? 'ok' : '';
+  box.textContent = !st.installed ? "⚠ This server doesn't have the anthropic package yet. It installs it when it starts (it needs the internet for that); give it a minute after a restart."
+    : !st.set ? 'No key yet, so nothing is suggested.'
+    : st.error ? `⚠ A key ending …${st.hint} is saved, but it isn't working: ${st.error}`
+    : `✓ A key ending …${st.hint} is saved.`;
+  $('airemove').classList.toggle('hidden', !st.set);
+  $('aihow').open = !st.set;
+  $('aion').checked = !!st.on; $('aion').disabled = !st.set;
+  const sel = $('aimodel'); sel.innerHTML = '';
+  for (const m of st.models) { const o = document.createElement('option'); o.value = m.id; o.textContent = `${m.name}: ${m.note}`; sel.appendChild(o); }
+  sel.value = st.model;
+  document.querySelector('label[for=aikey]').textContent = st.set ? 'Paste a new key to replace it' : 'Paste the key';
+  if (tried) {
+    const msg = $('aimsg'); msg.className = 'ok tried'; msg.textContent = '';
+    const name = st.models.find(m => m.id === tried.model)?.name || tried.model, i = document.createElement('i');
+    i.textContent = tried.more || ' (no suggestion)';
+    msg.append(`Saved. ${name} answered a sample in ${(tried.ms / 1000).toFixed(1)} seconds: “${tried.draft}`, i, '”');
+  }
+}
+async function savePredict(body, doing) {
+  const msg = $('aimsg'); msg.className = ''; msg.textContent = doing;
+  $('aisave').disabled = $('aimodel').disabled = true;
+  try {
+    const st = await api('/ui/claude', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (body.key) $('aikey').value = '';
+    if (!st.tried) { msg.className = 'ok'; msg.textContent = st.on ? 'On.' : 'Off.'; }
+    showPredictState(st, st.tried);
+  } catch (err) {
+    msg.textContent = err.message;
+    api('/ui/claude').then(st => showPredictState(st)).catch(() => {});  // put the model and the tick back as they are saved
+  }
+  $('aisave').disabled = $('aimodel').disabled = false;
+}
+$('predictbtn').addEventListener('click', async () => {
+  $('aimsg').textContent = ''; $('aimsg').className = ''; $('aikey').value = '';
+  $('aibox').showModal();
+  try { showPredictState(await api('/ui/claude')); } catch (err) { $('aimsg').textContent = err.message; }
+});
+$('aisave').addEventListener('click', () => {
+  const key = $('aikey').value.trim();
+  if (!key) { $('aimsg').className = ''; $('aimsg').textContent = 'Paste the key first.'; return; }
+  savePredict({ key, model: $('aimodel').value, on: true }, 'Trying it with Anthropic…');
+});
+$('aikey').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('aisave').click(); } });
+$('aimodel').addEventListener('change', () => { if (!$('aion').disabled) savePredict({ model: $('aimodel').value }, 'Trying that model with a sample…'); });
+$('aion').addEventListener('change', () => savePredict({ on: $('aion').checked }, ''));
+$('airemove').addEventListener('click', async () => {
+  try { showPredictState(await api('/ui/claude', { method: 'DELETE' })); $('aimsg').className = 'ok'; $('aimsg').textContent = 'Removed from this server. Delete the key in the Claude Console too if you no longer need it.'; }
+  catch (err) { $('aimsg').textContent = err.message; }
+});
 
 // ---- @mentions: same rules as the server (start of the message; case, spaces, - and _ ignored) ----
 
