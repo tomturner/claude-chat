@@ -758,6 +758,11 @@
   #sidetabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
   #sidetabs button .n { font-weight: 400; color: var(--muted); }
   #sidetabs button.foryou .n { color: var(--accent); font-weight: 600; }
+  /* one button opens the panel now: the three it replaced stay in the page, unseen, for the code that sets them */
+  #tasksbtn, #notesbtn, #prsbtn { display: none !important; }
+  #sidebtn[aria-pressed="true"] { border-color: var(--accent); }
+  #sidebtn.foryou { border-color: var(--accent); color: var(--accent); }
+  #sidebtn .n { font-weight: 600; }
   #prclose { border: none; background: none; color: var(--muted); padding: 0 6px; font-size: 16px; }
   #prtab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #prpanel:not([data-tab="prs"]) #prtab { display: none; }
@@ -1019,6 +1024,7 @@
       <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
         <button type="button" id="waitbtn" class="hidden" title="Everything in this room that's waiting on you, in one list: questions to answer, jobs to check and pull requests to merge">⏳ Waiting on you</button>
+        <button type="button" id="sidebtn" class="hidden" aria-pressed="false" title="Show or hide the panel on the right: the room's pull requests, its tasks and jobs, and your notes">◨ Panel<span class="n"></span></button>
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
         <button type="button" id="notesbtn" class="hidden" aria-pressed="false" title="Your own notes on this topic: things to do, things to ask, notes from a meeting. No computer sees one until you refer to it in a message.">🗒 Notes<span class="n"></span></button>
         <button type="button" id="jobsbtn" class="hidden" aria-pressed="false" title="Every job and task in this room on one page: search them, and filter by open, waiting for your check or closed">📋 Jobs</button>
@@ -1086,7 +1092,7 @@
         <button type="button" id="tabtasks" role="tab" aria-controls="taskpanel" title="The room's tasks and jobs: who's doing what, and what's waiting for you to check">☑ Tasks<span class="n"></span></button>
         <button type="button" id="tabnotes" role="tab" aria-controls="notepanel" title="Your own notes on this topic: to-dos, questions, the notes of a meeting">🗒 Notes<span class="n"></span></button>
       </div>
-      <button type="button" id="prclose" title="Hide this panel (🔀 PRs, ☑ Tasks or 🗒 Notes at the top brings it back)">✕</button>
+      <button type="button" id="prclose" title="Hide this panel (◨ Panel at the top brings it back)">✕</button>
     </header>
     <div id="prtab" role="tabpanel">
       <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
@@ -4973,6 +4979,12 @@ function paintSide(from) {
   const todo = (state.tasks || []).filter(t => t.state !== 'done'), mine = todo.filter(t => t.owner === state.user).length;
   $('tabtasks').querySelector('.n').textContent = todo.length ? ` ${todo.length}` + (mine ? ` · 🧪 ${mine}` : '') : '';
   $('tabtasks').classList.toggle('foryou', mine > 0);
+  const sb = $('sidebtn');
+  sb.classList.toggle('hidden', !state.room);
+  sb.setAttribute('aria-pressed', open ? 'true' : 'false');
+  sb.classList.toggle('foryou', mine > 0);
+  sb.querySelector('.n').textContent = mine ? ` · 🧪 ${mine} for you` : '';
+  sb.title = (mine ? `${mine} thing${mine === 1 ? '' : 's'} for you to check, on the Tasks tab. ` : '') + "Show or hide the panel on the right: the room's pull requests, its tasks and jobs, and your notes";
   $('prsbtn').setAttribute('aria-pressed', open && tab === 'prs' ? 'true' : 'false');
   $('tasksbtn').setAttribute('aria-pressed', open && tab === 'tasks' ? 'true' : 'false');
   return now;
@@ -4983,6 +4995,11 @@ function sideShow(tab) {
   if (tab && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the panel goes
   renderPrs(); renderTasks(); renderNotes();
 }
+$('sidebtn').addEventListener('click', () => {
+  const s = sideState(), showing = s.open && !jobsPg.on && !$('app').classList.contains('doc-open');
+  if (jobsPg.on) closeJobsPage();  // from the jobs page or the reader: back to the chat, with the panel
+  sideShow(showing ? null : s.tab);
+});
 $('tabnotes').addEventListener('click', () => sideShow('notes'));
 $('tabprs').addEventListener('click', () => sideShow('prs'));
 $('tabtasks').addEventListener('click', () => sideShow('tasks'));
