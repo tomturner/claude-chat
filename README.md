@@ -185,7 +185,7 @@ from the topic's conversation and the notes you already have there.
 
 When you click into the empty message box, an AI model can suggest the message you'd most likely send next, in grey:
 your answer to the question just asked, the go-ahead for what was proposed, and so on. **Tab** (or →) takes it so you
-can edit or send it, **Esc** drops it, and typing your own message ignores it. Nothing is suggested while you type, and
+can edit or send it (on a phone or tablet, tap the grey words or the **Use** button that appears in the box), **Esc** drops it, and typing your own message ignores it. Nothing is suggested while you type, and
 Enter only ever sends what is really in the box. It works in the message box, in the answer box under a question a computer has
 asked you, and in the box at the bottom of a job's panel. A suggestion is asked for once: clicking away and back, or
 reloading the page, reuses it, until something new is said in that topic.
