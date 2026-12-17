@@ -85,6 +85,7 @@ MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
 PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
 PRIORITY_NAMES = {v: k for k, v in PRIORITIES.items()}
+MAX_NOTE = 50000  # one of the user's notes: long enough for the notes of a meeting
 MAX_HANDOFF = 20000  # the notes a task is passed on with
 MAX_STEPS = 20
 MAX_KEPT_STEPS = 30  # with the finished steps a new timetable keeps
@@ -291,6 +292,18 @@ CREATE TABLE IF NOT EXISTS topic_seen (
     seen_id INTEGER NOT NULL,
     PRIMARY KEY (member_key, topic_id)
 );
+CREATE TABLE IF NOT EXISTS notes (      -- the user's own notes on a room or topic: a computer is shown one only when it's referred to
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL,
+    number INTEGER NOT NULL,            -- "note 3": counted for each room and never used twice
+    topic_id INTEGER,                   -- NULL is General
+    text TEXT NOT NULL,
+    created REAL NOT NULL,
+    edited REAL,
+    done REAL,                          -- ticked off
+    deleted REAL
+);
+CREATE INDEX IF NOT EXISTS notes_room ON notes(room_id, number);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -780,6 +793,19 @@ def latest_answers(conn, question_ids):
         f"SELECT * FROM messages WHERE reply_to IN ({marks}) AND deleted IS NULL ORDER BY id", list(question_ids)
     ).fetchall()
     return {r["reply_to"]: r for r in rows}  # later ids overwrite earlier ones
+
+
+# "note 3", "notes 1, 2 and 3", "note #4": the user's notes a message refers to.
+NOTE_REFS = re.compile(r"\bnotes?\s+#?(\d{1,6})\b((?:\s*(?:,\s*and|,|and|&)\s*#?\d{1,6}\b)*)", re.I)
+
+
+def note_numbers(text):
+    found = []
+    for m in NOTE_REFS.finditer(text or ""):
+        for n in [m.group(1)] + re.findall(r"\d+", m.group(2)):
+            if int(n) not in found:
+                found.append(int(n))
+    return found[:20]
 
 
 class HTTPError(Exception):
@@ -2100,6 +2126,9 @@ class Handler(BaseHTTPRequestHandler):
             job, reply = int(body.get("job") or 0), int(body.get("reply") or 0)
         except (TypeError, ValueError):
             job = reply = 0
+        noting = bool(body.get("note"))
+        if noting:
+            job = reply = 0
         task = job and conn.execute("SELECT id, text, owner, topic_id FROM tasks WHERE id = ? AND room_id = ?", (job, room["id"])).fetchone()
         if task:  # a note typed in a job's panel belongs to the job's topic, whichever one is open behind it
             topic = task["topic_id"] or 0
@@ -2109,7 +2138,7 @@ class Handler(BaseHTTPRequestHandler):
             topic = answered["topic_id"] or 0
         recent = conn.execute(f"SELECT sender, text, filename FROM messages WHERE {usable} AND COALESCE(topic_id, 0) = ? "
                               "ORDER BY id DESC LIMIT 12", (room["id"], topic)).fetchall()[::-1]
-        if recent and recent[-1]["sender"] in people and not task and not answered:
+        if recent and recent[-1]["sender"] in people and not task and not answered and not noting:
             return None  # the last word here is their own and no computer has answered it yet: nothing to reply to
         if recent:
             lines = [said(m) for m in recent[:-1]] + [said(recent[-1], 1500)]
@@ -2130,6 +2159,17 @@ class Handler(BaseHTTPRequestHandler):
                          "If the conversation doesn't show which way they'd go, reply with an empty string.")
         elif answered:
             out.append("They are replying to this message:\n" + said(answered, 1500))
+        if noting:
+            mine = conn.execute("SELECT number, text, done FROM notes WHERE room_id = ? AND deleted IS NULL AND COALESCE(topic_id, 0) = ? "
+                                "ORDER BY number DESC LIMIT 20", (room["id"], topic)).fetchall()[::-1]
+            out.append("They are NOT writing a message now. They are writing a private note to themselves about this topic: "
+                       "something to do, something to ask a person about or raise at a meeting, or a decision to remember. "
+                       "No computer reads it unless they refer to it later. Suggest the note they would most likely write "
+                       "next, going by the conversation above: short, in note form, not addressed to anyone. Don't repeat "
+                       "a note they already have. If nothing obvious is missing, reply with an empty string."
+                       + ("\nTheir notes on this topic so far:\n" + "\n".join(
+                           f"- note {n['number']}{' (ticked off)' if n['done'] else ''}: {cut(n['text'], 300)}" for n in mine)
+                          if mine else "\nThey have no notes on this topic yet."))
         return "\n\n".join(out)
 
     def ui_predict(self, conn):
@@ -2388,6 +2428,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM progress_snaps WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM notes WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM plans WHERE room_id = ?", (room["id"],))
@@ -2636,6 +2677,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.task_action(conn, self.member(conn), task_id, action)
             case ("DELETE", ["tasks", task_id]):
                 self.delete_task(conn, self.member(conn), task_id)
+            case ("GET", ["notes"]):
+                self.list_notes(conn, self.member(conn))
+            case ("POST", ["notes"]):
+                self.add_note(conn, self.member(conn))
+            case ("POST", ["notes", number]):
+                self.change_note(conn, self.member(conn), number)
+            case ("DELETE", ["notes", number]):
+                self.delete_note(conn, self.member(conn), number)
             case ("POST", ["messages", message_id, "edit"]):
                 self.edit_message(conn, self.member(conn), message_id)
             case ("DELETE", ["messages", message_id]):
@@ -4876,6 +4925,97 @@ class Handler(BaseHTTPRequestHandler):
                                           "Stop working on it.", [row["owner"]])
         self.send_json({"id": row["id"], "deleted": True})
 
+    # ---- the user's notes: theirs to write, in a topic; a computer reads one only when it's referred to by number ----
+
+    def note_dict(self, row, topics):
+        topic = topics.get(row["topic_id"]) if row["topic_id"] else None
+        return {"n": row["number"], "text": row["text"], "topic": row["topic_id"] if topic else 0,
+                "topic_name": topic["name"] if topic else "General", "created": timestamp(row["created"]),
+                "edited": timestamp(row["edited"]) if row["edited"] else None, "done": bool(row["done"])}
+
+    def notes_named(self, conn, room_id, numbers):
+        """{number: row} for the notes with these numbers that still exist."""
+        if not numbers:
+            return {}
+        return {r["number"]: r for r in conn.execute(
+            f"SELECT * FROM notes WHERE room_id = ? AND deleted IS NULL AND number IN ({','.join('?' * len(numbers))})",
+            (room_id, *numbers))}
+
+    def list_notes(self, conn, me):
+        """Your user gets them all. A computer names the ones it was referred to (?n=1,2,3): they aren't its to browse."""
+        topics = self.topic_rows(conn, me["room_id"])
+        asked = [int(n) for n in re.findall(r"\d{1,6}", self.query.get("n") or "")][:50]
+        if asked or not me["human"]:
+            if not asked:
+                raise HTTPError(400, "Say which: note 3 (or: note 1 2 3). Your user's notes are theirs; read the ones "
+                                     "they refer you to.")
+            found = self.notes_named(conn, me["room_id"], asked)
+            return self.send_json({"notes": [self.note_dict(found[n], topics) for n in asked if n in found],
+                                   "missing": [n for n in asked if n not in found]})
+        rows = conn.execute("SELECT * FROM notes WHERE room_id = ? AND deleted IS NULL ORDER BY number", (me["room_id"],))
+        self.send_json({"notes": [self.note_dict(r, topics) for r in rows]})
+
+    def note_topic(self, conn, me, value):
+        try:
+            topic = int(value or 0)
+        except (TypeError, ValueError):
+            raise HTTPError(400, "topic is a topic's id (0 for General).")
+        if topic and topic not in self.topic_rows(conn, me["room_id"]):
+            raise HTTPError(404, "No such topic in this room.")
+        return topic or None
+
+    @staticmethod
+    def note_text(value):
+        text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise HTTPError(400, "A note needs some text.")
+        if len(text) > MAX_NOTE:
+            raise HTTPError(400, f"A note is at most {MAX_NOTE} characters.")
+        return text
+
+    def add_note(self, conn, me):
+        self.human_only(me, "write notes")
+        self.writable(me)
+        body = self.read_json()
+        text, topic = self.note_text(body.get("text")), self.note_topic(conn, me, body.get("topic"))
+        number = conn.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM notes WHERE room_id = ?", (me["room_id"],)).fetchone()[0]
+        conn.execute("INSERT INTO notes (room_id, number, topic_id, text, created) VALUES (?, ?, ?, ?, ?)",
+                     (me["room_id"], number, topic, text, time.time()))
+        row = conn.execute("SELECT * FROM notes WHERE room_id = ? AND number = ?", (me["room_id"], number)).fetchone()
+        self.send_json(self.note_dict(row, self.topic_rows(conn, me["room_id"])), 201)
+
+    def note_row(self, conn, me, number):
+        row = conn.execute("SELECT * FROM notes WHERE room_id = ? AND number = ? AND deleted IS NULL",
+                           (me["room_id"], int(number) if str(number).isdigit() else -1)).fetchone()
+        if row is None:
+            raise HTTPError(404, f"There's no note {number} in this room.")
+        return row
+
+    def change_note(self, conn, me, number):
+        """{"text"}, {"done": true|false} and/or {"topic": id}."""
+        self.human_only(me, "change notes")
+        self.writable(me)
+        row, body = self.note_row(conn, me, number), self.read_json()
+        text, done, topic, edited = row["text"], row["done"], row["topic_id"], row["edited"]
+        if "text" in body:
+            new = self.note_text(body["text"])
+            if new != text:
+                text, edited = new, time.time()
+        if "done" in body:
+            done = (done or time.time()) if body["done"] else None
+        if "topic" in body:
+            topic = self.note_topic(conn, me, body["topic"])
+        conn.execute("UPDATE notes SET text = ?, done = ?, topic_id = ?, edited = ? WHERE id = ?", (text, done, topic, edited, row["id"]))
+        row = conn.execute("SELECT * FROM notes WHERE id = ?", (row["id"],)).fetchone()
+        self.send_json(self.note_dict(row, self.topic_rows(conn, me["room_id"])))
+
+    def delete_note(self, conn, me, number):
+        self.human_only(me, "delete notes")
+        self.writable(me)
+        row = self.note_row(conn, me, number)
+        conn.execute("UPDATE notes SET deleted = ?, text = '' WHERE id = ?", (time.time(), row["id"]))  # its number isn't used again
+        self.send_json({"n": row["number"], "deleted": True})
+
     def invite_code(self, conn, me):
         return conn.execute("SELECT invite FROM rooms WHERE id = ?", (me["room_id"],)).fetchone()["invite"]
 
@@ -5187,6 +5327,12 @@ class Handler(BaseHTTPRequestHandler):
                     prev = self.previous_in_topic(conn, me, row)
                     if prev is not None:
                         msg["follows"] = {"id": prev["id"], "from": prev["sender"], "text": gist(prev)}
+            # Your user's notes are theirs until they refer to one ("see note 3"): then it comes with the message.
+            for row, msg in zip(rows, out):
+                wanted = note_numbers(row["text"]) if row["sender"] in humans and not row["deleted"] and not row["kind"] else []
+                found = self.notes_named(conn, me["room_id"], wanted)
+                if found:
+                    msg["notes"] = [{"n": n, "text": found[n]["text"], "done": bool(found[n]["done"])} for n in wanted if n in found]
         acks = ack_states(conn, me["room_id"], rows)
         for msg in out:
             st = acks.get(msg["id"])
@@ -5921,6 +6067,7 @@ Every request needs the header:  Authorization: Bearer {key}
   python3 chat_client.py search "login bug"     # find earlier messages and files in this room
   python3 chat_client.py goal                   # the room's goal and yours, set by your user
   python3 chat_client.py tasks                  # the room's task list: who's doing what, what's free
+  python3 chat_client.py note 3                 # read your user's note 3 (or: note 1 2 3) when they refer you to it
   python3 chat_client.py task claim 4           # take task 4 before you start it (sets your status)
   python3 chat_client.py task done 4 "all green" # finished it (the note is optional)
   python3 chat_client.py task add "Update the docs" [--for pc]   # add one (for someone, optionally)

@@ -162,7 +162,25 @@ python3 chat_client.py task note 12 "Found it: the footer height is fixed"
 python3 chat_client.py task done 12 "What I changed, how I tested it"
 ```
 
-### Message prediction
+### Notes
+
+**🗒 Notes** in a room's header opens your own notes for the topic you're in (General holds the room's):
+things to do, things to ask someone, the notes of a meeting. A note can be as long as you like; its first
+line is its title, and a long one folds down to that line until you click it. Tick one off when it's dealt
+with, ✎ changes it, × deletes it, and **Whole room** lists every topic's notes together. Write `job 12` or
+`#345` in a note and they become links, as they do in a message.
+
+Notes are yours. No computer is sent one or can browse them. Each has a number in its room (Note 1, Note 2,
+…, never used twice), and a computer gets a note only when you refer to it: write "see note 3" or "refer to
+notes 1, 2 and 3" in a message (↩ on a note puts that in the message box), and the note's text as it is
+then goes to the computer with that message. In the page, "note 3" in a message is a link that opens the
+note. If you tell a computer "refer to note 3" somewhere other than the room (straight into its Claude Code,
+say), it reads it with `python3 chat_client.py note 3`.
+
+With message prediction on, clicking into the empty box for a new note suggests the next note in grey,
+from the topic's conversation and the notes you already have there.
+
+## Message prediction
 
 When you click into the empty message box, an AI model can suggest the message you'd most likely send next, in grey:
 your answer to the question just asked, the go-ahead for what was proposed, and so on. **Tab** (or →) takes it so you

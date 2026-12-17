@@ -348,6 +348,38 @@
   #rcolor { width: 36px; height: 28px; padding: 0 2px; border-radius: 6px; cursor: pointer; }
   /* tasks */
   #taskpanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 40vh; overflow-y: auto; }
+  #notepanel { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 16px; font-size: 14px; max-height: 45vh; overflow-y: auto; flex: none; }
+  #notepanel header { display: flex; gap: 10px; align-items: center; margin-bottom: 4px; }
+  #notepanel header label { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+  #notepanel header input { width: auto; margin: 0; }
+  #notepanel header .close { border: none; background: none; color: var(--muted); font-size: 18px; padding: 0 4px; }
+  #notepanel .note { display: flex; gap: 8px; align-items: flex-start; padding: 4px 6px; margin: 0 -6px; border-radius: 6px; min-width: 0; }
+  #notepanel .note.flash { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  #notepanel .note > input[type=checkbox] { width: auto; flex: none; margin: 3px 0 0; cursor: pointer; }
+  #notepanel .note .num { flex: none; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; min-width: 44px; }
+  #notepanel .note .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #notepanel .note .body .title { cursor: pointer; }
+  #notepanel .note .body .title .more { color: var(--muted); font-size: 12px; margin-left: 6px; white-space: nowrap; }
+  #notepanel .note .body .text.md { margin-top: 2px; }
+  #notepanel .note .body .text.md > :first-child { margin-top: 0; }
+  #notepanel .note .body .when { color: var(--muted); font-size: 11px; }
+  #notepanel .note.done .body .title, #notepanel .note.done .body .text { color: var(--muted); text-decoration: line-through; }
+  #notepanel .note .tag { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-top: 2px; white-space: nowrap; max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+  #notepanel .note .acts { flex: none; display: flex; gap: 2px; }
+  #notepanel .note .acts button { border: none; background: none; color: var(--muted); padding: 0 5px; font-size: 13px; }
+  #notepanel .note .acts button:hover { color: var(--accent); }
+  #notepanel .note .acts .x:hover { color: #c0392b; }
+  #notepanel .note .edit { display: grid; gap: 6px; }
+  #notepanel .note .edit textarea { min-height: 120px; max-height: 45vh; resize: vertical; font-size: 14px; }
+  #notepanel .note .edit .btns { display: flex; gap: 6px; align-items: center; }
+  #notepanel .note .edit .btns button { padding: 4px 10px; }
+  #notepanel .none { color: var(--muted); font-size: 13px; padding: 2px 0; }
+  #noteadd { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; margin: 4px 0 8px; }
+  #noteadd textarea { resize: vertical; min-height: 40px; max-height: 40vh; font-size: 14px; }
+  #noteadd .ghost { font-size: 14px; }
+  #noteadd button[type=submit] { padding: 6px 10px; white-space: nowrap; }
+  #notepanel .hint { font-size: 12px; margin-top: 4px; }
+  #notesbtn .n { font-weight: 600; }
   #taskpanel .task { display: flex; gap: 8px; align-items: center; padding: 3px 0; min-width: 0; }
   #taskpanel .task input[type=checkbox] { width: auto; flex: none; margin: 0; cursor: pointer; }
   #taskpanel .task .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -931,6 +963,7 @@
       <div class="tools">
         <button type="button" id="waitbtn" class="hidden" title="Everything in this room that's waiting on you, in one list: questions to answer, jobs to check and pull requests to merge">⏳ Waiting on you</button>
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
+        <button type="button" id="notesbtn" class="hidden" aria-pressed="false" title="Your own notes on this topic: things to do, things to ask, notes from a meeting. No computer sees one until you refer to it in a message.">🗒 Notes<span class="n"></span></button>
         <button type="button" id="jobsbtn" class="hidden" aria-pressed="false" title="Every job and task in this room on one page: search them, and filter by open, waiting for your check or closed">📋 Jobs</button>
         <button type="button" id="planbtn" class="hidden" title="Each computer's timetable, and whether it's on track. Ask one for a timetable here.">📅 Timetable</button>
         <button type="button" id="pausebtn" class="hidden" title="Tell every agent in this room to stop and wait for you">⏸ Pause all</button>
@@ -966,6 +999,15 @@
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="taskpanel" class="hidden"></div>
     <div id="planpanel" class="hidden"></div>
+    <div id="notepanel" class="hidden" aria-label="Your notes">
+      <header><b>🗒 Notes</b><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label><button type="button" id="noteclose" class="close" title="Close">×</button></header>
+      <form id="noteadd">
+        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="notetext" rows="2" maxlength="50000" placeholder="A new note: something to do, something to ask, or notes from a meeting. The first line is its title."></textarea><button type="button" class="ghosttake hidden" title="Take the suggestion (Tab)">⇥</button></div>
+        <button class="primary" type="submit">Add note</button>
+      </form>
+      <div id="notelist"></div>
+      <div class="muted hint">Enter adds it, Shift+Enter for a new line. Write job 12 or #345 and they become links. Notes are yours: no computer sees one until you refer to it in a message, like “see note 3”.</div>
+    </div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="catchup" class="hidden"></div>
@@ -1221,7 +1263,7 @@
   <form method="dialog">
     <h2>Message prediction</h2>
     <div class="muted">When you click into the empty message box, an AI model suggests the message you'd most likely send next, in grey. <b>Tab</b> (or →) takes it so you can edit or send it, <b>Esc</b> drops it, and typing your own message ignores it. Nothing is suggested while you type, and Enter only ever sends what is really in the box.</div>
-    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. It works in the message box, a question's answer box and a job's box. One is asked for when you click into an empty box, and it is reused when you click away and back or reload: another is only asked for once something new has been said in that topic. Each counts against the key's account.</div>
+    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. In the note box it also sends your notes on that topic. It works in the message box, a question's answer box, a job's box and the box for a new note. One is asked for when you click into an empty box, and it is reused when you click away and back or reload: another is only asked for once something new has been said in that topic. Each counts against the key's account.</div>
     <label class="check"><input type="checkbox" id="aion"> Suggest my next message</label>
     <label for="aiprov">Provider</label>
     <select id="aiprov"></select>
@@ -1543,6 +1585,7 @@ function closeRoom() {
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); renderProgress(); showColor(null);
   state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
+  state.notes = []; $('notesbtn').classList.add('hidden'); $('notepanel').classList.add('hidden');
   renderRooms(); renderSearchScope();
 }
 
@@ -1568,6 +1611,7 @@ async function openRoom(id) {
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {}); $('statsbtn').classList.remove('hidden');
+  $('notesbtn').classList.remove('hidden'); state.notes = []; noteUi.open.clear(); noteUi.editing = 0; $('notetext').value = ''; renderNotes(); refreshNotes().catch(() => {});
   $('jobsbtn').classList.remove('hidden'); hideJobsPage(); jobsPg.list = null; jobsPg.topic = ''; jobsPg.who = '';
   closeDoc();
   showArchived(room);
@@ -2218,6 +2262,156 @@ async function refreshTasks() {
   renderTasks(); paintJobs(); renderTopics(); renderWaiting();
   if (jobsPg.on) await refreshJobsPage();
 }
+
+// ---- your notes: on a topic (General holds the room's), numbered for the room. A computer gets one only when a message refers to it ----
+
+const noteUi = { open: new Set(), editing: 0, key: '' };
+function notesPref() { try { return localStorage.getItem('notes-shown') === '1'; } catch { return false; } }
+function showNotes(show) {
+  try { localStorage.setItem('notes-shown', show ? '1' : '0'); } catch {}
+  state.notesShow = show; renderNotes();
+}
+async function refreshNotes() {
+  const room = state.room;
+  if (!room || !state.key) return;
+  const { notes } = await keyed('/notes');
+  if (room !== state.room) return;
+  state.notes = notes;
+  renderNotes();
+  for (const a of document.querySelectorAll('a.ref[data-kind="note"]')) paintRef(a, null);
+}
+const notesHere = () => (state.notes || []).filter(n => (n.topic || 0) === (state.topic || 0));
+function referToNote(n) {  // "note 3" into the message box: the computer that gets the message gets the note with it
+  const box = $('text'), v = box.value;
+  box.value = v + (v && !/\s$/.test(v) ? ' ' : '') + `note ${n} `;
+  box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+}
+function renderNotes() {
+  const panel = $('notepanel'), room = state.room, btn = $('notesbtn');
+  const here = notesHere(), todo = here.filter(n => !n.done).length;
+  btn.querySelector('.n').textContent = todo ? ' ' + todo : '';
+  const show = !!room && (state.notesShow === undefined ? notesPref() : state.notesShow);
+  btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  panel.classList.toggle('hidden', !show);
+  if (!show) { noteUi.key = ''; return; }
+  const all = $('noteall').checked, topics = roomTopics();
+  const topicName = topics.find(t => t.id === (state.topic || 0))?.name;
+  $('noteall').parentElement.classList.toggle('hidden', !topics.length);
+  $('notewhere').textContent = all && topics.length ? 'every topic in this room' : topicName ? `on # ${topicName}` : topics.length ? 'on General' : '';
+  $('noteadd').classList.toggle('hidden', !!room.archived);
+  $('notetext').placeholder = `A new note${topicName ? ' on # ' + topicName : ''}: something to do, something to ask, or notes from a meeting. The first line is its title.`;
+  const list = all ? (state.notes || []) : here;
+  // Only redraw when something changed, so a note being edited or a selection isn't thrown away.
+  const key = JSON.stringify([list, all, state.topic || 0, [...noteUi.open], noteUi.editing, !!room.archived, room.id]);
+  if (key === noteUi.key) return;
+  if (noteUi.editing && noteUi.key && $('notelist').querySelector('.edit')) return;  // not under the user's hands: redrawn when they save or cancel
+  noteUi.key = key;
+  const box = $('notelist'); box.replaceChildren();
+  if (!list.length) {
+    const none = document.createElement('div'); none.className = 'none';
+    none.textContent = all ? 'No notes in this room yet.' : 'No notes here yet.';
+    box.appendChild(none);
+  }
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  for (const n of [...list.filter(x => !x.done), ...list.filter(x => x.done)]) {
+    const row = mk('div', 'note' + (n.done ? ' done' : '')); row.dataset.n = n.n;
+    const tick = mk('input'); tick.type = 'checkbox'; tick.checked = n.done; tick.disabled = !!room.archived;
+    tick.title = n.done ? 'Ticked off. Untick to bring it back.' : 'Tick it off when it\'s dealt with';
+    tick.addEventListener('change', () => saveNote(n.n, { done: tick.checked }));
+    const body = mk('div', 'body');
+    if (noteUi.editing === n.n) {
+      const ed = mk('div', 'edit'), area = mk('textarea'); area.maxLength = 50000; area.value = n.text;
+      const btns = mk('div', 'btns'), save = mk('button', 'primary', 'Save'), cancel = mk('button', '', 'Cancel'), hint = mk('span', 'muted', 'Ctrl/Cmd+Enter saves, Esc cancels');
+      save.type = cancel.type = 'button'; hint.style.fontSize = '12px';
+      const stop = () => { noteUi.editing = 0; noteUi.key = ''; renderNotes(); };
+      const keep = async () => { const text = area.value.trim(); if (!text) return; if (await saveNote(n.n, { text }, true)) stop(); };
+      save.addEventListener('click', keep); cancel.addEventListener('click', stop);
+      area.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); keep(); }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(); }
+      });
+      btns.append(save, cancel, hint); ed.append(area, btns); body.appendChild(ed);
+      setTimeout(() => { area.style.height = Math.min(area.scrollHeight + 4, window.innerHeight * 0.45) + 'px'; area.focus(); }, 0);
+    } else {
+      const lines = n.text.split('\n'), long = lines.length > 1 || n.text.length > 220, open = noteUi.open.has(n.n);
+      if (long && !open) {
+        const title = mk('div', 'title'); inline(title, lines[0].replace(/^#+\s*/, '').slice(0, 220));
+        const rest = lines.slice(1).filter(l => l.trim()).length;
+        title.appendChild(mk('span', 'more', rest ? `▸ ${rest} more line${rest === 1 ? '' : 's'}` : '▸ more'));
+        title.title = 'Show all of it';
+        title.addEventListener('click', e => { if (e.target.closest('a')) return; noteUi.open.add(n.n); renderNotes(); });
+        body.appendChild(title);
+      } else {
+        body.appendChild(renderMarkdown(n.text));
+        if (long) {
+          const less = mk('div', 'title'); less.appendChild(mk('span', 'more', '▾ show less')); less.firstChild.style.marginLeft = '0';
+          less.addEventListener('click', () => { noteUi.open.delete(n.n); renderNotes(); });
+          body.appendChild(less);
+        }
+      }
+    }
+    const num = mk('span', 'num', 'Note ' + n.n); num.title = `Written ${n.created}` + (n.edited ? `, changed ${n.edited}` : '');
+    row.append(tick, num, body);
+    if (all && topics.length && (n.topic || 0) !== (state.topic || 0)) row.appendChild(mk('span', 'tag', '# ' + n.topic_name));
+    if (noteUi.editing !== n.n) {
+      const acts = mk('div', 'acts');
+      const refer = mk('button', '', '↩'); refer.type = 'button'; refer.title = `Put “note ${n.n}” in your message: the computer you send it to gets this note with it`;
+      refer.addEventListener('click', () => referToNote(n.n));
+      acts.appendChild(refer);
+      if (!room.archived) {
+        const edit = mk('button', '', '✎'); edit.type = 'button'; edit.title = 'Change this note';
+        edit.addEventListener('click', () => { noteUi.editing = n.n; noteUi.key = ''; renderNotes(); });
+        const del = mk('button', 'x', '×'); del.type = 'button'; del.title = 'Delete this note';
+        del.addEventListener('click', async () => {
+          if (!window.confirm(`Delete note ${n.n}: "${n.text.split('\n')[0].slice(0, 80)}"?`)) return;
+          try { await keyed('/notes/' + n.n, { method: 'DELETE' }); await refreshNotes(); } catch (err) { window.alert(err.message); }
+        });
+        acts.append(edit, del);
+      }
+      row.appendChild(acts);
+    }
+    box.appendChild(row);
+  }
+}
+async function saveNote(n, change, quiet) {
+  try { await postJson('/notes/' + n, change); if (quiet) noteUi.key = ''; await refreshNotes(); return true; }
+  catch (err) { window.alert(err.message); await refreshNotes().catch(() => {}); return false; }
+}
+function openNote(n) {  // from a "note 3" link: show it, wherever it is
+  const note = (state.notes || []).find(x => x.n === n);
+  if (!note) return;
+  if (jobsPg.on) closeJobsPage();
+  if ((note.topic || 0) !== (state.topic || 0)) $('noteall').checked = true;
+  noteUi.open.add(n); noteUi.editing = 0; noteUi.key = '';
+  showNotes(true);
+  const row = $('notelist').querySelector(`.note[data-n="${n}"]`);
+  if (row) { row.scrollIntoView({ block: 'nearest' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); }
+}
+$('notesbtn').addEventListener('click', () => {
+  const show = jobsPg.on || $('notepanel').classList.contains('hidden');
+  if (jobsPg.on) closeJobsPage();
+  showNotes(show);
+  if (show) $('notetext').focus();
+});
+$('noteclose').addEventListener('click', () => showNotes(false));
+$('noteall').addEventListener('change', renderNotes);
+$('notetext').addEventListener('input', () => { const b = $('notetext'); b.style.height = 'auto'; b.style.height = Math.min(b.scrollHeight + 2, window.innerHeight * 0.4) + 'px'; });
+$('notetext').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('noteadd').requestSubmit(); }
+});
+$('noteadd').addEventListener('submit', async e => {
+  e.preventDefault();
+  const box = $('notetext'), text = box.value.trim();
+  if (!text || !state.room || noteUi.adding) return;
+  noteUi.adding = true;
+  try {
+    await postJson('/notes', { text, topic: state.topic || 0 });
+    box.value = ''; box.style.height = '';
+    await refreshNotes();
+    $('notepanel').scrollTop = 0;
+  } catch (err) { window.alert(err.message); }
+  finally { noteUi.adding = false; }
+});
 
 // ---- jobs: a message made into a task, kept in its topic until you've checked it ----
 
@@ -3607,7 +3801,7 @@ const INLINE = /(`+)([\s\S]*?[^`]|[^`])\1(?!`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+
 // A mention of a job or task ("job 71", "tasks 3 and 4") or of a pull request ("#7196", "PR 7196",
 // "owner/name#12") becomes a link: a job opens its history, a pull request opens on GitHub. They're links
 // only once the room is known to have that job or pull request (paintRefs), so "#3" in passing stays text.
-const REFS = /\b([\w.-]+\/[\w.-]+)#(\d{1,7})\b|(?<![\w\/&#])(?:\b(?:PRs?|pull requests?)\s+#?|#)(\d{1,7})\b|\b(?:jobs?|tasks?)\s+#?(\d{1,7})\b/gi;
+const REFS = /\b([\w.-]+\/[\w.-]+)#(\d{1,7})\b|(?<![\w\/&#])(?:\b(?:PRs?|pull requests?)\s+#?|#)(\d{1,7})\b|\b(?:jobs?|tasks?)\s+#?(\d{1,7})\b|\bnotes?\s+#?(\d{1,6})\b/gi;
 const REF_MORE = /^(\s*(?:,\s*and|,|and|&)\s*#?)(\d{1,7})\b/i;
 function refLink(kind, n, label, repo) {
   const a = document.createElement('a'); a.className = 'ref'; a.dataset.kind = kind; a.dataset.n = n; if (repo) a.dataset.repo = repo;
@@ -3628,7 +3822,11 @@ function refsKnown() {
 }
 function paintRef(a, known) {
   const n = Number(a.dataset.n);
-  if (a.dataset.kind === 'job') {
+  if (a.dataset.kind === 'note') {
+    const note = (state.notes || []).find(x => x.n === n);
+    if (!note) { a.removeAttribute('href'); a.removeAttribute('title'); return; }
+    a.href = '#'; a.title = `Your note ${n}: ${note.text.split('\n')[0].slice(0, 140)}`;
+  } else if (a.dataset.kind === 'job') {
     if (!known || !known.jobs.has(n)) { a.removeAttribute('href'); return; }
     a.href = '#'; a.title = `Open job ${n}: everything about it`;
   } else {
@@ -3644,9 +3842,10 @@ function paintRefs() {  // the room's jobs or pull requests changed: mentions wr
   for (const a of document.querySelectorAll('a.ref')) paintRef(a, known);
 }
 document.addEventListener('click', e => {
-  const a = e.target.closest?.('a.ref[data-kind="job"]');
+  const a = e.target.closest?.('a.ref[data-kind="job"], a.ref[data-kind="note"]');
   if (!a || !a.hasAttribute('href')) return;
-  e.preventDefault(); e.stopPropagation(); openJob(Number(a.dataset.n));
+  e.preventDefault(); e.stopPropagation();
+  if (a.dataset.kind === 'note') openNote(Number(a.dataset.n)); else openJob(Number(a.dataset.n));
 }, true);
 function plain(parent, text) {
   if (parent.closest('a') || !/\d/.test(text)) { parent.appendChild(document.createTextNode(text)); return; }
@@ -3658,9 +3857,10 @@ function plain(parent, text) {
     if (m[1]) parent.appendChild(refLink('pr', m[2], m[0], m[1]));
     else if (m[3]) parent.appendChild(refLink('pr', m[3], m[0]));
     else {
-      parent.appendChild(refLink('job', m[4], m[0]));
+      const kind = m[5] ? 'note' : 'job';
+      parent.appendChild(refLink(kind, m[5] || m[4], m[0]));
       for (let more; (more = REF_MORE.exec(text.slice(last)));) {
-        out(more[1]); parent.appendChild(refLink('job', more[2], more[2])); last += more[0].length;
+        out(more[1]); parent.appendChild(refLink(kind, more[2], more[2])); last += more[0].length;
       }
     }
   }
@@ -4546,7 +4746,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshPrs(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
   } catch (e) { console.warn(e); }
 }
 
@@ -5645,6 +5845,8 @@ function ghostFor(box, where, taken = () => false) {
 }
 ghostFor($('text'), () => ({ key: `${state.room.id}/${state.topic || 0}/${state.replyTo?.id || 0}`, body: { topic: state.topic || 0, reply: state.replyTo?.id || 0 } }),
   () => !!$('suggest').querySelector('button'));
+// A note has nothing to reply to: the suggestion is the next note, and another is asked for once that one is added.
+ghostFor($('notetext'), () => ({ key: `${state.room.id}/note${state.topic || 0}/${notesHere().length}`, body: { note: 1, topic: state.topic || 0 } }));
 ghostFor($('jobsaytext'), () => ({ key: `${state.room.id}/job${$('jobsay').dataset.job}`, body: { job: Number($('jobsay').dataset.job) || 0 } }));
 
 // The dialog shows the provider that is saved on the server; picking another one there saves that choice at once.
@@ -5851,7 +6053,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks(); renderAsks();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks(); renderNotes(); renderAsks();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }

@@ -52,6 +52,8 @@ Then:
     python3 chat_client.py goal                 the room's goal and yours (your user sets them)
     python3 chat_client.py tasks [--all]        every task and job in the room, whoever has it, with each one's pull
                                                 request and whether it's merged (--all: with recently finished ones)
+    python3 chat_client.py note N [N ...]       read your user's notes with these numbers, when they refer you to them
+                                                ("refer to note 3"). Notes are theirs: you read one, you don't change it
     python3 chat_client.py task add "TEXT" [--for NAME] [--priority high]   add a task, optionally giving it to someone
     python3 chat_client.py task claim ID        take a task before you start it (sets your status)
     python3 chat_client.py task done ID [NOTE]  mark it finished
@@ -640,6 +642,10 @@ def show(messages, receipts=False):
                 print(f"    FOLLOW-UP to their message [{r['id']}] (it adds to that one): {what}")
             else:
                 print(f"    in reply to [{r['id']}] {r.get('from', '?')}: {what}")
+        for n in m.get("notes") or []:
+            # your user's own notes: they see one of them as "note 3", so the text comes with the message that names it
+            print(f"    NOTE {n['n']}{' (ticked off)' if n.get('done') else ''}, your user's own note that this refers to:")
+            print("\n".join("        " + line for line in n["text"].splitlines()))
         if m.get("follows"):
             f = m["follows"]
             print(f"    ↳ follows [{f['id']}] {f['from']}: {f['text']!r}  (what this carries on from; answer with --reply {m['id']})")
@@ -1550,6 +1556,14 @@ def main(args):
     elif cmd == "answer" and rest:
         wait = float(option(rest, "--wait") or DEFAULT_WAIT)
         report(wait_for_answer(rest[0], wait))
+    elif cmd in ("note", "notes") and rest and all(re.fullmatch(r"#?\d+,?", a) for a in rest):
+        got = call("GET", "/notes?n=" + ",".join(re.sub(r"\D", "", a) for a in rest))
+        for n in got["notes"]:
+            print(f"Note {n['n']} [{n['topic_name']}]{' (ticked off)' if n['done'] else ''}"
+                  + (f", edited {n['edited']}" if n.get("edited") else f", written {n['created']}") + ":")
+            print("\n".join("    " + line for line in n["text"].splitlines()))
+        for n in got.get("missing") or []:
+            print(f"There's no note {n} in this room (it may have been deleted). Ask your user which they meant.")
     elif cmd == "tasks":
         me = call("GET", "/me")["you"]
         tasks = call("GET", "/tasks")["tasks"]
