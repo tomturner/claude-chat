@@ -374,6 +374,22 @@
   #notepanel .note .edit .btns { display: flex; gap: 6px; align-items: center; }
   #notepanel .note .edit .btns button { padding: 4px 10px; }
   #notepanel .none { color: var(--muted); font-size: 13px; padding: 2px 0; }
+  #notepanel .note .isjob { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  #notepanel .note .pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; font-size: 13px; }
+  #notepanel .note .pick button { padding: 2px 10px; }
+  @media (max-width: 520px) { #notepanel .note { flex-wrap: wrap; } #notepanel .note .body { flex-basis: calc(100% - 90px); } #notepanel .note .acts { flex-basis: 100%; justify-content: flex-end; gap: 10px; } }
+  @media (any-pointer: coarse) { #notepanel .note .acts button { padding: 4px 9px; font-size: 16px; } }
+  #actbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #actbox::backdrop { background: rgba(0,0,0,.5); }
+  #actbox form { display: grid; gap: 10px; }
+  #actbox h2 { margin: 0; font-size: 18px; }
+  #actbox .bar { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+  #actlist { display: grid; gap: 6px; max-height: 50vh; overflow-y: auto; }
+  #actlist label { display: flex; gap: 8px; align-items: flex-start; }
+  #actlist input[type=checkbox] { width: auto; flex: none; margin: 9px 0 0; }
+  #actlist textarea { flex: 1; min-width: 0; resize: vertical; font-size: 14px; }
+  #actmsg.err { color: #c0392b; }
+  #results .hit .where .kind { color: var(--accent); }
   #noteadd { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; margin: 4px 0 8px; }
   #noteadd textarea { resize: vertical; min-height: 40px; max-height: 40vh; font-size: 14px; }
   #noteadd .ghost { font-size: 14px; }
@@ -1007,7 +1023,7 @@
         <button class="primary" type="submit">Add note</button>
       </form>
       <div id="notelist"></div>
-      <div class="muted hint">Ctrl/Cmd+Enter adds it; Enter is a new line. Write job 12 or #345 and they become links. Notes are yours: no computer sees one until you refer to it in a message, like “see note 3”.</div>
+      <div class="muted hint">Ctrl/Cmd+Enter adds it; Enter is a new line. Write job 12 or #345 and they become links. Notes are yours: no computer sees one until you refer to it in a message, like “see note 3”, or give it to one as a job with 📌. ☑ on a long note asks the AI model for its action points.</div>
     </div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
@@ -1264,7 +1280,7 @@
   <form method="dialog">
     <h2>Message prediction</h2>
     <div class="muted">When you click into the empty message box, an AI model suggests the message you'd most likely send next, in grey. <b>Tab</b> (or →) takes it so you can edit or send it (on a phone or tablet, tap the suggestion or the <b>Use</b> button), <b>Esc</b> drops it, and typing your own message ignores it. Nothing is suggested while you type, and Enter only ever sends what is really in the box.</div>
-    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. In the note box it also sends your notes on that topic. It works in the message box, a question's answer box, a job's box and the box for a new note. One is asked for when you click into an empty box, and it is reused when you click away and back or reload: another is only asked for once something new has been said in that topic. Each counts against the key's account.</div>
+    <div class="muted">Each suggestion sends the provider you pick the last dozen messages of the topic you're in, some of your earlier messages in the room (for your wording), what the room is for, and the job or the message you're replying to. In the note box it also sends your notes on that topic. Pressing ☑ on a note sends that note's text (its action points are asked for), whether or not suggestions are switched on. It works in the message box, a question's answer box, a job's box and the box for a new note. One is asked for when you click into an empty box, and it is reused when you click away and back or reload: another is only asked for once something new has been said in that topic. Each counts against the key's account.</div>
     <label class="check"><input type="checkbox" id="aion"> Suggest my next message</label>
     <label for="aiprov">Provider</label>
     <select id="aiprov"></select>
@@ -1337,6 +1353,20 @@
 </dialog>
 
 <div id="toasts" aria-live="polite"></div>
+
+<dialog id="actbox">
+  <form id="actform">
+    <h2 id="acttitle">Action points</h2>
+    <div class="muted" id="actwhy">This sends the text of the note to the AI model you set up for message prediction (✨), which lists what somebody has to do. Nothing is added until you choose: each one you keep becomes a note of its own, which you can then give to a computer as a job with 📌.</div>
+    <div id="actmsg"></div>
+    <div id="actlist"></div>
+    <div class="bar">
+      <button type="button" id="actcancel">Cancel</button>
+      <button type="button" id="actagain" class="hidden">Ask again</button>
+      <button type="submit" class="primary" id="actgo">Find the action points</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="pwbox">
   <form id="pwform">
@@ -2351,6 +2381,11 @@ function renderNotes() {
         }
       }
     }
+    if (n.job && noteUi.editing !== n.n) {  // it was given to a computer as a job
+      const is = mk('div', 'isjob');
+      is.append(refLink('job', n.job.id, `📌 job ${n.job.id}`), ` · ${n.job.for}` + (n.job.done ? ' · finished' : ''));
+      body.appendChild(is);
+    }
     const num = mk('span', 'num', 'Note ' + n.n); num.title = `Written ${n.created}` + (n.edited ? `, changed ${n.edited}` : '');
     row.append(tick, num, body);
     if (all && topics.length && (n.topic || 0) !== (state.topic || 0)) row.appendChild(mk('span', 'tag', '# ' + n.topic_name));
@@ -2360,6 +2395,16 @@ function renderNotes() {
       refer.addEventListener('click', () => referToNote(n.n));
       acts.appendChild(refer);
       if (!room.archived) {
+        if (!n.done && !(n.job && !n.job.done)) {
+          const job = mk('button', '', '📌'); job.type = 'button'; job.title = 'Give this note to a computer as a job: it gets the whole note, signs it off when it\'s done, and you then check it';
+          job.addEventListener('click', () => noteJob(n, body));
+          acts.appendChild(job);
+        }
+        if (n.text.includes('\n') || n.text.length > 220) {
+          const ai = mk('button', '', '☑'); ai.type = 'button'; ai.title = 'Action points: ask the AI model to list what has to be done in this note (the notes of a meeting, say), and keep the ones you want as notes of their own';
+          ai.addEventListener('click', () => noteActions(n));
+          acts.appendChild(ai);
+        }
         const edit = mk('button', '', '✎'); edit.type = 'button'; edit.title = 'Change this note';
         edit.addEventListener('click', () => { noteUi.editing = n.n; noteUi.key = ''; renderNotes(); });
         const del = mk('button', 'x', '×'); del.type = 'button'; del.title = 'Delete this note';
@@ -2374,6 +2419,93 @@ function renderNotes() {
     box.appendChild(row);
   }
 }
+// A note as a job for one computer. Which one is always asked, right on the note: once sent, the note has gone to it.
+async function noteJob(n, body, forName) {
+  if (noteUi.jobbing) return;
+  body.querySelector('.pick')?.remove();
+  noteUi.jobbing = true;
+  try {
+    const r = await postJson(`/notes/${n.n}/job`, forName ? { for: forName } : {});
+    if (r.choose) {
+      const d = document.createElement('div'); d.className = 'pick';
+      const say = document.createElement('span'); say.textContent = '📌 Job for:'; d.appendChild(say);
+      for (const name of r.choose) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
+        b.addEventListener('click', () => noteJob(n, body, name));
+        d.appendChild(b);
+      }
+      const no = document.createElement('button'); no.type = 'button'; no.textContent = 'Cancel';
+      no.addEventListener('click', () => d.remove());
+      d.appendChild(no); body.appendChild(d);
+      return;
+    }
+    await Promise.all([refreshNotes(), refreshTasks()]);
+  } catch (err) { window.alert('Could not make it a job: ' + err.message); }
+  finally { noteUi.jobbing = false; }
+}
+
+// The action points in a note, listed by the AI model: tick the ones to keep, change their wording, and each becomes a note.
+const actUi = { note: null, busy: false };
+function noteActions(n) {
+  actUi.note = n;
+  $('acttitle').textContent = `Action points in note ${n.n}`;
+  $('actlist').replaceChildren(); $('actmsg').textContent = ''; $('actmsg').className = '';
+  $('actwhy').classList.remove('hidden'); $('actagain').classList.add('hidden');
+  $('actgo').textContent = 'Find the action points'; $('actgo').disabled = false; $('actgo').dataset.step = 'ask';
+  $('actbox').showModal();  // asked for with the button in it, every time: that press is what sends the note
+}
+function countActs() {
+  const k = [...$('actlist').querySelectorAll('label')].filter(l => l.firstChild.checked && l.lastChild.value.trim()).length;
+  $('actgo').textContent = k ? `Add ${k} note${k === 1 ? '' : 's'}` : 'Add notes'; $('actgo').disabled = !k || actUi.busy;
+}
+async function askActions() {
+  const n = actUi.note, msg = $('actmsg');
+  if (!n || actUi.busy) return;
+  actUi.busy = true; $('actgo').disabled = true; $('actagain').classList.add('hidden'); $('actlist').replaceChildren();
+  msg.className = 'muted'; msg.textContent = 'Reading the note… this can take up to a minute.';
+  let r;
+  try { r = await postJson(`/notes/${n.n}/actions`, {}); }
+  catch (err) {
+    if (actUi.note !== n) return;
+    msg.className = 'err'; msg.textContent = err.message;
+    $('actgo').textContent = 'Try again'; $('actgo').dataset.step = 'ask'; $('actgo').disabled = false;
+    return;
+  } finally { actUi.busy = false; }
+  if (actUi.note !== n) return;  // closed, or another note's by now
+  $('actwhy').classList.add('hidden'); $('actagain').classList.remove('hidden'); $('actgo').dataset.step = 'add';
+  msg.className = 'muted';
+  msg.textContent = (r.actions.length ? 'Tick the ones to keep. You can change the wording first.' : 'It found no action points in this note.')
+    + (r.cut ? ` The note is long: only its first ${r.cut.toLocaleString()} characters were read.` : '');
+  for (const a of r.actions) {
+    const l = document.createElement('label'), c = document.createElement('input'), t = document.createElement('textarea');
+    c.type = 'checkbox'; c.checked = true; t.rows = a.length > 80 ? 2 : 1; t.maxLength = 2000; t.value = a;
+    c.addEventListener('change', countActs); t.addEventListener('input', countActs);
+    l.append(c, t); $('actlist').appendChild(l);
+  }
+  countActs();
+}
+$('actcancel').addEventListener('click', () => $('actbox').close());
+$('actbox').addEventListener('close', () => { actUi.note = null; });
+$('actagain').addEventListener('click', askActions);
+$('actform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const n = actUi.note;
+  if (!n || actUi.busy) return;
+  if ($('actgo').dataset.step !== 'add') return askActions();
+  const rows = [...$('actlist').querySelectorAll('label')].filter(l => l.firstChild.checked && l.lastChild.value.trim());
+  actUi.busy = true; $('actgo').disabled = true;
+  try {
+    // One at a time, so they're numbered in the order shown. Each says which note it came from, as a link back.
+    for (const l of rows) {
+      await postJson('/notes', { text: `${l.lastChild.value.trim()} (from note ${n.n})`, topic: n.topic || 0 });
+      l.remove();
+    }
+    $('actbox').close();
+  } catch (err) { $('actmsg').className = 'err'; $('actmsg').textContent = 'Stopped part way: ' + err.message; }
+  finally { actUi.busy = false; if ($('actbox').open) countActs(); }
+  await refreshNotes().catch(() => {});
+});
+
 async function saveNote(n, change, quiet) {
   try { await postJson('/notes/' + n, change); if (quiet) noteUi.key = ''; await refreshNotes(); return true; }
   catch (err) { window.alert(err.message); await refreshNotes().catch(() => {}); return false; }
@@ -5242,7 +5374,8 @@ async function runSearch() {
     const where = document.createElement('div'); where.className = 'where';
     const room = document.createElement('b'); room.textContent = h.room_name;
     if (!scope) where.append(room);
-    where.append(document.createTextNode((h.topic ? `${scope ? '' : ' '}# ${h.topic.name}` : scope ? 'General' : '') + ` · ${h.from} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
+    const by = h.note ? `your note ${h.note}` + (h.done ? ' (ticked off)' : '') : h.from;
+    where.append(document.createTextNode((h.topic ? `${scope ? '' : ' '}# ${h.topic.name}` : scope ? 'General' : '') + ` · ${h.note ? '🗒 ' : ''}${by} · ${shortTime(h.time)}` + (h.question ? ' · question' : '')));
     const snip = document.createElement('div'); snip.className = 'snip';
     highlight(snip, h.text || '', q);
     if (h.file) { if (h.text) snip.appendChild(document.createTextNode(' ')); highlight(snip, '📎 ' + h.file, q); }
@@ -5267,6 +5400,10 @@ async function openHit(h) {
   if (state.room?.id !== h.room) {
     state.openingHit = true;  // keep these results showing while it opens the room
     try { await openRoom(h.room); } finally { state.openingHit = false; }
+  }
+  if (h.note) {  // one of your notes: open it in the notes panel
+    if (!(state.notes || []).some(x => x.n === h.note)) await refreshNotes().catch(() => {});
+    return openNote(h.note);
   }
   showQuestion(h.id);
 }

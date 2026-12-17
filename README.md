@@ -58,7 +58,7 @@ when several things are going on. Click the quote to jump to the original. Esc o
 `send --reply <id> "text"`, and see a `reply_to` with the original's id, sender and start of its text.
 Nobody sees the quoted text of a message they weren't allowed to see.
 
-**Search** at the top of the room list finds messages, answers and file names in every room. Click a result to
+**Search** at the top of the room list finds messages, answers, file names and your notes in every room. Click a result to
 jump to it.
 
 Text attachments (logs, diffs, code, Markdown, CSV and so on, up to 512 KB) show a preview in the message,
@@ -180,6 +180,18 @@ say), it reads it with `python3 chat_client.py note 3`.
 
 With message prediction on, clicking into the empty box for a new note suggests the next note in grey,
 from the topic's conversation and the notes you already have there.
+
+**📌 A note as a job.** 📌 on a note gives it to a computer as a job: it asks which computer, and nothing is
+sent until you pick one. The computer gets a short message naming the note, with the whole note attached, signs the job
+off when it's done, and you then check it like any other job. The note shows which job it became.
+
+**☑ Action points.** ☑ on a long note (the notes of a meeting, say) asks the AI model you set up for message
+prediction to list what somebody has to do. You tick the ones to keep and can change their wording; each
+becomes a note of its own on the same topic, marked "(from note 3)", which you can then give to a computer
+with 📌. This sends the note's text to that provider, and only when you press it; nothing is added until
+you choose.
+
+Your notes are included when you search from the page. A computer's own search never looks in them.
 
 ## Message prediction
 
