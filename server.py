@@ -85,6 +85,7 @@ MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
 PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
 PRIORITY_NAMES = {v: k for k, v in PRIORITIES.items()}
+NOTE_SENT = 6000  # how much of a note goes with a message that refers to it; the rest is read with: note N
 MAX_NOTE = 50000  # one of the user's notes: long enough for the notes of a meeting
 MAX_HANDOFF = 20000  # the notes a task is passed on with
 MAX_STEPS = 20
@@ -303,7 +304,7 @@ CREATE TABLE IF NOT EXISTS notes (      -- the user's own notes on a room or top
     done REAL,                          -- ticked off
     deleted REAL
 );
-CREATE INDEX IF NOT EXISTS notes_room ON notes(room_id, number);
+CREATE UNIQUE INDEX IF NOT EXISTS notes_number ON notes(room_id, number);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -5332,7 +5333,8 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = note_numbers(row["text"]) if row["sender"] in humans and not row["deleted"] and not row["kind"] else []
                 found = self.notes_named(conn, me["room_id"], wanted)
                 if found:
-                    msg["notes"] = [{"n": n, "text": found[n]["text"], "done": bool(found[n]["done"])} for n in wanted if n in found]
+                    msg["notes"] = [{"n": n, "text": found[n]["text"][:NOTE_SENT], "done": bool(found[n]["done"]),
+                                     **({"cut": True} if len(found[n]["text"]) > NOTE_SENT else {})} for n in wanted if n in found]
         acks = ack_states(conn, me["room_id"], rows)
         for msg in out:
             st = acks.get(msg["id"])

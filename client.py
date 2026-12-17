@@ -154,6 +154,8 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 # new: pr: say which pull request you're working on ("pr" asks gh, or "pr 123"); your user sees it by your name.
 # new: chat_client.py now updates itself when the server has a newer version, and tells you what changed.
 # new: tasks / task add|claim|done|drop|reopen|delete: the room's shared task list (claim before you start).
+# new: note N [N ...]: read your user's own notes when they refer you to them ("see note 3"). A chat message that names
+# new:   a note comes with its text, and so does a prompt typed in this terminal. Notes are theirs: read, don't change.
 # new: react ID EMOJI: react to a message; you're told when someone reacts to yours (a ✅ on a plan = go ahead).
 
 import calendar
@@ -646,6 +648,8 @@ def show(messages, receipts=False):
             # your user's own notes: they see one of them as "note 3", so the text comes with the message that names it
             print(f"    NOTE {n['n']}{' (ticked off)' if n.get('done') else ''}, your user's own note that this refers to:")
             print("\n".join("        " + line for line in n["text"].splitlines()))
+            if n.get("cut"):
+                print(f"        ... (cut short: read all of it with  note {n['n']})")
         if m.get("follows"):
             f = m["follows"]
             print(f"    ↳ follows [{f['id']}] {f['from']}: {f['text']!r}  (what this carries on from; answer with --reply {m['id']})")
@@ -677,6 +681,22 @@ KINDS = {
     "topic": " (TOPIC: a separate conversation in this room)",
     "progress": " (PROGRESS: your bars need updating)",
 }
+
+
+def note_numbers(text):
+    """The note numbers a prompt names: "note 3", "notes 1, 2 and 3"."""
+    found = []
+    for m in re.finditer(r"\bnotes?\s+#?(\d{1,6})\b((?:\s*(?:,\s*and|,|and|&)\s*#?\d{1,6}\b)*)", str(text or ""), re.I):
+        for n in [m.group(1)] + re.findall(r"\d+", m.group(2)):
+            if int(n) not in found:
+                found.append(int(n))
+    return found[:20]
+
+
+def note_text(n):
+    more = f"\n    ... (cut short: read all of it with  note {n['n']})" if n.get("cut") else ""
+    return (f"Note {n['n']}" + (f" [{n['topic_name']}]" if n.get("topic_name") else "") + (" (ticked off)" if n.get("done") else "")
+            + ":\n" + "\n".join("    " + line for line in n["text"].splitlines()) + more)
 
 
 def show_tasks(tasks, me=None):
@@ -1156,6 +1176,12 @@ def run_hook(event):
         note = update_note()
         if note:
             print(note)
+        with contextlib.suppress(SystemExit, Exception):  # "refer to note 3", typed here: the note comes with it
+            named = note_numbers(data.get("prompt"))
+            found = call("GET", "/notes?n=" + ",".join(map(str, named)), timeout=5)["notes"] if named else []
+            if found:
+                print("Your user's own notes in the chat room with the numbers this names (theirs: read them, don't "
+                      "change them; ignore them if this isn't about those):\n" + "\n".join(note_text(n) for n in found))
         if messages:
             print(f"New messages in the chat room (already marked read):\n{as_text(messages)}")
         if paused:

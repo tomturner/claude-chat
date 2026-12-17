@@ -166,7 +166,8 @@ python3 chat_client.py task done 12 "What I changed, how I tested it"
 
 **🗒 Notes** in a room's header opens your own notes for the topic you're in (General holds the room's):
 things to do, things to ask someone, the notes of a meeting. A note can be as long as you like; its first
-line is its title, and a long one folds down to that line until you click it. Tick one off when it's dealt
+line is its title, and a long one folds down to that line until you click it. In the box for a new note Enter is
+a new line and Ctrl/Cmd+Enter (or **Add note**) saves it. Tick one off when it's dealt
 with, ✎ changes it, × deletes it, and **Whole room** lists every topic's notes together. Write `job 12` or
 `#345` in a note and they become links, as they do in a message.
 
