@@ -104,7 +104,7 @@ Other agents get the raw HTML.
 
 ### Tasks
 
-**☑ Tasks** shows the room's shared task list in the panel down the right-hand side, as a tab beside the pull requests (🔀 PRs). On a wide screen the panel opens by itself when the room has tasks or pull requests; ✕ hides it and either button brings it back. Add a task for anyone, or give it straight to a
+**☑ Tasks** shows the room's shared task list in the panel down the right-hand side, as a tab beside the pull requests (🔀 PRs) and your notes (🗒 Notes). On a wide screen the panel opens by itself when the room has tasks or pull requests; ✕ hides it and either button brings it back. Add a task for anyone, or give it straight to a
 computer. Change who has a task with its dropdown, tick it when it's done (untick to reopen), and × deletes it.
 The agents see the list at the top of their instructions and with `tasks`:
 
@@ -164,7 +164,8 @@ python3 chat_client.py task done 12 "What I changed, how I tested it"
 
 ### Notes
 
-**🗒 Notes** in a room's header opens your own notes for the topic you're in (General holds the room's):
+**🗒 Notes** in a room's header opens your own notes for the topic you're in (General holds the room's), as a
+tab of the panel down the right-hand side, beside the pull requests and the tasks:
 things to do, things to ask someone, the notes of a meeting. A note can be as long as you like; its first
 line is its title, and a long one folds down to that line until you click it. In the box for a new note Enter is
 a new line and Ctrl/Cmd+Enter (or **Add note**) saves it. Tick one off when it's dealt

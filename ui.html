@@ -760,7 +760,18 @@
   #sidetabs button.foryou .n { color: var(--accent); font-weight: 600; }
   #prclose { border: none; background: none; color: var(--muted); padding: 0 6px; font-size: 16px; }
   #prtab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  #prpanel[data-tab="tasks"] #prtab { display: none; }
+  #prpanel:not([data-tab="prs"]) #prtab { display: none; }
+  #sidetabs button { padding-left: 8px; padding-right: 8px; }
+  /* your notes too: the new-note box on top, each note's buttons on a row of their own beneath it */
+  #prpanel #notepanel { flex: 1; min-height: 0; max-height: none; border-bottom: none; padding: 8px 12px 12px; }
+  #prpanel #notepanel header { min-height: 22px; }
+  #prpanel #notepanel header label { margin-left: auto; }
+  #prpanel #noteadd { grid-template-columns: minmax(0, 1fr); }
+  #prpanel #noteadd button[type=submit] { justify-self: end; }
+  #prpanel #noteadd textarea { min-height: 72px; }
+  #prpanel #notepanel .note { flex-wrap: wrap; padding: 7px 6px; border-bottom: 1px solid var(--line); border-radius: 0; }
+  #prpanel #notepanel .note .body { flex-basis: calc(100% - 90px); }
+  #prpanel #notepanel .note .acts { flex-basis: 100%; justify-content: flex-end; gap: 8px; }
   #prhead { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px 2px; font-size: 12px; min-height: 26px; }
   #prhead .muted { flex: 1; }
   #prhead button { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 16px; }
@@ -1044,15 +1055,6 @@
     <div id="progstrip" class="hidden"></div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
     <div id="planpanel" class="hidden"></div>
-    <div id="notepanel" class="hidden" aria-label="Your notes">
-      <header><b>🗒 Notes</b><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label><button type="button" id="noteclose" class="close" title="Close">×</button></header>
-      <form id="noteadd">
-        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="notetext" rows="2" maxlength="50000" placeholder="A new note: something to do, something to ask, or notes from a meeting. The first line is its title."></textarea><button type="button" class="ghosttake hidden" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
-        <button class="primary" type="submit">Add note</button>
-      </form>
-      <div id="notelist"></div>
-      <div class="muted hint">Ctrl/Cmd+Enter adds it; Enter is a new line. Write job 12 or #345 and they become links. Notes are yours: no computer sees one until you refer to it in a message, like “see note 3”, or give it to one as a job with 📌. ☑ on a long note asks the AI model for its action points.</div>
-    </div>
     <div id="pausebar" class="hidden"><span></span><button type="button" id="resumeall">▶ Resume all</button></div>
     <div id="archivedbar" class="hidden"><span>This room is archived, so it's read-only for you and the agents.</span><button type="button" id="unarchive">Unarchive</button></div>
     <div id="catchup" class="hidden"></div>
@@ -1077,13 +1079,14 @@
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
-  <aside id="prpanel" aria-label="Pull requests and tasks">
+  <aside id="prpanel" aria-label="Pull requests, tasks and your notes">
     <header>
       <div id="sidetabs" role="tablist">
         <button type="button" id="tabprs" role="tab" aria-controls="prtab" title="The room's open pull requests">🔀 PRs<span class="n"></span></button>
         <button type="button" id="tabtasks" role="tab" aria-controls="taskpanel" title="The room's tasks and jobs: who's doing what, and what's waiting for you to check">☑ Tasks<span class="n"></span></button>
+        <button type="button" id="tabnotes" role="tab" aria-controls="notepanel" title="Your own notes on this topic: to-dos, questions, the notes of a meeting">🗒 Notes<span class="n"></span></button>
       </div>
-      <button type="button" id="prclose" title="Hide this panel (🔀 PRs or ☑ Tasks at the top brings it back)">✕</button>
+      <button type="button" id="prclose" title="Hide this panel (🔀 PRs, ☑ Tasks or 🗒 Notes at the top brings it back)">✕</button>
     </header>
     <div id="prtab" role="tabpanel">
       <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
@@ -1095,6 +1098,15 @@
       </div>
     </div>
     <div id="taskpanel" class="hidden" role="tabpanel"></div>
+    <div id="notepanel" class="hidden" role="tabpanel" aria-label="Your notes">
+      <header><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label></header>
+      <form id="noteadd">
+        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="notetext" rows="2" maxlength="50000" placeholder="A new note: something to do, something to ask, or notes from a meeting. The first line is its title."></textarea><button type="button" class="ghosttake hidden" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
+        <button class="primary" type="submit">Add note</button>
+      </form>
+      <div id="notelist"></div>
+      <div class="muted hint">Ctrl/Cmd+Enter adds it; Enter is a new line. Write job 12 or #345 and they become links. Notes are yours: no computer sees one until you refer to it in a message, like “see note 3”, or give it to one as a job with 📌. ☑ on a long note asks the AI model for its action points.</div>
+    </div>
   </aside>
   <aside id="docview" class="hidden" aria-label="Document reader">
     <header>
@@ -2333,11 +2345,7 @@ async function refreshTasks() {
 // ---- your notes: on a topic (General holds the room's), numbered for the room. A computer gets one only when a message refers to it ----
 
 const noteUi = { open: new Set(), editing: 0, key: '' };
-function notesPref() { try { return localStorage.getItem('notes-shown') === '1'; } catch { return false; } }
-function showNotes(show) {
-  try { localStorage.setItem('notes-shown', show ? '1' : '0'); } catch {}
-  state.notesShow = show; renderNotes();
-}
+function showNotes(show) { sideShow(show ? 'notes' : null); }  // a tab of the right-hand panel (see sideState)
 async function refreshNotes() {
   const room = state.room;
   if (!room || !state.key) return;
@@ -2350,6 +2358,7 @@ async function refreshNotes() {
 const notesHere = () => (state.notes || []).filter(n => (n.topic || 0) === (state.topic || 0));
 function referToNote(n) {  // "note 3" into the message box: the computer that gets the message gets the note with it
   const box = $('text'), v = box.value;
+  sideAside();  // on a narrow screen the panel is over the message box
   box.value = v + (v && !/\s$/.test(v) ? ' ' : '') + `note ${n} `;
   box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
 }
@@ -2357,7 +2366,8 @@ function renderNotes() {
   const panel = $('notepanel'), room = state.room, btn = $('notesbtn');
   const here = notesHere(), todo = here.filter(n => !n.done).length;
   btn.querySelector('.n').textContent = todo ? ' ' + todo : '';
-  const show = !!room && (state.notesShow === undefined ? notesPref() : state.notesShow);
+  $('tabnotes').querySelector('.n').textContent = todo ? ' ' + todo : '';
+  const show = paintSide('notes') === 'notes';
   btn.setAttribute('aria-pressed', show ? 'true' : 'false');
   panel.classList.toggle('hidden', !show);
   if (!show) { noteUi.key = ''; return; }
@@ -2557,12 +2567,12 @@ function openNote(n) {  // from a "note 3" link: show it, wherever it is
   if (row) { row.scrollIntoView({ block: 'nearest' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); }
 }
 $('notesbtn').addEventListener('click', () => {
-  const show = jobsPg.on || $('notepanel').classList.contains('hidden');
+  const s = sideState();
+  const show = jobsPg.on || !(s.open && s.tab === 'notes') || $('app').classList.contains('doc-open');
   if (jobsPg.on) closeJobsPage();
   showNotes(show);
-  if (show) $('notetext').focus();
+  if (show && wide()) $('notetext').focus();
 });
-$('noteclose').addEventListener('click', () => showNotes(false));
 $('noteall').addEventListener('change', renderNotes);
 $('notetext').addEventListener('input', () => { const b = $('notetext'); b.style.height = 'auto'; b.style.height = Math.min(b.scrollHeight + 2, window.innerHeight * 0.4) + 'px'; });
 $('notetext').addEventListener('keydown', e => {  // Enter is a new line, as a note is often several: Ctrl/Cmd+Enter (or the button) adds it
@@ -4932,7 +4942,7 @@ function prsKey() { return 'prs-panel-' + (state.room ? state.room.id : ''); }  
 function prsWanted() { try { return localStorage.getItem(prsKey()); } catch { return null; } }  // '1' open, '0' closed, null: up to the room
 function wide() { return window.matchMedia('(min-width: 1101px)').matches; }
 
-// The right-hand panel has two tabs, the pull requests and the task list. Whether it's open is remembered for each
+// The right-hand panel has three tabs: the pull requests, the task list and your notes. Whether it's open is remembered for each
 // room; which tab, for this browser. Left alone, it opens by itself on a wide screen when the room has either (on a
 // narrow one it would cover the chat), on the tab that has something in it.
 function sideState() {
@@ -4942,7 +4952,7 @@ function sideState() {
   let tab = null; try { tab = localStorage.getItem('side-tab'); } catch {}
   // No tab picked yet: the tasks when something there is waiting for you to check, else whichever has anything.
   const waiting = (state.tasks || []).some(t => t.state !== 'done' && t.owner === state.user);
-  if (tab !== 'prs' && tab !== 'tasks') tab = waiting || (tasks && !prs) ? 'tasks' : 'prs';
+  if (!['prs', 'tasks', 'notes'].includes(tab)) tab = waiting || (tasks && !prs) ? 'tasks' : 'prs';
   return { open, tab };
 }
 // On a narrow screen the panel lies over the chat: out of the way when something in it points at the chat.
@@ -4953,12 +4963,13 @@ function paintSide(from) {
   const { open, tab } = sideState(), now = open ? tab : null;
   if (now !== sideWas) {  // it has just opened or changed tab by itself: the other list hasn't been drawn yet
     sideWas = now;
-    if (now && now !== from) queueMicrotask(now === 'prs' ? renderPrs : renderTasks);
+    for (const [name, draw] of [['prs', renderPrs], ['tasks', renderTasks], ['notes', renderNotes]]) if (name !== from) queueMicrotask(draw);  // the others show or hide to match
   }
   $('app').classList.toggle('prs-open', open);
   $('prpanel').dataset.tab = tab;
   $('tabprs').setAttribute('aria-selected', tab === 'prs' ? 'true' : 'false');
   $('tabtasks').setAttribute('aria-selected', tab === 'tasks' ? 'true' : 'false');
+  $('tabnotes').setAttribute('aria-selected', tab === 'notes' ? 'true' : 'false');
   const todo = (state.tasks || []).filter(t => t.state !== 'done'), mine = todo.filter(t => t.owner === state.user).length;
   $('tabtasks').querySelector('.n').textContent = todo.length ? ` ${todo.length}` + (mine ? ` · 🧪 ${mine}` : '') : '';
   $('tabtasks').classList.toggle('foryou', mine > 0);
@@ -4966,12 +4977,13 @@ function paintSide(from) {
   $('tasksbtn').setAttribute('aria-pressed', open && tab === 'tasks' ? 'true' : 'false');
   return now;
 }
-// tab: 'prs' or 'tasks' to open the panel on it, null to close it.
+// tab: 'prs', 'tasks' or 'notes' to open the panel on it, null to close it.
 function sideShow(tab) {
   try { localStorage.setItem(prsKey(), tab ? '1' : '0'); if (tab) localStorage.setItem('side-tab', tab); } catch {}
   if (tab && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the panel goes
-  renderPrs(); renderTasks();
+  renderPrs(); renderTasks(); renderNotes();
 }
+$('tabnotes').addEventListener('click', () => sideShow('notes'));
 $('tabprs').addEventListener('click', () => sideShow('prs'));
 $('tabtasks').addEventListener('click', () => sideShow('tasks'));
 
