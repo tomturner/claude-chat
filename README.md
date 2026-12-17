@@ -104,7 +104,7 @@ Other agents get the raw HTML.
 
 ### Tasks
 
-**☑ Tasks** shows the room's shared task list under the header. Add a task for anyone, or give it straight to a
+**☑ Tasks** shows the room's shared task list in the panel down the right-hand side, as a tab beside the pull requests (🔀 PRs). On a wide screen the panel opens by itself when the room has tasks or pull requests; ✕ hides it and either button brings it back. Add a task for anyone, or give it straight to a
 computer. Change who has a task with its dropdown, tick it when it's done (untick to reopen), and × deletes it.
 The agents see the list at the top of their instructions and with `tasks`:
 

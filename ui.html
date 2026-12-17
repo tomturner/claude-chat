@@ -745,13 +745,38 @@
   #docbody .jobhist .entry .file { display: inline-block; font-size: 13px; margin-top: 4px; }
   #docbody .jobhist .none { color: var(--muted); font-size: 14px; }
   /* the room's open pull requests: a panel on the right (the document reader takes its place while it's open) */
-  #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) 330px; }
+  #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) 400px; }
   #prpanel { display: none; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--panel); }
   #app.prs-open:not(.doc-open) #prpanel { display: flex; }
-  #prpanel header { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-  #prpanel header b { flex: 1; min-width: 0; }
-  #prpanel header .muted { font-size: 12px; }
-  #prpanel header button { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 16px; }
+  #prpanel header { display: flex; align-items: stretch; gap: 8px; padding: 0 8px 0 4px; border-bottom: 1px solid var(--line); }
+  #sidetabs { flex: 1; min-width: 0; display: flex; gap: 2px; }
+  #sidetabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 10px 10px 8px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+  #sidetabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  #sidetabs button .n { font-weight: 400; color: var(--muted); }
+  #sidetabs button.foryou .n { color: var(--accent); font-weight: 600; }
+  #prclose { border: none; background: none; color: var(--muted); padding: 0 6px; font-size: 16px; }
+  #prtab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #prpanel[data-tab="tasks"] #prtab { display: none; }
+  #prhead { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px 2px; font-size: 12px; min-height: 26px; }
+  #prhead .muted { flex: 1; }
+  #prhead button { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 16px; }
+  /* the task list lives in this panel: a narrow column, so each task is its words with its controls wrapped beneath */
+  #prpanel #taskpanel { flex: 1; min-height: 0; max-height: none; border-bottom: none; padding: 8px 12px 12px; }
+  #prpanel #taskpanel .task { flex-wrap: wrap; align-items: center; row-gap: 4px; padding: 7px 0 7px 24px; position: relative; border-bottom: 1px solid var(--line); }
+  #prpanel #taskpanel .task.foryou { padding: 7px 6px 7px 30px; margin: 0 -6px; }
+  #prpanel #taskpanel .task > input[type=checkbox] { position: absolute; left: 0; top: 10px; }
+  #prpanel #taskpanel .task.foryou > input[type=checkbox] { left: 6px; }
+  #prpanel #taskpanel .task .what { flex: 1 1 100%; padding-right: 16px; }
+  #prpanel #taskpanel .task .x { position: absolute; right: 0; top: 6px; }
+  #prpanel #taskpanel .task.foryou .x { right: 4px; }
+  #prpanel #taskpanel .task .what .tag { white-space: normal; }
+  #prpanel #taskpanel .task .who { max-width: 100%; }
+  #prpanel #taskpanel .nowbar, #prpanel #taskpanel .checkall, #prpanel #taskpanel .add, #prpanel #taskpanel .head { flex-wrap: wrap; }
+  #prpanel #taskpanel .add input { flex: 1 1 100%; }
+  #prpanel #taskpanel .add select { flex: 1; max-width: none; }
+  #prpanel #taskpanel .why { flex-wrap: wrap; padding-left: 24px; }
+  #prpanel #taskpanel .why input { flex: 1 1 100%; }
+  @media (any-pointer: coarse) { #taskpanel .x { visibility: visible; } }
   #prlist { flex: 1; overflow-y: auto; padding: 4px 0; }
   #prlist .sect { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 12px 2px; }
   #prlist .pr { padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -936,7 +961,7 @@
   #prsbtn .n { font-weight: 600; }
   @media (max-width: 1100px) {
     #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr); }
-    #prpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 100%); z-index: 40; box-shadow: -4px 0 16px rgba(0, 0, 0, .25); }
+    #prpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100%); z-index: 40; box-shadow: -4px 0 16px rgba(0, 0, 0, .25); }
   }
   @media (max-width: 1100px) {
     #app.doc-open { grid-template-columns: 260px minmax(0, 1fr); }
@@ -1014,7 +1039,6 @@
     <div id="topicbar" class="hidden" title="Topics: separate conversations in this room"></div>
     <div id="progstrip" class="hidden"></div>
     <div id="goalbar" class="hidden" title="The room goal. Every agent here sees it. Click to show all of it; change it in ⚙ Room."><b>🎯 Goal</b> <span class="text"></span></div>
-    <div id="taskpanel" class="hidden"></div>
     <div id="planpanel" class="hidden"></div>
     <div id="notepanel" class="hidden" aria-label="Your notes">
       <header><b>🗒 Notes</b><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label><button type="button" id="noteclose" class="close" title="Close">×</button></header>
@@ -1049,14 +1073,24 @@
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
-  <aside id="prpanel" aria-label="Open pull requests">
-    <header><b>🔀 Pull requests</b><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button><button type="button" id="prclose" title="Hide the list (🔀 PRs at the top brings it back)">✕</button></header>
-    <div id="prlist"></div>
-    <div id="prfoot">
-      <div id="prfresh"></div>
-      <form id="pradd"><input id="prref" placeholder="Add one: number or GitHub link" autocomplete="off"><button type="submit">Add</button></form>
-      <div id="prmsg"></div>
+  <aside id="prpanel" aria-label="Pull requests and tasks">
+    <header>
+      <div id="sidetabs" role="tablist">
+        <button type="button" id="tabprs" role="tab" aria-controls="prtab" title="The room's open pull requests">🔀 PRs<span class="n"></span></button>
+        <button type="button" id="tabtasks" role="tab" aria-controls="taskpanel" title="The room's tasks and jobs: who's doing what, and what's waiting for you to check">☑ Tasks<span class="n"></span></button>
+      </div>
+      <button type="button" id="prclose" title="Hide this panel (🔀 PRs or ☑ Tasks at the top brings it back)">✕</button>
+    </header>
+    <div id="prtab" role="tabpanel">
+      <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
+      <div id="prlist"></div>
+      <div id="prfoot">
+        <div id="prfresh"></div>
+        <form id="pradd"><input id="prref" placeholder="Add one: number or GitHub link" autocomplete="off"><button type="submit">Add</button></form>
+        <div id="prmsg"></div>
+      </div>
     </div>
+    <div id="taskpanel" class="hidden" role="tabpanel"></div>
   </aside>
   <aside id="docview" class="hidden" aria-label="Document reader">
     <header>
@@ -1912,7 +1946,7 @@ function renderCatchup() {
   if (test.length) {
     const newer = test.filter(k => t(k.time) > since).length;
     const open = document.createElement('button'); open.type = 'button'; open.className = 'link'; open.textContent = 'Open the list';
-    open.addEventListener('click', () => { if ($('taskpanel').classList.contains('hidden')) $('tasksbtn').click(); });
+    open.addEventListener('click', () => sideShow('tasks'));
     row('🧪', `${test.length} thing${test.length === 1 ? '' : 's'} for you to test${newer ? ` (${newer} new)` : ''} `, open);
   }
   if (state.openQuestions) row('❓', `${state.openQuestions} question${state.openQuestions === 1 ? '' : 's'} waiting for your answer (at the top)`);
@@ -2272,15 +2306,13 @@ setInterval(() => { if (state.me) renderRoomExtras(); renderRooms(); renderAllPl
 
 // ---- the room's task list ----
 
-// Shown when the room has tasks, unless you've hidden it with the button (remembered in this browser).
-function tasksPref() { try { return localStorage.getItem('tasks-shown'); } catch { return null; } }
+// The task list is a tab of the right-hand panel, beside the pull requests (see sideState).
 $('tasksbtn').addEventListener('click', () => {
-  const show = jobsPg.on || $('taskpanel').classList.contains('hidden');  // from the jobs page: back to the chat, with the list
+  const s = sideState();
+  const show = jobsPg.on || !(s.open && s.tab === 'tasks') || $('app').classList.contains('doc-open');  // from the jobs page or the reader: back to the chat, with the list
   if (jobsPg.on) closeJobsPage();
-  try { localStorage.setItem('tasks-shown', show ? '1' : '0'); } catch {}
-  state.tasksShow = show;
-  renderTasks();
-  if (show) $('taskpanel').querySelector('.add input')?.focus();
+  sideShow(show ? 'tasks' : null);
+  if (show && wide()) $('taskpanel').querySelector('.add input')?.focus();
 });
 
 async function refreshTasks() {
@@ -2665,12 +2697,11 @@ function paintJob(el) {
 
 function renderTasks() {
   const panel = $('taskpanel'), room = state.room;
-  const pref = state.tasksShow === undefined ? tasksPref() : state.tasksShow ? '1' : '0';
   // In a topic, its jobs (with a way to see the whole list); in General, everything.
   const topicId = state.topic || 0, inTopic = !!topicId && !state.allTasks;
   const all = state.tasks || [];
   const tasks = inTopic ? all.filter(t => t.job && (t.job.topic || 0) === topicId) : all;
-  const show = !!room && (pref === '1' || (pref !== '0' && (inTopic ? tasks.some(t => t.state !== 'done') : tasks.length > 0)));
+  const show = paintSide('tasks') === 'tasks';
   panel.classList.toggle('hidden', !show);
   if (!show) { panel.dataset.key = ''; return; }
   // Only redraw when something changed, so an open dropdown or a selection isn't thrown away.
@@ -2828,7 +2859,7 @@ function taskRow(t, live) {
     const topicName = (t.job.topic || 0) !== (state.topic || 0) ? (roomTopics().find(x => x.id === t.job.topic)?.name || 'General') : '';
     const g = document.createElement('span'); g.className = 'tag where';
     g.textContent = (topicName ? '# ' + topicName + ' ' : '') + '↗'; g.title = 'Show the message it was made from';
-    g.addEventListener('click', () => showQuestion(t.job.message));
+    g.addEventListener('click', () => { sideAside(); showQuestion(t.job.message); });
     what.append(' ', g);
     const said = forMe ? t.note : t.state !== 'done' ? (t.job.latest && `${t.owner}: ${t.job.latest}`) : '';
     if (said) { const l = document.createElement('span'); l.className = 'latest'; l.textContent = said; what.appendChild(l); }
@@ -3032,6 +3063,7 @@ function closeJobsPage(fromHistory) {
 }
 async function openJobsPage(how) {
   if (!state.room) return;
+  sideAside();
   if (!jobsPg.on) {
     const box = $('messages');
     jobsPg.chat = { top: box.scrollTop, atBottom: box.scrollHeight - box.scrollTop - box.clientHeight < 80 };
@@ -4891,6 +4923,49 @@ function prsKey() { return 'prs-panel-' + (state.room ? state.room.id : ''); }  
 function prsWanted() { try { return localStorage.getItem(prsKey()); } catch { return null; } }  // '1' open, '0' closed, null: up to the room
 function wide() { return window.matchMedia('(min-width: 1101px)').matches; }
 
+// The right-hand panel has two tabs, the pull requests and the task list. Whether it's open is remembered for each
+// room; which tab, for this browser. Left alone, it opens by itself on a wide screen when the room has either (on a
+// narrow one it would cover the chat), on the tab that has something in it.
+function sideState() {
+  const prs = state.prs ? state.prs.prs.length : 0, tasks = (state.tasks || []).length;
+  const want = prsWanted();
+  const open = !!state.room && (want === '1' || (want === null && wide() && (prs > 0 || tasks > 0)));
+  let tab = null; try { tab = localStorage.getItem('side-tab'); } catch {}
+  // No tab picked yet: the tasks when something there is waiting for you to check, else whichever has anything.
+  const waiting = (state.tasks || []).some(t => t.state !== 'done' && t.owner === state.user);
+  if (tab !== 'prs' && tab !== 'tasks') tab = waiting || (tasks && !prs) ? 'tasks' : 'prs';
+  return { open, tab };
+}
+// On a narrow screen the panel lies over the chat: out of the way when something in it points at the chat.
+function sideAside() { if (!wide() && $('app').classList.contains('prs-open')) sideShow(null); }
+// Shows the panel as it should be now; returns the tab that's showing, or null when it's closed (or the reader is in its place).
+let sideWas = null;
+function paintSide(from) {
+  const { open, tab } = sideState(), now = open ? tab : null;
+  if (now !== sideWas) {  // it has just opened or changed tab by itself: the other list hasn't been drawn yet
+    sideWas = now;
+    if (now && now !== from) queueMicrotask(now === 'prs' ? renderPrs : renderTasks);
+  }
+  $('app').classList.toggle('prs-open', open);
+  $('prpanel').dataset.tab = tab;
+  $('tabprs').setAttribute('aria-selected', tab === 'prs' ? 'true' : 'false');
+  $('tabtasks').setAttribute('aria-selected', tab === 'tasks' ? 'true' : 'false');
+  const todo = (state.tasks || []).filter(t => t.state !== 'done'), mine = todo.filter(t => t.owner === state.user).length;
+  $('tabtasks').querySelector('.n').textContent = todo.length ? ` ${todo.length}` + (mine ? ` · 🧪 ${mine}` : '') : '';
+  $('tabtasks').classList.toggle('foryou', mine > 0);
+  $('prsbtn').setAttribute('aria-pressed', open && tab === 'prs' ? 'true' : 'false');
+  $('tasksbtn').setAttribute('aria-pressed', open && tab === 'tasks' ? 'true' : 'false');
+  return now;
+}
+// tab: 'prs' or 'tasks' to open the panel on it, null to close it.
+function sideShow(tab) {
+  try { localStorage.setItem(prsKey(), tab ? '1' : '0'); if (tab) localStorage.setItem('side-tab', tab); } catch {}
+  if (tab && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the panel goes
+  renderPrs(); renderTasks();
+}
+$('tabprs').addEventListener('click', () => sideShow('prs'));
+$('tabtasks').addEventListener('click', () => sideShow('tasks'));
+
 async function refreshPrs() {
   const room = state.room;
   if (!room) return;
@@ -4928,10 +5003,8 @@ function renderPrs() {
   const data = state.prs, list = data ? data.prs : [];
   const known = list.filter(p => p.state).length;  // open or draft, as a computer last found them
   const n = $('prsbtn').querySelector('.n'); n.textContent = known ? ' ' + known : '';
-  const want = prsWanted();
-  const open = !!state.room && (want === '1' || (want === null && list.length > 0 && wide()));
-  $('app').classList.toggle('prs-open', open);
-  if (!open) return;
+  $('tabprs').querySelector('.n').textContent = known ? ' ' + known : '';
+  if (paintSide('prs') !== 'prs') return;
   const drafts = list.filter(p => p.state === 'draft').length;
   const waiting = list.filter(p => p.ready).length;
   $('prcount').textContent = known ? `${known} open${drafts ? ` · ${drafts} draft` : ''}${waiting ? ` · ${waiting} to merge` : ''}` : '';
@@ -5307,16 +5380,14 @@ $('statsbtn').addEventListener('click', async () => {
 });
 $('stattable').addEventListener('click', () => { stat.table = !stat.table; renderStats(); });
 $('prsbtn').addEventListener('click', () => {
-  const open = $('app').classList.contains('prs-open');
-  try { localStorage.setItem(prsKey(), open ? '0' : '1'); } catch {}
-  if (!open && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the list goes
-  renderPrs();
+  const s = sideState(), showing = s.open && s.tab === 'prs' && !$('app').classList.contains('doc-open');
+  sideShow(showing ? null : 'prs');
 });
 $('prrefresh').addEventListener('click', async () => {
   try { await postJson('/prs/refresh', {}); $('prfresh').textContent = 'Asked for a fresh look: it shows here when a computer has done it.'; }
   catch (err) { $('prmsg').textContent = err.message; }
 });
-$('prclose').addEventListener('click', () => { try { localStorage.setItem(prsKey(), '0'); } catch {} renderPrs(); });
+$('prclose').addEventListener('click', () => sideShow(null));
 $('pradd').addEventListener('submit', async e => {
   e.preventDefault();
   const ref = $('prref').value.trim(); if (!ref) return;
