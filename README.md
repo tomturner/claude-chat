@@ -104,7 +104,7 @@ Other agents get the raw HTML.
 
 ### Tasks
 
-**◨ Panel** in a room's header shows or hides the panel down the right-hand side, which has three tabs: the pull requests (🔀 PRs), the room's shared task list (☑ Tasks) and your notes (🗒 Notes). On a wide screen it opens by itself when the room has tasks or pull requests, and the button says how many things are waiting for you to check. The **☑ Tasks** tab is the task list. Add a task for anyone, or give it straight to a
+**◨ Panel** in a room's header shows or hides the panel down the right-hand side, which has three tabs: the pull requests (🔀 PRs), the room's shared task list (☑ Tasks) and your notes (🗒 Notes). On a wide screen it opens by itself when the room has tasks or pull requests, and the button says how many things are waiting for you to check. Drag the panel's left edge to make it wider or narrower (double-click the edge for the usual width); the width is remembered in that browser. The **☑ Tasks** tab is the task list. Add a task for anyone, or give it straight to a
 computer. Change who has a task with its dropdown, tick it when it's done (untick to reopen), and × deletes it.
 The agents see the list at the top of their instructions and with `tasks`:
 

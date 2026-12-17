@@ -749,7 +749,7 @@
   #docbody .jobhist .entry .file { display: inline-block; font-size: 13px; margin-top: 4px; }
   #docbody .jobhist .none { color: var(--muted); font-size: 14px; }
   /* the room's open pull requests: a panel on the right (the document reader takes its place while it's open) */
-  #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) 400px; }
+  #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr) var(--side-w, 400px); }
   #prpanel { display: none; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--panel); }
   #app.prs-open:not(.doc-open) #prpanel { display: flex; }
   #prpanel header { display: flex; align-items: stretch; gap: 8px; padding: 0 8px 0 4px; border-bottom: 1px solid var(--line); }
@@ -763,6 +763,13 @@
   #sidebtn[aria-pressed="true"] { border-color: var(--accent); }
   #sidebtn.foryou { border-color: var(--accent); color: var(--accent); }
   #sidebtn .n { font-weight: 600; }
+  /* drag the panel's left edge to make it wider or narrower (double-click: back to the usual width) */
+  #prpanel { position: relative; }
+  #sidegrip { position: absolute; left: -4px; top: 0; bottom: 0; width: 9px; cursor: col-resize; z-index: 5; touch-action: none; }
+  #sidegrip::after { content: ''; position: absolute; left: 3px; top: 0; bottom: 0; width: 3px; background: var(--accent); opacity: 0; transition: opacity .12s; }
+  #sidegrip:hover::after, #sidegrip.drag::after { opacity: .7; }
+  @media (any-pointer: coarse) { #sidegrip { left: -8px; width: 20px; } #sidegrip::after { left: 7px; top: calc(50% - 22px); bottom: auto; height: 44px; width: 5px; border-radius: 3px; background: var(--muted); opacity: .6; } }
+  body.sizing { user-select: none; cursor: col-resize; }
   #prclose { border: none; background: none; color: var(--muted); padding: 0 6px; font-size: 16px; }
   #prtab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #prpanel:not([data-tab="prs"]) #prtab { display: none; }
@@ -981,7 +988,7 @@
   #prsbtn .n { font-weight: 600; }
   @media (max-width: 1100px) {
     #app.prs-open:not(.doc-open) { grid-template-columns: 260px minmax(0, 1fr); }
-    #prpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100%); z-index: 40; box-shadow: -4px 0 16px rgba(0, 0, 0, .25); }
+    #prpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--side-w, 400px), 100%); z-index: 40; box-shadow: -4px 0 16px rgba(0, 0, 0, .25); }
   }
   @media (max-width: 1100px) {
     #app.doc-open { grid-template-columns: 260px minmax(0, 1fr); }
@@ -1086,6 +1093,7 @@
     </form>
   </section>
   <aside id="prpanel" aria-label="Pull requests, tasks and your notes">
+    <div id="sidegrip" title="Drag to make the panel wider or narrower. Double-click for the usual width."></div>
     <header>
       <div id="sidetabs" role="tablist">
         <button type="button" id="tabprs" role="tab" aria-controls="prtab" title="The room's open pull requests">🔀 PRs<span class="n"></span></button>
@@ -4994,6 +5002,32 @@ function sideShow(tab) {
   try { localStorage.setItem(prsKey(), tab ? '1' : '0'); if (tab) localStorage.setItem('side-tab', tab); } catch {}
   if (tab && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the panel goes
   renderPrs(); renderTasks(); renderNotes();
+}
+// The panel's width: dragged by its left edge, remembered in this browser.
+const SIDE_W = [300, 400, 900];  // narrowest, usual, widest
+function sideWidth(w, keep) {
+  const most = Math.max(SIDE_W[0], Math.min(SIDE_W[2], window.innerWidth - (wide() ? 260 + 340 : 0)));  // leave room for the chat
+  w = Math.round(Math.max(SIDE_W[0], Math.min(most, w)));
+  $('app').style.setProperty('--side-w', w + 'px');
+  if (keep) { try { localStorage.setItem('side-w', String(w)); } catch {} }
+}
+{
+  let was = NaN; try { was = Number(localStorage.getItem('side-w')); } catch {}
+  if (was >= SIDE_W[0]) sideWidth(was);
+  const grip = $('sidegrip');
+  grip.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    e.preventDefault(); grip.setPointerCapture(e.pointerId); grip.classList.add('drag'); document.body.classList.add('sizing');
+    const move = ev => sideWidth(window.innerWidth - ev.clientX);
+    const stop = ev => {
+      grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', stop); grip.removeEventListener('pointercancel', stop);
+      grip.classList.remove('drag'); document.body.classList.remove('sizing');
+      if (ev.type === 'pointerup') sideWidth(window.innerWidth - ev.clientX, true);
+    };
+    grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', stop); grip.addEventListener('pointercancel', stop);
+  });
+  grip.addEventListener('dblclick', () => { $('app').style.removeProperty('--side-w'); try { localStorage.removeItem('side-w'); } catch {} });
+  window.addEventListener('resize', () => { const w = parseFloat($('app').style.getPropertyValue('--side-w')); if (w) sideWidth(w); });  // a smaller window: keep the chat its room
 }
 $('sidebtn').addEventListener('click', () => {
   const s = sideState(), showing = s.open && !jobsPg.on && !$('app').classList.contains('doc-open');
