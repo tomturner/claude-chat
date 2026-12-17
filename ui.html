@@ -438,6 +438,10 @@
   #taskpanel .why.passask { flex-wrap: wrap; align-items: center; font-size: 13px; }
   #taskpanel .why.passask span { flex: 1 1 260px; }
   #taskpanel .tag.passing { border-color: var(--accent); color: var(--accent); }
+  #taskpanel .scope { display: flex; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  #taskpanel .scope button { flex: 1; min-width: 0; border: none; border-radius: 0; background: none; color: var(--muted); padding: 6px 8px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #taskpanel .scope button + button { border-left: 1px solid var(--line); }
+  #taskpanel .scope button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--text); font-weight: 600; }
   #taskpanel .head { font-size: 12px; color: var(--muted); margin: 2px 0 4px; display: flex; gap: 8px; align-items: baseline; }
   #taskpanel .checkall { display: flex; gap: 10px; align-items: center; font-size: 13px; margin: 0 0 4px; padding: 4px 8px; border-radius: 6px;
     background: color-mix(in srgb, #1e8449 9%, transparent); border-left: 3px solid #1e8449; }
@@ -2698,6 +2702,7 @@ function paintJob(el) {
 function renderTasks() {
   const panel = $('taskpanel'), room = state.room;
   // In a topic, its jobs (with a way to see the whole list); in General, everything.
+  if (state.allTasks === undefined) { try { state.allTasks = localStorage.getItem('tasks-all') === '1'; } catch { state.allTasks = false; } }
   const topicId = state.topic || 0, inTopic = !!topicId && !state.allTasks;
   const all = state.tasks || [];
   const tasks = inTopic ? all.filter(t => t.job && (t.job.topic || 0) === topicId) : all;
@@ -2713,15 +2718,19 @@ function renderTasks() {
   const draft = typing ? typing.value : '', draftFor = forWho ? forWho.value : '', focused = document.activeElement === typing;
   panel.innerHTML = '';
   const live = !room.archived;
-  if (topicId) {
-    const head = document.createElement('div'); head.className = 'head';
+  if (topicId) {  // two buttons: this topic's jobs, or every topic's (remembered)
+    const head = document.createElement('div'); head.className = 'scope';
     const t = roomTopics().find(x => x.id === topicId);
-    const others = all.filter(x => x.state !== 'done').length - (inTopic ? tasks.filter(x => x.state !== 'done').length : 0);
-    head.append(inTopic ? `📌 Jobs in # ${t ? t.name : 'this topic'}` : '☑ Every task in the room');
-    const b = document.createElement('button'); b.type = 'button';
-    b.textContent = inTopic ? (others ? `Show the room's other ${others} open` : 'Show the whole room') : '📌 Just this topic\'s jobs';
-    b.addEventListener('click', () => { state.allTasks = !state.allTasks; renderTasks(); });
-    head.appendChild(b);
+    const openIn = list => list.filter(x => x.state !== 'done').length;
+    const here = openIn(all.filter(x => x.job && (x.job.topic || 0) === topicId));
+    for (const [on, label, title] of [
+      [true, `# ${t ? t.name : 'This topic'} · ${here}`, 'Just the jobs in the topic you\'re in'],
+      [false, `All topics · ${openIn(all)}`, 'Every job and task in the room, whichever topic it\'s in. Each one says which topic.']]) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = title;
+      b.setAttribute('aria-pressed', on === inTopic ? 'true' : 'false');
+      b.addEventListener('click', () => { state.allTasks = !on; try { localStorage.setItem('tasks-all', on ? '0' : '1'); } catch {} renderTasks(); });
+      head.appendChild(b);
+    }
     panel.appendChild(head);
   }
   // Things for you to test come first, then the most urgent.

@@ -150,7 +150,7 @@ it stays on the list until you've checked it.
   The job then turns green on the message, **🧪 says it's done. Check it**: press **✓ Works** to close it, or
   **✗ Didn't work** with what's still wrong, which sends it back to that computer.
 - **Per topic:** each topic's tab shows its open jobs (📌3), how many are waiting for you to check (🧪1), and ⚠
-  when one's gone quiet. In a topic, ☑ Tasks lists just that topic's jobs; **Show the whole room** shows the rest.
+  when one's gone quiet. In a topic, ☑ Tasks lists just that topic's jobs; the **All topics** button at the top of the list shows every topic's (it's remembered).
 - **Nothing forgotten:** a computer that's had a job for 2 hours with no word on it is reminded (up to 3 times,
   2 hours apart), and the job shows "⚠ no word for 3h". `task note 12 "..."` (where it's got to, or that it's
   stuck) resets the clock. No reminders while it's paused, the job is with you, or its topic is closed.
