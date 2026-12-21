@@ -976,6 +976,10 @@
   .ghosttake { display: none; position: absolute; right: 4px; bottom: 4px; padding: 0 10px; min-height: 30px; font-size: 13px; z-index: 1; }
   /* A touch screen has no Tab key: there the suggestion is taken with this button, or by tapping the suggestion itself. */
   @media (any-pointer: coarse) { .ghosttake:not(.hidden) { display: block; } .ghostwrap textarea, .ghost { padding-right: 62px; } }
+  /* With words in the box the same button asks for the rest of the sentence (Tab does too): only ever when pressed. */
+  .ghosttake.fin { display: block; opacity: .8; }
+  .ghosttake.fin.wait { opacity: .5; cursor: default; }
+  body.predicting .ghostwrap textarea, body.predicting .ghost { padding-right: 84px; }
   /* on a phone the box gets the whole width, with its buttons under it */
   @media (max-width: 520px) { #composer .row { flex-wrap: wrap; justify-content: flex-end; } #composer .ghostwrap { flex-basis: 100%; } }
   #predictbtn { padding: 0 9px; opacity: .55; }
@@ -1081,7 +1085,7 @@
       <div id="target"></div>
       <div id="deaf"></div>
       <div class="row">
-        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea><button type="button" class="ghosttake hidden" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
+        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea><button type="button" class="ghosttake hidden" tabindex="-1" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
         <button type="button" id="predictbtn" aria-pressed="false" title="Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.">✨</button>
@@ -1115,7 +1119,7 @@
     <div id="notepanel" class="hidden" role="tabpanel" aria-label="Your notes">
       <header><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label></header>
       <form id="noteadd">
-        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="notetext" rows="2" maxlength="50000" placeholder="A new note: something to do, something to ask, or notes from a meeting. The first line is its title."></textarea><button type="button" class="ghosttake hidden" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
+        <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="notetext" rows="2" maxlength="50000" placeholder="A new note: something to do, something to ask, or notes from a meeting. The first line is its title."></textarea><button type="button" class="ghosttake hidden" tabindex="-1" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
         <button class="primary" type="submit">Add note</button>
       </form>
       <div id="notelist"></div>
@@ -1140,7 +1144,7 @@
     <div id="docbody"></div>
     <form id="jobsay" class="hidden">
       <div class="files"></div>
-      <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="jobsaytext" rows="2" maxlength="20000"></textarea><button type="button" class="ghosttake hidden" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
+      <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="jobsaytext" rows="2" maxlength="20000"></textarea><button type="button" class="ghosttake hidden" tabindex="-1" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
       <div class="btns">
         <button type="button" class="attach" title="Attach pictures or files (or paste or drop them here)">📎</button>
         <button type="submit" class="primary">Send</button>
@@ -6028,23 +6032,25 @@ function lastIn(topic) {
 function paintPredictBtn() {
   const b = $('predictbtn');
   b.setAttribute('aria-pressed', predict.on ? 'true' : 'false');
+  document.body.classList.toggle('predicting', predict.on);  // room in the boxes for the Finish button
   b.classList.toggle('trouble', !!predict.trouble);
   b.title = predict.trouble ? `Message prediction isn't working: ${predict.trouble} Click for more.`
-    : predict.on ? 'Message prediction is on: when you click into the empty box, an AI model suggests your next message in grey, and Tab takes it. Click to change it.'
+    : predict.on ? 'Message prediction is on: when you click into the empty box, an AI model suggests your next message in grey, and Tab takes it. Part-way through a sentence, Tab (or Finish in the box) asks it for the rest: never while you type. Click to change it.'
     : 'Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.';
 }
 // A box that isn't in the page from the start gets its wrapping made here.
 function ghostWrap(box) {
   const wrap = document.createElement('div'); wrap.className = 'ghostwrap';
   const ghost = document.createElement('div'); ghost.className = 'ghost'; ghost.setAttribute('aria-hidden', 'true');
-  const take = document.createElement('button'); take.type = 'button'; take.className = 'ghosttake hidden'; take.title = 'Use the suggestion (Tab, or tap it)'; take.textContent = 'Use ⇥';
+  const take = document.createElement('button'); take.type = 'button'; take.className = 'ghosttake hidden'; take.tabIndex = -1; take.textContent = 'Use ⇥';
   wrap.append(ghost, box, take);
   return wrap;
 }
 // where(): {key, body} for the box: what the suggestion depends on besides the text. taken(): true when Tab belongs to something else.
 function ghostFor(box, where, taken = () => false) {
   const wrap = box.parentElement, ghost = wrap.querySelector('.ghost'), take = wrap.querySelector('.ghosttake');
-  const g = { more: '', base: '', timer: 0, ctl: null };
+  const g = { more: '', base: '', timer: 0, ctl: null, fin: null, note: '', tried: null };
+  const busy = () => !!g.fin && !g.fin.signal.aborted;  // a sentence asked for by hand is on its way
   const atEnd = () => box.selectionStart === box.value.length && box.selectionEnd === box.value.length;
   const paint = () => {
     ghost.textContent = '';
@@ -6055,12 +6061,24 @@ function ghostFor(box, where, taken = () => false) {
       if (ghost.scrollHeight > box.clientHeight + 2) box.style.height = ghost.scrollHeight + 2 + 'px';  // the suggestion wraps onto a new line
       // Still too tall for the box at its full height: it would scroll and the copy under it couldn't line up. Measured on the
       // copy, not the box: the box's own height also counts its placeholder, which wraps on a narrow screen.
+      // One that was asked for by hand has been paid for: the box may grow past its usual limit to show it.
+      if (g.forced && ghost.scrollHeight > box.clientHeight + 2 && ghost.scrollHeight < window.innerHeight * 0.6) {
+        box.style.maxHeight = 'none'; g.tall = true; box.style.height = ghost.scrollHeight + 2 + 'px';
+      }
       if (ghost.scrollHeight > box.clientHeight + 2) { g.more = ''; ghost.textContent = ''; box.style.height = was; }
     }
-    take.classList.toggle('hidden', !g.more);
+    if (!g.more && g.tall) { g.tall = false; box.style.maxHeight = ''; }
+    const can = predict.on && !g.more && document.activeElement === box && box.value.trim() !== '' && box.value !== g.tried;
+    const fin = !g.more && (busy() || !!g.note || can);
+    take.textContent = g.more ? 'Use ⇥' : busy() ? '…' : g.note || 'Finish ⇥';
+    take.title = g.more ? 'Use the suggestion (Tab, or tap it)' : busy() ? 'Asking for the rest of the sentence…' : g.note ? '' : 'Ask the AI model for the rest of this sentence (Tab). Nothing is asked while you type.';
+    take.classList.toggle('fin', fin);
+    take.classList.toggle('wait', fin && (busy() || !!g.note));
+    take.classList.toggle('hidden', !g.more && !fin);
     wrap.classList.toggle('ghosting', !!g.more);  // hides the box's own placeholder under the suggestion
   };
-  const show = (base, more) => { g.base = base; g.more = more; paint(); };
+  const show = (base, more, forced = false) => { g.base = base; g.more = more; g.forced = forced; paint(); };
+  const say = note => { g.note = note; paint(); clearTimeout(g.noteT); g.noteT = setTimeout(() => { g.note = ''; paint(); }, 2500); };
   // The page also sets the box's text itself (sending, an @name chip, a job's draft): no event tells us, so watch the property.
   const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
   Object.defineProperty(box, 'value', { configurable: true, get() { return own.get.call(this); },
@@ -6087,10 +6105,39 @@ function ghostFor(box, where, taken = () => false) {
     keepPredicted(key, r.text || '');
     show(text, r.text || '');
   };
+  // The rest of a sentence already begun: only when asked for (Tab, or the Finish button), one request a press. It isn't
+  // kept as the empty box's suggestion, and the same words aren't asked about twice.
+  const finish = async () => {
+    const text = box.value;
+    if (!predict.on || !state.room || g.more || busy() || g.note || text.trim() === '' || text === g.tried || !atEnd()) return;
+    clearTimeout(g.timer); g.ctl?.abort(); const ctl = g.ctl = g.fin = new AbortController();
+    paint();
+    let r = null;
+    try {
+      for (let n = 0; n < 4; n++) {  // "busy": two others are on their way; a few more goes, then give up
+        r = await api('/ui/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ room: state.room.id, text, ...where().body }), signal: ctl.signal });
+        if (!r.busy) break;
+        await new Promise(ok => setTimeout(ok, 700));
+        if (ctl.signal.aborted) break;
+      }
+    } catch (err) { r = { failed: err.message }; }
+    if (g.fin === ctl) g.fin = null;
+    if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) { paint(); return; }  // typed on, or gone elsewhere
+    if (r.failed) return say('No answer');
+    if (r.busy) return say('Busy: try again');
+    if ((r.error || '') !== predict.trouble) { predict.trouble = r.error || ''; paintPredictBtn(); }
+    if (r.error) return say('Not working');
+    g.tried = text;
+    if (!r.text) return say('Nothing to add');
+    show(text, r.text, true);
+    if (!g.more) say("Too long to show");
+  };
   g.clear = () => { clearTimeout(g.timer); g.ctl?.abort(); g.ctl = null; g.more = ''; paint(); };
   g.accept = () => {
     if (!g.more || box.value !== g.base) return false;
     const v = box.value + g.more;
+    g.tried = v;  // a second Tab straight after isn't another request
     g.more = ''; box.value = v; box.setSelectionRange(v.length, v.length); box.focus();
     box.dispatchEvent(new Event('input', { bubbles: true }));  // the box grows to fit
     return true;
@@ -6104,7 +6151,7 @@ function ghostFor(box, where, taken = () => false) {
     } else { g.more = ''; paint(); }
     if (v === '') g.timer = setTimeout(ask, 300);  // emptied again: the suggestion comes back
   });
-  box.addEventListener('focus', () => { clearTimeout(g.timer); g.timer = setTimeout(ask, 50); });
+  box.addEventListener('focus', () => { clearTimeout(g.timer); g.timer = setTimeout(ask, 50); paint(); });
   const watch = setInterval(() => {  // something new was said
     if (!box.isConnected && wrap.dataset.seen) clearInterval(watch);  // the box is gone (an answered question's)
     else if (box.isConnected) {
@@ -6115,8 +6162,15 @@ function ghostFor(box, where, taken = () => false) {
     }
   }, 2000);
   box.addEventListener('keydown', e => {
-    if (!g.more) return;
-    if (e.key === 'Escape') { g.dropped = g.asked; g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (!g.more) {  // Tab with words in the box and the cursor at their end: ask for the rest of the sentence
+      const plain = e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !taken();
+      if (plain && predict.on && state.room && box.value.trim() !== '' && atEnd() && (busy() || (!g.note && box.value !== g.tried))) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) finish();
+      }
+      return;
+    }
+    if (e.key === 'Escape') { if (!g.forced) g.dropped = g.asked; g.clear(); e.preventDefault(); e.stopImmediatePropagation(); return; }
     const tab = e.key === 'Tab' && !e.shiftKey && !taken(), right = e.key === 'ArrowRight' && atEnd() && !e.shiftKey;
     if ((tab || right) && !e.altKey && !e.ctrlKey && !e.metaKey && g.accept()) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
@@ -6125,8 +6179,14 @@ function ghostFor(box, where, taken = () => false) {
   box.form?.addEventListener('submit', () => g.clear());
   // On a touch screen (no Tab key): the Use button, or a tap on the grey words themselves in the still-empty box (a tap beside them is just a tap).
   take.addEventListener('mousedown', e => e.preventDefault());  // keep the box focused
-  take.addEventListener('pointerdown', e => { e.preventDefault(); g.accept(); });  // before the tap can take the focus away and drop it
-  take.addEventListener('click', () => g.accept());
+  let took = 0;  // when a suggestion was last taken with the button: the click that follows isn't a request for more
+  take.addEventListener('pointerdown', e => { e.preventDefault(); if (g.accept()) took = performance.now(); });  // before the tap can take the focus away and drop it
+  take.addEventListener('click', () => {
+    if (g.accept() || performance.now() - took < 700) return;
+    if (document.activeElement !== box) box.focus();
+    const n = box.value.length; box.setSelectionRange(n, n);  // the button finishes what is written, wherever the cursor was
+    finish();
+  });
   let shown = 0;  // when the finger went down on the grey words (0: it didn't, or it was the tap that opened the box)
   const onIt = e => [...(ghost.querySelector('b')?.getClientRects() || [])].some(r => e.clientX >= r.left - 8 && e.clientX <= r.right + 8 && e.clientY >= r.top - 8 && e.clientY <= r.bottom + 8);
   box.addEventListener('pointerdown', e => { shown = e.pointerType !== 'mouse' && g.more && box.value === '' && document.activeElement === box && onIt(e) ? performance.now() : 0; });

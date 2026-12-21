@@ -203,6 +203,12 @@ Enter only ever sends what is really in the box. It works in the message box, in
 asked you, and in the box at the bottom of a job's panel. A suggestion is asked for once: clicking away and back, or
 reloading the page, reuses it, until something new is said in that topic.
 
+Part-way through a sentence you can ask for the rest of it: press **Tab** with the cursor at the end of what you've
+written, or the **Finish** button that sits in the box while it has words in it. The rest of the sentence appears in
+grey and is taken or dropped the same way. This is only ever done when you ask: one press is one request, typing
+never makes one, and the same words aren't asked about twice. (Tab still moves to the next control when the box is
+empty, when the cursor isn't at the end, or straight after a suggestion was taken.)
+
 Press ✨ beside the message box (or **⚙ Settings**) to set it up. Pick the provider, **Anthropic (Claude)**,
 **Google AI Studio (Gemini)** or **OpenRouter** (any model it offers, some of them free), paste its API key (kept on the server and never shown again), and pick the model: it
 runs one sample so you see how long that model takes. Each suggestion sends the provider the last

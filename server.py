@@ -2207,7 +2207,8 @@ class Handler(BaseHTTPRequestHandler):
             topic = answered["topic_id"] or 0
         recent = conn.execute(f"SELECT sender, text, filename FROM messages WHERE {usable} AND COALESCE(topic_id, 0) = ? "
                               "ORDER BY id DESC LIMIT 12", (room["id"], topic)).fetchall()[::-1]
-        if recent and recent[-1]["sender"] in people and not task and not answered and not noting:
+        begun = bool(str(body.get("text") or "").strip())  # they asked for the rest of a sentence they have started
+        if recent and recent[-1]["sender"] in people and not task and not answered and not noting and not begun:
             return None  # the last word here is their own and no computer has answered it yet: nothing to reply to
         if recent:
             lines = [said(m) for m in recent[:-1]] + [said(recent[-1], 1500)]
