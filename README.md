@@ -476,7 +476,7 @@ up to 500 bars in 20 groups.
 Each group keeps its history (every time its numbers moved, for 30 days), so you can see how it's going. The group
 line says how far it moved in the last two hours ("↑ 0.34% (+2 done) in 2h"). Open a group in the panel for a
 then-vs-now table (now, 1h, 2h, 6h, 24h and 7 days ago, with the difference each time) and a line of its overall
-percentage over the last 6 hours, 24 hours, 7 days or 30 days: hover it for the value at any moment. Hover a bar for
+percentage over the last 6 hours, 24 hours, 7 days or 30 days: hover it for the value at any moment, and while you do, the bars underneath show how each one stood at that time (they go back to now when you move off). Hover a bar for
 what it was 1, 2, 6 and 24 hours ago. Clearing a whole group clears its history too.
 
 Bars only help if they're current, so the computer that last updated a group is reminded when it hasn't updated it

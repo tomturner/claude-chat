@@ -580,6 +580,10 @@
   .pchart .end, .pchart .dotc { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
   .pchart .cross { stroke: var(--muted); stroke-width: 1; }
   .pchart .hidden { display: none; }
+  .pthen { font-size: 12px; margin-top: 4px; }
+  .pthen.on { color: var(--accent); font-weight: 600; }
+  .prow.then .pbar > i { opacity: .7; }
+  .prow.then.absent { opacity: .45; }
   .ptip { position: absolute; top: 0; width: 150px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; pointer-events: none; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
   .ptip b { font-size: 14px; }
   @media (max-width: 640px) { .pcompare th:nth-child(n+5), .pcompare td:nth-child(n+5) { display: none; } }
@@ -6876,7 +6880,34 @@ function progRow(b, seen) {
   const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.changed || b.updated);
   when.title = `Numbers last changed ${shortTime(b.changed || b.updated)}; last sent ${shortTime(b.updated)}`;
   row.append(name, barEl(pct(b), b.done >= b.total), p, left, when, x);
+  row._bar = b; row._seen = seen;
   return row;
+}
+
+// While the pointer is on a group's chart, its bars show how they stood at that moment (p: that snapshot); off the
+// chart (p null) they go back to now.
+function progThen(box, p) {
+  const d = box.closest('details.grp'), cap = box.querySelector('.pthen');
+  if (!d) return;
+  const detail = p?.detail && Object.keys(p.detail).length ? p.detail : null;
+  if (cap) {
+    cap.classList.toggle('on', !!p);
+    cap.textContent = !p ? 'Move over the chart to see the bars below as they stood then.'
+      : detail ? 'The bars below show how they stood at that time.'
+      : 'Each bar\'s own numbers weren\'t kept that far back: the bars below show now.';
+  }
+  for (const row of d.querySelectorAll('.prow')) {
+    const b = row._bar;
+    if (!b) continue;
+    if (!detail) { if (row.classList.contains('then')) row.replaceWith(progRow(b, row._seen)); continue; }
+    const v = detail[b.name], was = v ? { done: v[0], total: v[1] } : null, short = was ? was.total - was.done : 0;
+    row.classList.add('then'); row.classList.toggle('absent', !was);
+    const bar = row.querySelector('.pbar');
+    bar.classList.toggle('full', !!was && was.done >= was.total); bar.firstChild.style.width = (was ? pct(was) : 0) + '%';
+    row.querySelector('.ppct').textContent = was ? pctText(was) : '—';
+    row.querySelector('.pleft').textContent = !was ? 'not there yet' : short > 0 ? `${fmtNum(short)} left` : '✓';
+    row.querySelector('.pwhen').textContent = was ? `now ${pctText(b)}` : '';
+  }
 }
 
 // Moved since you looked first, then furthest from done; long-untouched ones sink; finished ones fold away.
@@ -7012,11 +7043,17 @@ function historyBlock(g) {
     b.addEventListener('click', e => { e.preventDefault(); h.range = hours; if (hours > (h.hours || 0)) loadHistory(g.name, true); else renderProgBox(); });
     bar.appendChild(b);
   }
-  box.append(table, bar, historyChart(h.points, now, h.range));
+  const chart = historyChart(h.points, now, h.range, p => progThen(box, p));
+  box.append(table, bar, chart);
+  if (chart.querySelector('svg')) {
+    const cap = document.createElement('div'); cap.className = 'pthen muted';
+    cap.textContent = 'Move over the chart to see the bars below as they stood then.';
+    box.appendChild(cap);
+  }
   return box;
 }
 
-function historyChart(points, now, rangeHours) {
+function historyChart(points, now, rangeHours, onAt = () => {}) {
   const W = 640, H = 130, L = 46, R = 10, T = 8, B = 20;
   const end = Date.now(), start = end - rangeHours * 3600000;
   // Steps: the value holds until the next change. Start from where it stood at the window's start.
@@ -7050,6 +7087,7 @@ function historyChart(points, now, rangeHours) {
     if (vx < L || vx > W - R) return hide();
     const t = start + (vx - L) / (W - L - R) * (end - start);
     let at = pts[0]; for (const p of pts) { if (p.t <= t) at = p; else break; }
+    if (at !== shown) { shown = at; onAt(at.p === now ? null : at.p); }
     cross.setAttribute('x1', vx); cross.setAttribute('x2', vx); dot.setAttribute('cx', vx); dot.setAttribute('cy', y(at.v));
     cross.classList.remove('hidden'); dot.classList.remove('hidden');
     tip.replaceChildren();
@@ -7060,7 +7098,8 @@ function historyChart(points, now, rangeHours) {
     const px = (vx / W) * r.width;
     tip.style.left = Math.min(Math.max(px - 70, 0), r.width - 150) + 'px';
   };
-  const hide = () => { cross.classList.add('hidden'); dot.classList.add('hidden'); tip.classList.add('hidden'); };
+  let shown = null;  // the snapshot the bars below are showing
+  const hide = () => { cross.classList.add('hidden'); dot.classList.add('hidden'); tip.classList.add('hidden'); if (shown) { shown = null; onAt(null); } };
   svg.addEventListener('pointermove', show); svg.addEventListener('pointerleave', hide);
   return wrap;
 }
