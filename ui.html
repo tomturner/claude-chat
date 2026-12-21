@@ -6071,14 +6071,14 @@ function ghostFor(box, where, taken = () => false) {
     const can = predict.on && !g.more && document.activeElement === box && box.value.trim() !== '' && box.value !== g.tried;
     const fin = !g.more && (busy() || !!g.note || can);
     take.textContent = g.more ? 'Use ⇥' : busy() ? '…' : g.note || 'Finish ⇥';
-    take.title = g.more ? 'Use the suggestion (Tab, or tap it)' : busy() ? 'Asking for the rest of the sentence…' : g.note ? '' : 'Ask the AI model for the rest of this sentence (Tab). Nothing is asked while you type.';
+    take.title = g.more ? 'Use the suggestion (Tab, or tap it)' : busy() ? 'Asking for the rest of the sentence…' : g.note ? g.why : 'Ask the AI model for the rest of this sentence (Tab). Nothing is asked while you type.';
     take.classList.toggle('fin', fin);
     take.classList.toggle('wait', fin && (busy() || !!g.note));
     take.classList.toggle('hidden', !g.more && !fin);
     wrap.classList.toggle('ghosting', !!g.more);  // hides the box's own placeholder under the suggestion
   };
   const show = (base, more, forced = false) => { g.base = base; g.more = more; g.forced = forced; paint(); };
-  const say = note => { g.note = note; paint(); clearTimeout(g.noteT); g.noteT = setTimeout(() => { g.note = ''; paint(); }, 2500); };
+  const say = (note, why = '') => { g.note = note; g.why = why; paint(); clearTimeout(g.noteT); g.noteT = setTimeout(() => { g.note = ''; paint(); }, 2500); };
   // The page also sets the box's text itself (sending, an @name chip, a job's draft): no event tells us, so watch the property.
   const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
   Object.defineProperty(box, 'value', { configurable: true, get() { return own.get.call(this); },
@@ -6124,14 +6124,14 @@ function ghostFor(box, where, taken = () => false) {
     } catch (err) { r = { failed: err.message }; }
     if (g.fin === ctl) g.fin = null;
     if (ctl.signal.aborted || box.value !== text || !atEnd() || document.activeElement !== box) { paint(); return; }  // typed on, or gone elsewhere
-    if (r.failed) return say('No answer');
-    if (r.busy) return say('Busy: try again');
+    if (r.failed) return say('Failed', 'The server didn\'t answer.');
+    if (r.busy) return say('Busy', 'Other suggestions are still on their way: try again in a moment.');
     if ((r.error || '') !== predict.trouble) { predict.trouble = r.error || ''; paintPredictBtn(); }
-    if (r.error) return say('Not working');
+    if (r.error) return say('Failed', r.error);
     g.tried = text;
-    if (!r.text) return say('Nothing to add');
+    if (!r.text) return say('Nothing', 'The AI model had nothing to add here.');
     show(text, r.text, true);
-    if (!g.more) say("Too long to show");
+    if (!g.more) say('Too long', 'The rest of the sentence was too long to show in the box.');
   };
   g.clear = () => { clearTimeout(g.timer); g.ctl?.abort(); g.ctl = null; g.more = ''; paint(); };
   g.accept = () => {
