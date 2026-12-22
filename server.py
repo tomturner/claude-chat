@@ -81,6 +81,7 @@ STATUS_IDLE = 15 * 60  # a status counts as stale once its member hasn't been se
 STATUS_AGE = 3 * 3600  # ...or it was set this long ago
 MAX_UI_WAIT = 55
 MAX_GOAL = 2000
+MAX_ROLE = 300  # what a computer is in one topic for
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
 PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
@@ -257,7 +258,8 @@ CREATE TABLE IF NOT EXISTS topics (
     created REAL NOT NULL,
     members TEXT,                       -- JSON list of the computers in it; NULL means all of the room's
     closed REAL,                        -- finished with: out of the list, still readable and searchable
-    position INTEGER                    -- where the user put it in the topic bar; NULL (new) goes last
+    position INTEGER,                   -- where the user put it in the topic bar; NULL (new) goes last
+    roles TEXT                          -- JSON {computer: what the user put it in this topic for}; NULL is none
 );
 CREATE INDEX IF NOT EXISTS topics_room ON topics(room_id);
 CREATE TABLE IF NOT EXISTS progress (    -- progress bars a room's computers keep up to date (e.g. corpora vs gold)
@@ -424,6 +426,8 @@ def init_db():
             conn.execute("INSERT INTO settings (key, value) VALUES ('ack_from', ?)", (str(last),))
         if "position" not in [r["name"] for r in conn.execute("PRAGMA table_info(topics)")]:
             conn.execute("ALTER TABLE topics ADD COLUMN position INTEGER")  # topics made before they could be reordered
+        if "roles" not in [r["name"] for r in conn.execute("PRAGMA table_info(topics)")]:
+            conn.execute("ALTER TABLE topics ADD COLUMN roles TEXT")  # what each computer is in the topic for
         if "topic_id" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN topic_id INTEGER")  # NULL is the room's General topic
         if "why" not in [r["name"] for r in conn.execute("PRAGMA table_info(progress)")]:
@@ -2450,6 +2454,9 @@ class Handler(BaseHTTPRequestHandler):
         for t in conn.execute("SELECT id, members FROM topics WHERE room_id = ? AND members IS NOT NULL", (rid,)).fetchall():
             conn.execute("UPDATE topics SET members = ? WHERE id = ?",
                          (json.dumps([new if n == old else n for n in json.loads(t["members"])]), t["id"]))
+        for t in conn.execute("SELECT id, roles FROM topics WHERE room_id = ? AND roles IS NOT NULL", (rid,)).fetchall():
+            conn.execute("UPDATE topics SET roles = ? WHERE id = ?",  # what it's in each topic for goes with it
+                         (json.dumps({new if n == old else n: v for n, v in json.loads(t["roles"]).items()}), t["id"]))
         swap = lambda n: new if n == old else n
         for m in conn.execute("SELECT id, recipients, redirected FROM messages WHERE room_id = ? AND "
                               "(recipients LIKE ? OR redirected LIKE ?)", (rid, f'%{json.dumps(old)}%', f'%{json.dumps(old)}%')).fetchall():
@@ -2492,6 +2499,9 @@ class Handler(BaseHTTPRequestHandler):
         for t in conn.execute("SELECT id, members FROM topics WHERE room_id = ? AND members IS NOT NULL", (room["id"],)).fetchall():
             conn.execute("UPDATE topics SET members = ? WHERE id = ?",
                          (json.dumps([n for n in json.loads(t["members"]) if n != name]), t["id"]))
+        for t in conn.execute("SELECT id, roles FROM topics WHERE room_id = ? AND roles IS NOT NULL", (room["id"],)).fetchall():
+            left = {n: v for n, v in json.loads(t["roles"]).items() if n != name}
+            conn.execute("UPDATE topics SET roles = ? WHERE id = ?", (json.dumps(left) if left else None, t["id"]))
         conn.execute("DELETE FROM topic_seen WHERE member_key = ?", (row["key"],))
         conn.execute("DELETE FROM members WHERE key = ?", (row["key"],))
         self.send_json({"removed": name})
@@ -3281,13 +3291,18 @@ class Handler(BaseHTTPRequestHandler):
         """The computers in a topic, or None when it's for all of the room's."""
         return json.loads(topic["members"]) if topic is not None and topic["members"] is not None else None
 
+    @staticmethod
+    def topic_roles(topic):
+        """{computer: what the user put it in this topic for}, for the ones that were told."""
+        return json.loads(topic["roles"] or "{}") if topic is not None else {}
+
     def in_topic(self, topic, member):
         names = self.topic_members(topic)
         return names is None or bool(member["human"]) or member["name"] in names
 
     def topic_json(self, topic):
         return {"id": topic["id"], "name": topic["name"], "members": self.topic_members(topic),
-                "closed": timestamp(topic["closed"]) if topic["closed"] else None, "created": timestamp(topic["created"])}
+                "roles": self.topic_roles(topic), "closed": timestamp(topic["closed"]) if topic["closed"] else None, "created": timestamp(topic["created"])}
 
     # ---- progress bars: numbers a computer keeps up to date, drawn as bars in the room ----
 
@@ -3685,6 +3700,36 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, f"Not in this room: {', '.join(unknown)}.")
         return json.dumps(list(dict.fromkeys(names)))
 
+    def topic_roles_body(self, conn, room_id, body, members, old):
+        """A topic's roles after a request: "roles" is {computer: what it's in the topic for} (empty text takes one
+        off; computers not named keep theirs). members: the topic's computers as JSON, or None for all. Roles of
+        computers no longer in the topic go."""
+        roles = dict(old)
+        if "roles" in body:
+            given = body["roles"] or {}
+            if not isinstance(given, dict) or not all(isinstance(v, str) for v in given.values()):
+                raise HTTPError(400, '"roles" is {"computer name": "what it\'s in this topic for"}.')
+            for name, text in given.items():
+                text = " ".join(text.split())[:MAX_ROLE]
+                if text:
+                    roles[name] = text
+                else:
+                    roles.pop(name, None)
+        agents = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0", (room_id,))]
+        inside = agents if members is None else [n for n in json.loads(members) if n in agents]
+        return {n: t for n, t in roles.items() if n in inside}
+
+    def role_notices(self, conn, room_id, topic_id, name, old, new):
+        """Tell each computer whose part in the topic changed."""
+        for who in sorted(set(old) | set(new)):
+            if new.get(who) and new[who] != old.get(who):
+                self.topic_notice(conn, room_id, topic_id, f"🎯 What you're in the topic '{name}' for, {who}, set by "
+                                  f"{ADMIN_USER}:\n{new[who]}\nKeep to that in this topic: if something there is outside it, "
+                                  "leave it to the others, or ask your user.", [who])
+            elif who in old and who not in new and old[who] is not None:
+                self.topic_notice(conn, room_id, topic_id, f"🎯 {ADMIN_USER} took off what you were in the topic '{name}' "
+                                  f"for, {who}. You're in it like any other computer now.", [who])
+
     def topic_notice(self, conn, room_id, topic_id, text, to):
         admin = {"room_id": room_id, "name": ADMIN_USER}
         if to != []:
@@ -3716,16 +3761,19 @@ class Handler(BaseHTTPRequestHandler):
         if human:  # from now on General's unread count is its own, not the room's
             conn.execute("INSERT OR IGNORE INTO topic_seen (member_key, topic_id, seen_id) VALUES (?, 0, ?)",
                          (human["key"], human["last_seen_id"]))
-        topic_id = conn.execute("INSERT INTO topics (room_id, name, created, members) VALUES (?, ?, ?, ?)",
-                                (room["id"], name, time.time(), members)).lastrowid
+        roles = self.topic_roles_body(conn, room["id"], body, members, {})
+        topic_id = conn.execute("INSERT INTO topics (room_id, name, created, members, roles) VALUES (?, ?, ?, ?, ?)",
+                                (room["id"], name, time.time(), members, json.dumps(roles) if roles else None)).lastrowid
         names = json.loads(members) if members is not None else None
         who = "everyone" if names is None else ", ".join(names) or "nobody else yet"
         self.topic_notice(conn, room["id"], topic_id,
                           f"🧵 {ADMIN_USER} started the topic '{name}' (with {who}). " + self.topic_welcome(name), names)
-        self.send_json({"id": topic_id, "name": name, "members": names}, 201)
+        self.role_notices(conn, room["id"], topic_id, name, {}, roles)
+        self.send_json({"id": topic_id, "name": name, "members": names, "roles": roles}, 201)
 
     def ui_update_topic(self, conn, room_id, topic_id):
-        """Rename ({"name"}), change who's in it ({"members"}), or close/reopen it ({"closed": true|false})."""
+        """Rename ({"name"}), change who's in it ({"members"}), say what a computer is in it for
+        ({"roles": {"pc": "testing only"}}; "" takes it off), or close/reopen it ({"closed": true|false})."""
         room = self.room_row(conn, room_id)
         topic = conn.execute("SELECT * FROM topics WHERE id = ? AND room_id = ?",
                              (int(topic_id) if topic_id.isdigit() else -1, room["id"])).fetchone()
@@ -3746,7 +3794,10 @@ class Handler(BaseHTTPRequestHandler):
         if closed is None and conn.execute("SELECT 1 FROM topics WHERE room_id = ? AND id != ? AND closed IS NULL "
                                            "AND lower(name) = lower(?)", (room["id"], topic["id"], name)).fetchone():
             raise HTTPError(409, f"There's already an open topic called '{name}'.")
-        conn.execute("UPDATE topics SET name = ?, members = ?, closed = ? WHERE id = ?", (name, members, closed, topic["id"]))
+        was_for = self.topic_roles(topic)
+        roles = self.topic_roles_body(conn, room["id"], body, members, was_for)
+        conn.execute("UPDATE topics SET name = ?, members = ?, closed = ?, roles = ? WHERE id = ?",
+                     (name, members, closed, json.dumps(roles) if roles else None, topic["id"]))
         before, after = self.topic_members(topic), json.loads(members) if members is not None else None
         everyone = [r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 0", (room["id"],))]
         now_in = everyone if after is None else after
@@ -3772,8 +3823,10 @@ class Handler(BaseHTTPRequestHandler):
                                  [(room["id"], n, topic["id"]) for n in removed])
                 self.topic_notice(conn, room["id"], None, f"🧵 {ADMIN_USER} took {', '.join(removed)} out of the topic "
                                   f"'{name}': you won't get its messages any more.", removed)
+            # Only the computers still in it hear about their part (one taken out has just been told so).
+            self.role_notices(conn, room["id"], topic["id"], name, {n: t for n, t in was_for.items() if n in now_in}, roles)
         self.changed = True
-        self.send_json({"id": topic["id"], "name": name, "members": after,
+        self.send_json({"id": topic["id"], "name": name, "members": after, "roles": roles,
                         "closed": timestamp(closed) if closed else None})
 
     def ui_order_topics(self, conn, room_id):
@@ -6042,6 +6095,11 @@ class Handler(BaseHTTPRequestHandler):
             parts.append(f"  Room goal (from your user, for everyone here):\n{indented(me['room_goal'])}")
         if me["goal"]:
             parts.append(f"  Your goal (from your user, just for you):\n{indented(me['goal'])}")
+        mine_in = [(t["name"], self.topic_roles(t).get(me["name"])) for t in self.topic_rows(conn, me["room_id"]).values()
+                   if not t["closed"] and self.in_topic(t, me)]
+        if any(text for _, text in mine_in):
+            parts.append("  What you're in each topic for (from your user; keep to it in that topic):\n"
+                         + "\n".join(f"    [{n}] {text}" for n, text in mine_in if text))
         if me["paused"]:
             parts.append(f"  You are PAUSED (since {timestamp(me['paused'])}): your user wants you to stop and wait.\n"
                          "    Do nothing but listen to the chat until they resume you.")
@@ -6482,6 +6540,9 @@ Every request needs the header:  Authorization: Bearer {key}
     Pick the topic by what the message is about, not by where you last
     were. "topics" lists the ones you're in; "history --topic NAME" reads
     one. Your user can move a message to another topic; you're told when.
+    Your user can say what you're in a topic for (e.g. "testing only"):
+    it comes as a message, and "topics" and the top of these instructions
+    show it. Keep to it in that topic; leave the rest to the others there.
     Your user may give you an updates topic ("topics" shows it): then
     whatever you send without --topic goes there, unless it @names other
     computers, which goes in General, or answers a message of theirs you

@@ -122,6 +122,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: your user can say what you're in a topic for (e.g. "testing only"): it arrives as a message and "topics" shows it. Keep to it in that topic.
 # new: sharing a folder with another session? Give yourself your own connection: python3 chat_client.py --profile NAME ... in every command. join/connect no longer overwrite a working connection.
 # new: ONE ANSWERER: a question from your user that several of you got is marked "run answering ID first". Run it before looking into it; if another has it, leave it. Before merging: pr --merging REF.
 # new: send --ask "@pc QUESTION" = a question to another computer that it's reminded about until it replies.
@@ -1501,6 +1502,8 @@ def main(args):
         for t in got["topics"]:
             who = "everyone" if t["members"] is None else ", ".join(t["members"]) or "just your user"
             print(f"{t['name']}  (topic {t['id']}, with {who}{', closed' if t['closed'] else ''})")
+            for name, text in (t.get("roles") or {}).items():
+                print(f"    {name} is in it for: {text}")
         if got.get("report_topic"):
             print(f"\nYour updates for your user go in {got['report_topic']}: anything you send without --topic goes there,"
                   " unless it @names other computers (that goes in General).")

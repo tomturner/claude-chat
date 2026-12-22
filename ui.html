@@ -634,6 +634,11 @@
   #movemsg { font-size: 13px; min-height: 1em; color: var(--accent); }
   #topicwho { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 14px; }
   #topicwho label { font-weight: normal; display: flex; gap: 5px; align-items: center; }
+  #topicwho input[type=checkbox] { width: auto; flex: none; margin: 0 2px; }
+  #topicwho .who { display: flex; gap: 10px; align-items: center; flex-basis: 100%; }
+  #topicwho .who label { flex: none; min-width: 70px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #topicwho .who input.role { flex: 1; padding: 4px 8px; font-size: 13px; }
+  #topicwho .who input.role:disabled { opacity: .4; }
   #topicwho label.all { flex-basis: 100%; }
   #topicmsg { font-size: 13px; min-height: 1em; color: var(--accent); }
   #goalbar { border-bottom: 1px solid var(--line); background: var(--panel); padding: 6px 16px; font-size: 13px; cursor: pointer; }
@@ -1277,7 +1282,7 @@
     <input type="text" id="topicname" maxlength="60" placeholder="e.g. Wizards" autocomplete="off">
     <div class="label">Who's in it</div>
     <div id="topicwho"></div>
-    <div class="muted" id="topicnote">Computers left out don't get its messages.</div>
+    <div class="muted" id="topicnote">Computers left out don't get its messages. Next to a computer you can say what it's in this topic for; it's told, and keeps to that here.</div>
     <div id="topicmsg"></div>
     <div class="bar">
       <span class="order hidden" id="topicorder"><button type="button" id="topicleft" title="Move this topic one place left in the bar">◀ Move left</button><button type="button" id="topicright" title="Move this topic one place right in the bar">Move right ▶</button></span>
@@ -6388,7 +6393,8 @@ function renderTopics() {
     if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
     b.title = t.id === 0 ? "The room's main conversation"
       : (t.members ? 'With ' + (t.members.join(', ') || 'no computers') : 'With every computer in the room') + (t.closed ? ' (closed)' : '')
-        + (t.id === state.topic ? '. Click to rename it, change who\'s in it, move it, or close it.' : '') + '. Drag to move it left or right.';
+        + (t.id === state.topic ? '. Click to rename it, change who\'s in it and what for, move it, or close it.' : '') + '. Drag to move it left or right.'
+        + Object.entries(t.roles || {}).map(([n, why]) => `\n${n} is here for: ${why}`).join('');
     b.addEventListener('click', () => t.id && t.id === state.topic ? openTopicBox(t) : switchTopic(t.id));
     if (t.id && !live.archived) dragTopic(b, t);
     bar.appendChild(b);
@@ -6466,10 +6472,17 @@ function openTopicBox(t) {
   for (const n of state.members) {
     const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.value = n;
     c.checked = !t || !t.members || t.members.includes(n);
-    l.append(c, n); who.appendChild(l); boxes.push(c);
+    // What this computer is in the topic for, in the user's words: it's told, and keeps to it there.
+    const role = document.createElement('input'); role.type = 'text'; role.className = 'role'; role.maxLength = 300;
+    role.dataset.name = n; role.value = t?.roles?.[n] || ''; role.autocomplete = 'off';
+    role.placeholder = 'What it\'s here for (optional), e.g. testing only, no other work';
+    role.title = `What ${n} is in this topic for. ${n} is told, and keeps to it in this topic. Leave empty for no particular part.`;
+    const row = document.createElement('div'); row.className = 'who';
+    c.addEventListener('change', () => { role.disabled = !c.checked; });
+    l.append(c, n); row.append(l, role); who.appendChild(row); boxes.push(c);
   }
   if (!state.members.length) { const m = document.createElement('span'); m.className = 'muted'; m.textContent = 'No computers in this room yet.'; who.appendChild(m); }
-  const sync = () => boxes.forEach(c => { c.disabled = allBox.checked; if (allBox.checked) c.checked = true; });
+  const sync = () => boxes.forEach(c => { c.disabled = allBox.checked; if (allBox.checked) c.checked = true; c.dispatchEvent(new Event('change')); });
   allBox.addEventListener('change', sync); sync();
   $('topicbox').showModal();
   $('topicname').focus(); $('topicname').select();
@@ -6480,11 +6493,18 @@ function topicMembers() {
   return [...$('topicwho').querySelectorAll('input[type=checkbox]:not(#topicall)')].filter(c => c.checked).map(c => c.value);
 }
 
+// What each computer in the topic is there for: every one in it is sent, so emptying a box takes its part off.
+function topicRoles() {
+  const out = {};
+  for (const r of $('topicwho').querySelectorAll('input.role')) if (!r.disabled) out[r.dataset.name] = r.value.trim();
+  return out;
+}
+
 async function saveTopic(extra) {
   const t = state.editingTopic, name = $('topicname').value.trim();
   if (!extra && !name) { $('topicmsg').textContent = 'Give the topic a name.'; $('topicname').focus(); return; }
   try {
-    const body = extra || { name, members: topicMembers() };
+    const body = extra || { name, members: topicMembers(), roles: topicRoles() };
     const res = await roomApi(t ? `/topics/${t.id}` : '/topics', { method: 'POST', body: JSON.stringify(body) });
     $('topicbox').close();
     await loadRooms();

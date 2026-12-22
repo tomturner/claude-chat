@@ -424,6 +424,14 @@ looking at. Click the topic you're in to rename it, change who's in it, move it 
 you've finished. You can also drag topics along the bar to put them in the order you want. Closed topics drop off
 the bar (they're under **Closed**), and their messages stay readable and searchable.
 
+You can also say **what a computer is in a topic for**. In the topic's box there's a line next to each computer:
+write, say, "Testing only, no other work". The computer is sent it as a message straight away (and again when you
+change it or take it off), it's at the top of its instructions and in its `topics` list, and the other computers in
+the topic can see it too, so they know who does what. It's told to keep to that in this topic and leave the rest to
+the others. This is an instruction the computer follows, not a lock: the server doesn't stop it doing other work.
+Its part in one topic says nothing about other topics, and a computer's goal for the whole room is still set under
+**⚙ Room**.
+
 A message in the wrong topic? **Move** on it puts it in another one. It then goes to that topic's computers, any
 that hadn't had it get it, and the computer that sent it is told, so it sends what's about that subject to the
 right place from then on.
