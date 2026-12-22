@@ -541,7 +541,7 @@
   .pbar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
   .pbar.full > i { background: #2e9e5b; }
   #progstrip .more { justify-self: start; font-size: 12px; padding: 1px 8px; color: var(--muted); }
-  #progbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 16px 20px; width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+  #progbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 16px 20px; width: min(960px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
   #progbox::backdrop { background: rgba(0,0,0,.5); }
   #progbox .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; position: sticky; top: -16px; background: var(--panel); padding: 4px 0 8px; z-index: 1; }
   #progbox .head h2 { margin: 0; font-size: 18px; flex: 1; }
@@ -555,11 +555,17 @@
   #proglist .gtools button { font-size: 12px; padding: 1px 8px; }
   #proglist .gtools button:first-of-type { margin-left: auto; }
   .prow .pwhen { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
-  .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 96px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
+  .prow { display: grid; grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 124px 96px 22px; gap: 10px; align-items: center; font-size: 13px; padding: 1px 4px; }
   .prow .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .prow .ppct { text-align: right; font-variant-numeric: tabular-nums; }
   .prow .pleft { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .prow .pleft b { color: var(--accent); font-weight: 600; }
+  .prow .peta { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+  .prow .peta.none { color: var(--muted); }
+  @media (max-width: 900px) {
+    .prow { grid-template-columns: minmax(60px, 160px) minmax(60px, 1fr) 64px 150px 124px 22px; }
+    .prow .pwhen { display: none; }
+  }
   .prow.stale { opacity: .5; }
   .prow .x { border: 0; background: none; padding: 0; color: var(--muted); visibility: hidden; }
   .prow:hover .x { visibility: visible; }
@@ -589,8 +595,10 @@
   @media (max-width: 640px) { .pcompare th:nth-child(n+5), .pcompare td:nth-child(n+5) { display: none; } }
   #proglist details.done > summary { font-size: 13px; color: #2e9e5b; padding: 4px; cursor: pointer; }
   @media (max-width: 640px) {
-    .prow { grid-template-columns: minmax(50px, 90px) 1fr 60px 22px; }
-    .prow .pleft, .prow .pwhen { display: none; }
+    .prow { grid-template-columns: minmax(50px, 90px) 1fr 60px 22px; row-gap: 0; }
+    .prow .pleft, .prow .pwhen, .prow .peta:empty { display: none; }
+    .prow .peta { grid-column: 2 / 4; grid-row: 2; font-size: 11px; color: var(--muted); margin-bottom: 3px; }  /* its own small line under the bar */
+    .prow .x { grid-column: 4; grid-row: 1; }
     .pgroup { grid-template-columns: minmax(60px, 110px) 1fr; }
     .pgroup .gsum { grid-column: 1 / -1; }
   }
@@ -6873,15 +6881,58 @@ function progRow(b, seen) {
   }
   left.append(short > 0 ? `${fmtNum(short)} left` : '✓');
   const past = barPast(b);
+  const eta = document.createElement('span'); setEta(eta, barEta(b.group, b.name, b));
   row.title = `${b.name}: ${fmtNum(b.done)} of ${fmtNum(b.total)}. Set by ${b.by} ${ago(b.updated)}`
-    + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '') + (past ? `\n${past}` : '');
+    + (b.changed ? `, last moved ${ago(b.changed)}` : '') + (age > DAY ? ' (not updated for a while)' : '') + (b.note ? `\n${b.note}` : '') + (past ? `\n${past}` : '')
+    + (eta.title ? `\n${eta.title}` : '');
   const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.title = 'Take this bar off';
   x.addEventListener('click', () => clearProgress(b.group, b.name));
   const when = document.createElement('span'); when.className = 'pwhen'; when.textContent = shortTime(b.changed || b.updated);
   when.title = `Numbers last changed ${shortTime(b.changed || b.updated)}; last sent ${shortTime(b.updated)}`;
-  row.append(name, barEl(pct(b), b.done >= b.total), p, left, when, x);
+  row.append(name, barEl(pct(b), b.done >= b.total), p, left, eta, when, x);
   row._bar = b; row._seen = seen;
   return row;
+}
+
+// When a bar would reach its total at the pace it has kept lately: over the 24 hours up to t if it moved in them, else
+// over the 7 days. cur is the bar at t. Null: finished, or no history to go on; {none}: there is history but no pace.
+function barEta(group, name, cur, t = Date.now()) {
+  const pts = state.progHist[group]?.points;
+  if (!pts || cur.done >= cur.total) return null;
+  let seen = false;
+  for (const hours of [24, 168]) {
+    const from = t - hours * 3600000;
+    let first = null;  // the bar as it stood when the window opened, or when it first appeared after that
+    for (const p of pts) {
+      const at = new Date(p.at).getTime(), v = p.detail?.[name];
+      if (at > t) break;
+      if (!v) continue;
+      if (at <= from) first = { t: from, done: v[0] };
+      else { if (!first) first = { t: at, done: v[0] }; break; }
+    }
+    if (!first) continue;
+    seen = true;
+    const span = t - first.t, gain = cur.done - first.done;
+    if (span < 300000) return { none: 'It only just appeared, so there is no pace to go on yet.' };
+    if (gain <= 0) continue;
+    const ms = (cur.total - cur.done) / gain * span;
+    return { at: t + ms, ms, gain, span };
+  }
+  return seen ? { none: 'It has not gone up in the last 7 days, so there is no pace to estimate from.' } : null;
+}
+function spanText(ms) {
+  const m = Math.max(1, Math.round(ms / 60000));
+  return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)}h` + (m % 60 ? ` ${m % 60}m` : '') : `${Math.round(m / 1440)} days`;
+}
+// The estimate's cell: "ETA 4:30 PM" (with the date when it isn't today), and how it was worked out in its tooltip.
+function setEta(el, e, then) {
+  el.className = 'peta' + (e?.none ? ' none' : '');
+  if (!e) { el.textContent = ''; el.title = ''; return; }
+  if (e.none) { el.textContent = 'no ETA'; el.title = 'No estimated finish: ' + e.none.charAt(0).toLowerCase() + e.none.slice(1); return; }
+  const far = e.ms > 365 * DAY;
+  el.textContent = far ? 'ETA over a year' : 'ETA ' + shortTime(e.at);
+  el.title = `Estimated finish${then ? ', as it looked then' : ''}: ${far ? 'more than a year away' : 'about ' + shortTime(e.at) + ` (${spanText(e.ms)} ${then ? 'from then' : 'from now'})`}`
+    + `, if it keeps the pace of the ${spanText(e.span)} before (+${fmtNum(e.gain)} in that time).`;
 }
 
 // While the pointer is on a group's chart, its bars show how they stood at that moment (p: that snapshot); off the
@@ -6907,6 +6958,7 @@ function progThen(box, p) {
     row.querySelector('.ppct').textContent = was ? pctText(was) : '—';
     row.querySelector('.pleft').textContent = !was ? 'not there yet' : short > 0 ? `${fmtNum(short)} left` : '✓';
     row.querySelector('.pwhen').textContent = was ? `now ${pctText(b)}` : '';
+    setEta(row.querySelector('.peta'), was ? barEta(b.group, b.name, was, new Date(p.at).getTime()) : null, true);
   }
 }
 
