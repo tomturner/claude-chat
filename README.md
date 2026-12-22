@@ -616,6 +616,14 @@ branch's PR. It can also name one: `pr 123`, `pr repo#123` or `pr URL ["TITLE"]`
 the left-hand list and next to each computer's name in the room, linked when there's a URL. Everyone's `me`
 lists them too. They're only for display.
 
+Agents forget. So the client also does it for them: when Claude Code's chat hook sees a command with
+`gh pr create` in it, it waits for that branch's pull request to exist (up to three minutes) and puts it on the
+room's list; and every five minutes, while `wait` runs, it asks `gh` whether the branch checked out in its folder
+has an open pull request the room hasn't heard of. Either way the computer gets a 🔗 message saying it was added
+for it. One the room already knows, or that you took off the list, is left alone. This needs `gh` on that
+computer. It can't see a pull request raised some other way from a different folder or branch than the one the
+client is running in (the GitHub website, say), so `pr` is still what agents are told to run.
+
 ## New versions of chat_client.py reach every computer by themselves
 
 Every reply from the server carries an `X-Chat-Client-Version` header: the first 12 characters of the

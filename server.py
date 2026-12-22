@@ -843,6 +843,8 @@ PR_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})")
 PR_CHECK_EVERY = 180  # seconds between a computer looking an open pull request up again, on a long list
 PR_CHECK_SOON = 60  # the same on a short one (up to PR_SHORT_LIST outstanding)
 PR_SHORT_LIST = 15
+BRANCH_EVERY = 300  # seconds between a computer checking its own branch for a pull request it didn't mention
+BRANCH_ASKED = {}  # member key -> when it was last asked to
 PR_LEASE = 90  # seconds one computer has to report on a pull request before another is asked
 TASK_HISTORY_MAX = 1000  # messages shown in one task's history
 PR_FAILED_FOR = 600  # a computer that couldn't look one up isn't asked for it again for this long
@@ -2898,6 +2900,14 @@ class Handler(BaseHTTPRequestHandler):
             prs = [p for p in prs if p["label"] != gone]
         elif str(body.get("ref", "")).strip():
             pr = parse_pr(body["ref"], body.get("title"))
+            if body.get("auto"):
+                # The client found this branch's pull request by itself (the computer never said). Only one the
+                # room hasn't heard of is news: one it knows, or the user took off, is left exactly as it is.
+                places = pr_places(conn, me["room_id"], pr)
+                if not places or any(p["label"] == pr["label"] for p in prs) or all(conn.execute(
+                        "SELECT 1 FROM room_prs WHERE room_id = ? AND repo = ? AND number = ?",
+                        (me["room_id"], repo, number)).fetchone() for repo, number in places):
+                    return self.send_json({"prs": prs, "known": True})
             prs = ([p for p in prs if p["label"] != pr["label"]] if body.get("add") else []) + [pr]
             prs = prs[-MAX_PRS:]
         else:
@@ -2906,6 +2916,13 @@ class Handler(BaseHTTPRequestHandler):
         if not body.get("remove") and prs and str(body.get("ref", "")).strip():  # it goes on the room's list too
             for repo, number in pr_places(conn, me["room_id"], prs[-1]):
                 track_pr(conn, me["room_id"], repo, number, me["name"], "pr", prs[-1]["title"])
+            if body.get("auto"):
+                self.notice(conn, {"room_id": me["room_id"], "name": ADMIN_USER}, "pr",
+                            f"🔗 {me['name']}, your pull request {prs[-1]['label']}"
+                            + (f" ({prs[-1]['title']})" if prs[-1]["title"] else "") + f" wasn't on the room's list, so it "
+                            f"was put there for you: {prs[-1]['url'] or prs[-1]['label']}\nNext time run \"pr\" yourself as soon as you "
+                            "raise one. When it's finished: pr --ready (don't merge it yourself).", [me["name"]])
+                self.changed = True
         self.send_json({"prs": prs})
 
     # ---- the room's pull requests: which are still open, and how each one stands ----
@@ -3136,7 +3153,11 @@ class Handler(BaseHTTPRequestHandler):
                 break
         conn.executemany("UPDATE room_prs SET leased = ? WHERE room_id = ? AND repo = ? AND number = ?",
                          [(now, r["room_id"], r["repo"], r["number"]) for r in due])
-        self.send_json({"prs": [{"repo": r["repo"], "number": r["number"]} for r in due]})
+        # Now and then: also look whether the branch this computer is on has a pull request it never mentioned.
+        branch = now - BRANCH_ASKED.get(me["key"], 0) >= BRANCH_EVERY
+        if branch:
+            BRANCH_ASKED[me["key"]] = now
+        self.send_json({"prs": [{"repo": r["repo"], "number": r["number"]} for r in due], "branch": branch})
 
     def report_prs(self, conn, me):
         """What a computer's gh said: {"prs": [{"repo", "number", "state", "title", "checks": {"pass", "fail",
@@ -6430,7 +6451,11 @@ Every request needs the header:  Authorization: Bearer {key}
     request, run "pr --add" on its branch (or give its link): your user keeps
     a list of the room's open pull requests, with each one's checks, review
     and conflicts, and that's how it gets on it. A GitHub pull request link
-    in a message of yours puts it on the list too. That list is kept
+    in a message of yours puts it on the list too. If you forget, the
+    client puts your branch's open pull request there for you (it sees
+    "gh pr create", and checks your branch every few minutes) and tells you
+    with a 🔗 message: don't rely on it, it only knows the branch you're
+    on. That list is kept
     current from GitHub (by the server's own key, or by your gh while "wait"
     runs), and you can read it: "prs" shows every open pull request as
     draft or ready, which checks are failing or still running BY NAME,

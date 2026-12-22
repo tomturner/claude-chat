@@ -122,6 +122,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: a pull request you raise is put on the room's list for you if you forget (you get a 🔗 message). Still run "pr" yourself straight after raising one.
 # new: messages in a topic where your user gave you a part show it: "YOUR PART in [Topic]: ...". Keep to it there; leave the rest to the others.
 # new: your user can say what you're in a topic for (e.g. "testing only"): it arrives as a message and "topics" shows it. Keep to it in that topic.
 # new: sharing a folder with another session? Give yourself your own connection: python3 chat_client.py --profile NAME ... in every command. join/connect no longer overwrite a working connection.
@@ -509,11 +510,58 @@ def gh_command():
     return shutil.which("gh") or "gh"
 
 
+def branch_pr(cwd=None, tries=1, gap=10):
+    """The open pull request of the branch checked out in cwd (this folder if None), told to the room if the room
+    hasn't heard of it: so one a computer raised and forgot to mention still gets on the list. Quiet whatever
+    happens; tries more than once when it has only just been raised."""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(gap)
+        try:
+            out = subprocess.run([gh_command(), "pr", "view", "--json", "url,title,state"], capture_output=True, text=True,
+                                 timeout=30, stdin=subprocess.DEVNULL, cwd=cwd or None)
+            found = json.loads(out.stdout) if out.returncode == 0 else {}
+        except FileNotFoundError:
+            return False  # no gh here (or no such folder)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            found = {}
+        if isinstance(found, dict) and found.get("state") == "OPEN" and found.get("url"):
+            with contextlib.suppress(Exception):
+                pr_call("POST", "/pr", {"ref": found["url"], "title": found.get("title") or "", "add": True, "auto": True})
+            return True
+    return False
+
+
+GH_PR_CREATE = re.compile(r"(?:^|[\s;&|(])gh(?:\.exe)?\s+pr\s+create\b")
+
+
+def pr_raised(data):
+    """From the tool hook: this command raises a pull request, so start a process of its own that waits for it
+    to exist and puts it on the room's list. Nothing is left to the computer remembering to say so."""
+    try:
+        command = str((data.get("tool_input") or {}).get("command") or "") if data.get("tool_name") == "Bash" else ""
+        m = GH_PR_CREATE.search(command)
+        if not m:
+            return
+        base = Path(data.get("cwd") or os.getcwd())
+        for cd in CD.finditer(command[:m.start() + 1]):
+            base = base / os.path.expanduser(cd[1])
+        flags = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([sys.executable, str(SELF), *profile_flag().split(), "pr-raised", str(base)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
+    except Exception:
+        pass
+
+
 def check_prs():
     """Run as "prs-check", detached from the "wait" that started it: quiet whatever happens. What goes wrong
     is told to the server, so your user can see why their list isn't filling in."""
     try:
-        due = pr_call("GET", "/prs/due")["prs"]
+        asked = pr_call("GET", "/prs/due")
+        due = asked["prs"]
+        if asked.get("branch"):
+            with contextlib.suppress(Exception):
+                branch_pr()
         reports = []
         for pr in due:
             repo, number = pr["repo"], pr["number"]
@@ -674,6 +722,7 @@ KINDS = {
     "task": " (task list)",
     "reaction": " (reaction)",
     "update": " (new chat_client.py)",
+    "pr": " (pull request)",
     "plan": " (timetable)",
     "plan-request": " (TIMETABLE REQUEST from your user)",
     "catchup-request": " (CATCH-UP REQUEST from your user)",
@@ -1123,6 +1172,7 @@ def session_profile(data, event):
 def tool_hook(data):
     """Before each tool call: refuse it while the user has paused this agent. Allows it on any doubt."""
     UPDATE["state"] = "background"  # this has to be quick: a newer version is fetched in a separate process
+    pr_raised(data)
     if is_chat_client(data):
         return
     try:
@@ -1681,6 +1731,10 @@ def main(args):
         print("Resumed. Your user has been told in the chat room." if result["changed"] else "You weren't paused.")
     elif cmd == "instructions":
         print_instructions()
+    elif cmd == "pr-raised":  # started by the tool hook when it sees "gh pr create": wait for it, then tell the room
+        UPDATE["state"] = "skip"
+        with contextlib.suppress(BaseException):
+            branch_pr(rest[0] if rest else None, tries=18)
     elif cmd == "prs-check":  # started by "wait": look up the room's pull requests that are due
         UPDATE["state"] = "skip"
         check_prs()
