@@ -331,8 +331,13 @@
   #rmembers .member .who { flex: 1; min-width: 0; }
   #rmembers .member .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #rmembers .none { padding: 8px 10px; }
-  #rmembers .member .rename { display: flex; gap: 6px; align-items: center; }
-  #rmembers .member .rename input { width: 12em; padding: 4px 8px; font: inherit; }
+  #rmembers .member .rename { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; }
+  #rmembers .member .rename input { flex: 1; min-width: 0; width: auto; padding: 4px 8px; font: inherit; }
+  #rmembers .member .rename button { flex: none; }
+  /* While a computer is being renamed its row is the name box, Save and Cancel: the row's own buttons would sit on top of them. */
+  #rmembers .member.renaming > button { display: none; }
+  #rmembers .member.renaming .who { display: flex; gap: 8px; align-items: center; }
+  #rmembers .member.renaming .who .muted { display: none; }
   #roombox .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
   #roombox .bar .spacer { flex: 1; }
   button.danger { color: #c0392b; border-color: #c0392b; }
@@ -5669,7 +5674,7 @@ function renderRoomBox() {
       cancel.addEventListener('click', stop);
       input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(); } });
       box.append(input, ok, cancel);
-      name.replaceWith(box);
+      name.replaceWith(box); row.classList.add('renaming');
       return input;
     };
     ren.addEventListener('click', () => { const i = startRename(); i.focus(); i.select(); });
