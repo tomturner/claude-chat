@@ -3985,52 +3985,47 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def ask_ready(self, conn, me):
-        """The user's "which pull requests are ready to merge?". The list already knows the ones a computer said
-        are ready. The rest go in one message to the computers on them: say it's ready, or say what's left."""
+        """The user's "which pull requests are ready to merge?", put to every computer in the room as a message
+        from the user, with the room's list as it stands so each knows which ones it's being asked about."""
         self.writable(me)
         self.human_only(me, "ask which pull requests are ready to merge")
+        here = [a["name"] for a in self.agents(conn, me)]
+        if not here:
+            raise HTTPError(409, "No computer is in this room to ask.")
         rows = conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND (state IS NULL OR state IN ('open', 'draft')) "
                             "ORDER BY number", (me["room_id"],)).fetchall()
         rows = [r for r in rows if r["state"] or r["ready"] or r["source"] in ("pr", "user")]  # as the page lists them
-        here = [a["name"] for a in self.agents(conn, me)]
         on = {}
         for a in self.agents(conn, me):
             for pr in prs_json(a):
                 for ref in pr_places(conn, me["room_id"], pr):
                     on.setdefault(ref, []).append(a["name"])
         several = len({r["repo"] for r in rows}) > 1
-        label = lambda r: (r["repo"] if several else "") + f"#{r['number']}"
-        ready, asked, lines, to, everyone = [], [], [], [], False
+        lines = []
         for r in rows:
-            if r["ready"]:
-                ready.append(label(r))
-                continue
             try:
                 info = json.loads(r["info"]) if r["info"] else {}
             except ValueError:
                 info = {}
             checks = info.get("checks") if isinstance(info.get("checks"), dict) else {}
-            how = [("draft" if r["state"] == "draft" else None), ("has conflicts" if info.get("conflicts") else None),
+            how = [(f"marked ready by {r['ready_by']}" if r["ready"] else None),
+                   ("draft" if r["state"] == "draft" else None), ("has conflicts" if info.get("conflicts") else None),
                    (f"{checks['fail']} check{'s' if checks['fail'] != 1 else ''} failing" if checks.get("fail") else
                     f"{checks['pending']} check{'s' if checks['pending'] != 1 else ''} still running" if checks.get("pending") else
                     "checks pass" if checks.get("pass") else None),
                    {"approved": "approved", "changes_requested": "changes requested"}.get(info.get("review")),
                    (None if r["state"] else "not looked up yet")]
             who = [n for n in on.get((r["repo"], r["number"]), []) if n in here] or [n for n in [r["added_by"]] if n in here]
-            everyone = everyone or not who
-            to += [n for n in who if n not in to]
-            asked.append(label(r))
-            lines.append("  " + " · ".join([label(r) + (f" {r['title']}" if r["title"] else ""), *[h for h in how if h],
-                                           ", ".join(who) if who else "whose is it?"]))
-        if asked and here:
-            self.notice(conn, me, "pr",
-                        "🔗 Your user asks: which pull requests are ready to merge?\nNobody has said these are ready:\n"
-                        + "\n".join(lines) + "\nIf one is yours and it's finished, run: pr --ready " + asked[0].rpartition("#")[2] + " (its "
-                        "number). If it isn't finished, reply in one line with what's left. Don't merge it yourself."
-                        + (f"\nAlready said to be ready: {', '.join(ready)}." if ready else ""),
-                        None if everyone else to)
-        self.send_json({"ready": ready, "asked": asked if here else [], "unasked": [] if here else asked,
-                        "to": [] if not (asked and here) else here if everyone else to})
+            lines.append("  " + " · ".join([(r["repo"] if several else "") + f"#{r['number']}" + (f" {r['title']}" if r["title"] else ""),
+                                           *[h for h in how if h], ", ".join(who) if who else "whose is it?"]))
+        self.notice(conn, me, None,
+                    "Which pull requests in this room are ready to merge?\n"
+                    "Look at each one that's yours now (its checks, its review, conflicts, anything still to do) and reply "
+                    "here with one line for each: ready to merge, or what's left. Mark a finished one with: pr --ready NUMBER. "
+                    "Don't merge it yourself. If none is yours, say so in one line.\n"
+                    + ("The room's list as it stands:\n" + "\n".join(lines) if lines else "The room's list has no open pull requests.")
+                    + "\nIf you have an open pull request that isn't on the list, run pr to add it, and include it in your reply.")
+        self.send_json({"asked": here, "prs": len(rows)})
 
     def writable(self, me):
         if me["archived"]:

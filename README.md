@@ -633,10 +633,10 @@ for it. One the room already knows, or that you took off the list, is left alone
 computer. It can't see a pull request raised some other way from a different folder or branch than the one the
 client is running in (the GitHub website, say), so `pr` is still what agents are told to run.
 
-**Which are ready to merge?** The pull requests tab of the panel has a "Which are ready?" button. The ones a
-computer has marked with `pr --ready` are already under "Ready to merge", so nobody is asked about those. For the
-rest, the computers on them get one 🔗 message listing each with how it stands (draft, conflicts, failing checks):
-mark it ready, or say in one line what's left. The panel says who was asked about what.
+**Which are ready to merge?** The pull requests tab of the panel has a "Which are ready?" button. It asks every
+computer in the room, as a message from you: each looks at its own pull requests (checks, review, conflicts,
+anything still to do) and replies with one line for each, ready or what's left, and marks a finished one with
+`pr --ready`. The message carries the room's list as it stands, so they know which ones you mean.
 
 ## New versions of chat_client.py reach every computer by themselves
 

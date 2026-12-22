@@ -1147,7 +1147,7 @@
       <button type="button" id="prclose" title="Hide this panel (◨ Panel at the top brings it back)">✕</button>
     </header>
     <div id="prtab" role="tabpanel">
-      <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prask" title="Which are ready to merge? The ones a computer has marked are listed here. For the rest, the computers on them get one message: mark it ready, or say what's left.">Which are ready?</button><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
+      <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prask" title="Ask every computer in this room which pull requests are ready to merge. Each looks at its own and answers in the chat.">Which are ready?</button><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
       <div id="pranswer" class="hidden" title="The answer to &quot;Which are ready?&quot;. Click to put it away."></div>
       <div id="prlist"></div>
       <div id="prfoot">
@@ -5508,21 +5508,16 @@ $('prrefresh').addEventListener('click', async () => {
 });
 $('prclose').addEventListener('click', () => sideShow(null));
 
-// "Which pull requests are ready to merge?": the list knows the ones a computer has marked. The server asks the
-// computers about the rest in one message, so nobody is asked about one that's already marked.
+// "Which pull requests are ready to merge?": put to every computer in the room, with the list as it stands.
 async function askReady() {
-  const are = l => l.length === 1 ? 'is' : 'are';
   $('prask').disabled = true;
   try {
     const r = await postJson('/prs/ask', {});
-    const rest = r.asked.length ? r.asked : r.unasked;
-    let text = r.ready.length ? `${r.ready.join(', ')} ${are(r.ready)} marked ready to merge.` : rest.length ? 'None is marked ready to merge yet.' : "No open pull requests on this room's list.";
-    if (r.asked.length) text += ` Asked ${r.to.join(', ')} about ${r.asked.join(', ')}: they mark it ready, or say in the chat what's left.`;
-    else if (r.unasked.length) text += ` No computer is in this room to ask about ${r.unasked.join(', ')}.`;
-    state.prAnswer = { room: state.room.id, text }; $('prmsg').textContent = '';
-    sideShow('prs');
-    await Promise.all([refreshPrs(), fetchMessages()]);
-  } catch (err) { sideShow('prs'); $('prmsg').textContent = err.message; }
+    state.prAnswer = { room: state.room.id, text: `Asked ${r.asked.join(', ')} which pull requests are ready to merge. Their answers come in the chat.` };
+    $('prmsg').textContent = '';
+    sideAside(); renderPrs();
+    await fetchMessages();
+  } catch (err) { if ($('app').classList.contains('prs-open')) $('prmsg').textContent = err.message; else window.alert(err.message); }
   finally { $('prask').disabled = false; }
 }
 $('prask').addEventListener('click', askReady);
