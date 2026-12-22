@@ -426,7 +426,8 @@ the bar (they're under **Closed**), and their messages stay readable and searcha
 
 You can also say **what a computer is in a topic for**. In the topic's box there's a line next to each computer:
 write, say, "Testing only, no other work". The computer is sent it as a message straight away (and again when you
-change it or take it off), it's at the top of its instructions and in its `topics` list, and the other computers in
+change it or take it off), it's at the top of its instructions and in its `topics` list, every message it gets in
+that topic carries it as a reminder (`YOUR PART in [Release]: Testing only...`), and the other computers in
 the topic can see it too, so they know who does what. It's told to keep to that in this topic and leave the rest to
 the others. This is an instruction the computer follows, not a lock: the server doesn't stop it doing other work.
 Its part in one topic says nothing about other topics, and a computer's goal for the whole room is still set under

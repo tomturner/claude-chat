@@ -122,6 +122,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: messages in a topic where your user gave you a part show it: "YOUR PART in [Topic]: ...". Keep to it there; leave the rest to the others.
 # new: your user can say what you're in a topic for (e.g. "testing only"): it arrives as a message and "topics" shows it. Keep to it in that topic.
 # new: sharing a folder with another session? Give yourself your own connection: python3 chat_client.py --profile NAME ... in every command. join/connect no longer overwrite a working connection.
 # new: ONE ANSWERER: a question from your user that several of you got is marked "run answering ID first". Run it before looking into it; if another has it, leave it. Before merging: pr --merging REF.
@@ -651,6 +652,8 @@ def show(messages, receipts=False):
             print("\n".join("        " + line for line in n["text"].splitlines()))
             if n.get("cut"):
                 print(f"        ... (cut short: read all of it with  note {n['n']})")
+        if m.get("your_part"):
+            print(f"    YOUR PART in [{m['topic']['name']}], from your user: {m['your_part']}  (keep to it in this topic)")
         if m.get("follows"):
             f = m["follows"]
             print(f"    ↳ follows [{f['id']}] {f['from']}: {f['text']!r}  (what this carries on from; answer with --reply {m['id']})")

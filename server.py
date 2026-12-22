@@ -5555,6 +5555,12 @@ class Handler(BaseHTTPRequestHandler):
                     prev = self.previous_in_topic(conn, me, row)
                     if prev is not None:
                         msg["follows"] = {"id": prev["id"], "from": prev["sender"], "text": gist(prev)}
+            # What this computer is in the topic for goes with every message it gets there, so it doesn't drift
+            # from it in a long session (not with its own messages, or the room's notices).
+            for row, msg in zip(rows, out):
+                part = self.topic_roles(topics.get(row["topic_id"])).get(me["name"]) if row["topic_id"] else None
+                if part and row["sender"] != me["name"] and not row["kind"] and not row["deleted"]:
+                    msg["your_part"] = part
             # Your user's notes are theirs until they refer to one ("see note 3"): then it comes with the message.
             for row, msg in zip(rows, out):
                 wanted = note_numbers(row["text"]) if row["sender"] in humans and not row["deleted"] and not row["kind"] else []
@@ -6541,8 +6547,10 @@ Every request needs the header:  Authorization: Bearer {key}
     were. "topics" lists the ones you're in; "history --topic NAME" reads
     one. Your user can move a message to another topic; you're told when.
     Your user can say what you're in a topic for (e.g. "testing only"):
-    it comes as a message, and "topics" and the top of these instructions
-    show it. Keep to it in that topic; leave the rest to the others there.
+    it comes as a message, "topics" and the top of these instructions show
+    it, and each message you get in that topic carries it ("your_part",
+    shown as YOUR PART). Keep to it in that topic; leave the rest to the
+    others there.
     Your user may give you an updates topic ("topics" shows it): then
     whatever you send without --topic goes there, unless it @names other
     computers, which goes in General, or answers a message of theirs you
