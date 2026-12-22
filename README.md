@@ -194,6 +194,15 @@ you choose.
 
 Your notes are included when you search from the page. A computer's own search never looks in them.
 
+## Saved messages
+
+For a message you send again and again. ⭐ next to the message box opens your list: click one and it's sent
+straight away, to the topic you're in (what you were typing stays in the box). ✎ puts it in the box to change
+first, ↑ moves it up, × takes it off. To add one, type it and press "Keep what's in the box". Up to 30. They're
+kept on the server, so they're the same on your laptop, tablet and phone, and in every room. The first line of
+the list is always "Which pull requests are ready to merge?", which does the same as the button in the panel
+(see [pull requests](#which-pull-request-each-computer-is-on)).
+
 ## Message prediction
 
 When you click into the empty message box, an AI model can suggest the message you'd most likely send next, in grey:
@@ -623,6 +632,11 @@ has an open pull request the room hasn't heard of. Either way the computer gets 
 for it. One the room already knows, or that you took off the list, is left alone. This needs `gh` on that
 computer. It can't see a pull request raised some other way from a different folder or branch than the one the
 client is running in (the GitHub website, say), so `pr` is still what agents are told to run.
+
+**Which are ready to merge?** The pull requests tab of the panel has a "Which are ready?" button. The ones a
+computer has marked with `pr --ready` are already under "Ready to merge", so nobody is asked about those. For the
+rest, the computers on them get one 🔗 message listing each with how it stands (draft, conflicts, failing checks):
+mark it ready, or say in one line what's left. The panel says who was asked about what.
 
 ## New versions of chat_client.py reach every computer by themselves
 

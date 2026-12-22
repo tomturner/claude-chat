@@ -82,6 +82,7 @@ STATUS_AGE = 3 * 3600  # ...or it was set this long ago
 MAX_UI_WAIT = 55
 MAX_GOAL = 2000
 MAX_ROLE = 300  # what a computer is in one topic for
+MAX_FAVS, MAX_FAV = 30, 2000  # messages the user keeps to send again
 MAX_TASK = 500
 DONE_SHOWN = 20  # finished tasks listed after the open ones
 PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
@@ -1005,6 +1006,15 @@ class PredictError(Exception):
 def setting(conn, key):
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None
+
+
+def favourites(conn):
+    """The messages the user keeps to send again, in their order."""
+    try:
+        kept = json.loads(setting(conn, "favourites") or "[]")
+    except ValueError:
+        kept = []
+    return [t for t in kept if isinstance(t, str) and t.strip()] if isinstance(kept, list) else []
 
 
 def anthropic_sdk():
@@ -2075,6 +2085,25 @@ class Handler(BaseHTTPRequestHandler):
         return {"set": bool(token), "hint": token[-4:] if token else None, "error": GITHUB["error"] if token else None,
                 "warn": GITHUB["warn"] if token else None, "checked": timestamp(GITHUB["ok"]) if token and GITHUB["ok"] else None}
 
+    def ui_set_favourites(self, conn):
+        """{"favourites": ["...", ...]}: the whole list of messages kept to send again, in order."""
+        self.require_session(conn)
+        given = self.read_json().get("favourites")
+        if not isinstance(given, list) or not all(isinstance(t, str) for t in given):
+            raise HTTPError(400, 'Send {"favourites": ["a message", ...]}.')
+        kept = []
+        for t in given:
+            t = t.strip()
+            if len(t) > MAX_FAV:
+                raise HTTPError(400, f"A saved message can be up to {MAX_FAV} characters.")
+            if t and t not in kept:
+                kept.append(t)
+        if len(kept) > MAX_FAVS:
+            raise HTTPError(400, f"You can keep up to {MAX_FAVS} messages. Take one off first.")
+        conn.execute("INSERT INTO settings (key, value) VALUES ('favourites', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (json.dumps(kept),))
+        self.send_json({"favourites": kept})
+
     def ui_set_github(self, conn):
         """{"token": "..."}: keep a GitHub key, once GitHub has accepted it. The server then looks the pull requests
         up itself. It's kept in the server's database and never sent back."""
@@ -2620,6 +2649,11 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("DELETE FROM settings WHERE key = 'github_token'")
                 GITHUB.update(error=None, ok=None, warn=None)
                 self.send_json(self.github_state(conn))
+            case ("GET", ["ui", "favourites"]):
+                self.require_session(conn)
+                self.send_json({"favourites": favourites(conn)})
+            case ("POST", ["ui", "favourites"]):
+                self.ui_set_favourites(conn)
             case ("GET", ["ui", "predictor"]):
                 self.require_session(conn)
                 self.send_json(self.predict_state(conn))
@@ -2691,6 +2725,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.due_prs(conn, self.member(conn))
             case ("POST", ["prs", "ready"]):
                 self.ready_pr(conn, self.member(conn))
+            case ("POST", ["prs", "ask"]):
+                self.ask_ready(conn, self.member(conn))
             case ("POST", ["prs", "status"]):
                 self.report_prs(conn, self.member(conn))
             case ("DELETE", ["prs", owner, name, number]):
@@ -3947,6 +3983,54 @@ class Handler(BaseHTTPRequestHandler):
             out.append({**(self.topic_json(t) if t else {"id": 0, "name": "General", "members": None, "closed": None}),
                         "unread": unread})
         return out
+
+    def ask_ready(self, conn, me):
+        """The user's "which pull requests are ready to merge?". The list already knows the ones a computer said
+        are ready. The rest go in one message to the computers on them: say it's ready, or say what's left."""
+        self.writable(me)
+        self.human_only(me, "ask which pull requests are ready to merge")
+        rows = conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND (state IS NULL OR state IN ('open', 'draft')) "
+                            "ORDER BY number", (me["room_id"],)).fetchall()
+        rows = [r for r in rows if r["state"] or r["ready"] or r["source"] in ("pr", "user")]  # as the page lists them
+        here = [a["name"] for a in self.agents(conn, me)]
+        on = {}
+        for a in self.agents(conn, me):
+            for pr in prs_json(a):
+                for ref in pr_places(conn, me["room_id"], pr):
+                    on.setdefault(ref, []).append(a["name"])
+        several = len({r["repo"] for r in rows}) > 1
+        label = lambda r: (r["repo"] if several else "") + f"#{r['number']}"
+        ready, asked, lines, to, everyone = [], [], [], [], False
+        for r in rows:
+            if r["ready"]:
+                ready.append(label(r))
+                continue
+            try:
+                info = json.loads(r["info"]) if r["info"] else {}
+            except ValueError:
+                info = {}
+            checks = info.get("checks") if isinstance(info.get("checks"), dict) else {}
+            how = [("draft" if r["state"] == "draft" else None), ("has conflicts" if info.get("conflicts") else None),
+                   (f"{checks['fail']} check{'s' if checks['fail'] != 1 else ''} failing" if checks.get("fail") else
+                    f"{checks['pending']} check{'s' if checks['pending'] != 1 else ''} still running" if checks.get("pending") else
+                    "checks pass" if checks.get("pass") else None),
+                   {"approved": "approved", "changes_requested": "changes requested"}.get(info.get("review")),
+                   (None if r["state"] else "not looked up yet")]
+            who = [n for n in on.get((r["repo"], r["number"]), []) if n in here] or [n for n in [r["added_by"]] if n in here]
+            everyone = everyone or not who
+            to += [n for n in who if n not in to]
+            asked.append(label(r))
+            lines.append("  " + " · ".join([label(r) + (f" {r['title']}" if r["title"] else ""), *[h for h in how if h],
+                                           ", ".join(who) if who else "whose is it?"]))
+        if asked and here:
+            self.notice(conn, me, "pr",
+                        "🔗 Your user asks: which pull requests are ready to merge?\nNobody has said these are ready:\n"
+                        + "\n".join(lines) + "\nIf one is yours and it's finished, run: pr --ready " + asked[0].rpartition("#")[2] + " (its "
+                        "number). If it isn't finished, reply in one line with what's left. Don't merge it yourself."
+                        + (f"\nAlready said to be ready: {', '.join(ready)}." if ready else ""),
+                        None if everyone else to)
+        self.send_json({"ready": ready, "asked": asked if here else [], "unasked": [] if here else asked,
+                        "to": [] if not (asked and here) else here if everyone else to})
 
     def writable(self, me):
         if me["archived"]:

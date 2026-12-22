@@ -809,6 +809,8 @@
   #prhead { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px 2px; font-size: 12px; min-height: 26px; }
   #prhead .muted { flex: 1; }
   #prhead button { border: none; background: none; color: var(--muted); padding: 0 4px; font-size: 16px; }
+  #pranswer { margin: 4px 12px 2px; padding: 6px 9px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; font-size: 13px; cursor: pointer; }
+  #prhead #prask { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; white-space: nowrap; }
   /* the task list lives in this panel: a narrow column, so each task is its words with its controls wrapped beneath */
   #prpanel #taskpanel { flex: 1; min-height: 0; max-height: none; border-bottom: none; padding: 8px 12px 12px; }
   #prpanel #taskpanel .task { flex-wrap: wrap; align-items: center; row-gap: 4px; padding: 7px 0 7px 24px; position: relative; border-bottom: 1px solid var(--line); }
@@ -1005,6 +1007,20 @@
   /* on a phone the box gets the whole width, with its buttons under it */
   @media (max-width: 520px) { #composer .row { flex-wrap: wrap; justify-content: flex-end; } #composer .ghostwrap { flex-basis: 100%; } }
   #predictbtn { padding: 0 9px; opacity: .55; }
+  /* saved messages: the ones you send again and again */
+  #favbtn { padding: 0 9px; opacity: .55; }
+  #favbtn[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  #favs { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 45vh); overflow-y: auto; }
+  #favs.hidden { display: none; }
+  #favs .fav { display: flex; gap: 2px; align-items: center; }
+  #favs .fav .say { flex: 1; min-width: 0; text-align: left; border: none; background: none; padding: 7px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #favs .fav .say:hover, #favs .fav .say:focus-visible { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  #favs .fav .sm { flex: none; border: none; background: none; color: var(--muted); padding: 6px 9px; }
+  #favs .none { color: var(--muted); font-size: 13px; padding: 6px 8px; }
+  #favs .foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); margin-top: 4px; padding: 6px 2px 0; font-size: 12px; }
+  #favs .foot button { font-size: 12px; padding: 3px 10px; }
+  #favs .msg { color: #c0392b; font-size: 12px; padding: 0 8px; }
+  #favs .msg:empty { display: none; }
   #predictbtn[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
   #predictbtn.trouble { opacity: 1; border-color: #c0392b; }
   #prfoot form { display: flex; gap: 6px; margin-top: 6px; }
@@ -1106,11 +1122,13 @@
       <div id="followchips"></div>
       <div id="target"></div>
       <div id="deaf"></div>
+      <div id="favs" class="hidden"></div>
       <div class="row">
         <div class="ghostwrap"><div class="ghost" aria-hidden="true"></div><textarea id="text" rows="1" placeholder="Message… start with @name to send to one computer only. Paste screenshots with Ctrl/Cmd+V"></textarea><button type="button" class="ghosttake hidden" tabindex="-1" title="Use the suggestion (Tab, or tap it)">Use ⇥</button></div>
         <input id="filepick" type="file" multiple class="hidden">
         <button type="button" id="attach" title="Attach a file">📎</button>
         <button type="button" id="predictbtn" aria-pressed="false" title="Message prediction: when you click into the box, an AI model suggests your next message in grey. Tab takes it. Click to set it up.">✨</button>
+        <button type="button" id="favbtn" aria-pressed="false" title="Saved messages: the ones you send again and again. Click one to send it.">⭐</button>
         <button type="button" id="asktoggle" aria-pressed="false" title="Make this message a question: the computer answers it with a reply, and the answer is shown under your question. It's reminded until it answers.">❔</button>
         <button type="button" id="jobtoggle" aria-pressed="false" title="Make this message a job: the computer signs it off with what it did, then you check it. Each topic lists its open jobs.">📌</button>
         <button class="primary" type="submit" id="send">Send</button>
@@ -1129,7 +1147,8 @@
       <button type="button" id="prclose" title="Hide this panel (◨ Panel at the top brings it back)">✕</button>
     </header>
     <div id="prtab" role="tabpanel">
-      <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
+      <div id="prhead"><span class="muted" id="prcount"></span><button type="button" id="prask" title="Which are ready to merge? The ones a computer has marked are listed here. For the rest, the computers on them get one message: mark it ready, or say what's left.">Which are ready?</button><button type="button" id="prrefresh" title="Look them all up again now (a computer does it the next time it checks in, usually within a minute)">↻</button></div>
+      <div id="pranswer" class="hidden" title="The answer to &quot;Which are ready?&quot;. Click to put it away."></div>
       <div id="prlist"></div>
       <div id="prfoot">
         <div id="prfresh"></div>
@@ -5106,6 +5125,8 @@ function renderPrs() {
   const drafts = list.filter(p => p.state === 'draft').length;
   const waiting = list.filter(p => p.ready).length;
   $('prcount').textContent = known ? `${known} open${drafts ? ` · ${drafts} draft` : ''}${waiting ? ` · ${waiting} to merge` : ''}` : '';
+  const answer = state.prAnswer && state.room && state.prAnswer.room === state.room.id ? state.prAnswer.text : '';
+  $('pranswer').textContent = answer; $('pranswer').classList.toggle('hidden', !answer);
   const box = $('prlist'); box.replaceChildren();
   if (!data) { const d = document.createElement('div'); d.className = 'none'; d.textContent = 'Loading…'; box.appendChild(d); }
   else if (!list.length) {
@@ -5486,6 +5507,83 @@ $('prrefresh').addEventListener('click', async () => {
   catch (err) { $('prmsg').textContent = err.message; }
 });
 $('prclose').addEventListener('click', () => sideShow(null));
+
+// "Which pull requests are ready to merge?": the list knows the ones a computer has marked. The server asks the
+// computers about the rest in one message, so nobody is asked about one that's already marked.
+async function askReady() {
+  const are = l => l.length === 1 ? 'is' : 'are';
+  $('prask').disabled = true;
+  try {
+    const r = await postJson('/prs/ask', {});
+    const rest = r.asked.length ? r.asked : r.unasked;
+    let text = r.ready.length ? `${r.ready.join(', ')} ${are(r.ready)} marked ready to merge.` : rest.length ? 'None is marked ready to merge yet.' : "No open pull requests on this room's list.";
+    if (r.asked.length) text += ` Asked ${r.to.join(', ')} about ${r.asked.join(', ')}: they mark it ready, or say in the chat what's left.`;
+    else if (r.unasked.length) text += ` No computer is in this room to ask about ${r.unasked.join(', ')}.`;
+    state.prAnswer = { room: state.room.id, text }; $('prmsg').textContent = '';
+    sideShow('prs');
+    await Promise.all([refreshPrs(), fetchMessages()]);
+  } catch (err) { sideShow('prs'); $('prmsg').textContent = err.message; }
+  finally { $('prask').disabled = false; }
+}
+$('prask').addEventListener('click', askReady);
+$('pranswer').addEventListener('click', () => { state.prAnswer = null; renderPrs(); });
+
+// ---- saved messages: the ones you send again and again. Kept on the server, so every screen has them. ----
+const favsOpen = () => !$('favs').classList.contains('hidden');
+function closeFavs() { $('favs').classList.add('hidden'); $('favbtn').setAttribute('aria-pressed', 'false'); }
+async function saveFavs(list) {
+  state.favs = (await api('/ui/favourites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ favourites: list }) })).favourites;
+}
+async function sendFav(text) {
+  closeFavs();
+  try {
+    await keyed('/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, topic: String(state.topic || 0) }) });
+    await fetchMessages();
+  } catch (err) { window.alert('Could not send: ' + err.message); }
+}
+function renderFavs(problem = '') {
+  const box = $('favs'), list = state.favs || [];
+  const small = (text, title, act) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'sm'; b.textContent = text; b.title = title; b.addEventListener('click', act); return b; };
+  const change = next => async () => { try { await saveFavs(next()); renderFavs(); } catch (err) { renderFavs(err.message); } };
+  box.replaceChildren();
+  const pr = document.createElement('div'); pr.className = 'fav';
+  const ask = document.createElement('button'); ask.type = 'button'; ask.className = 'say'; ask.textContent = '🔗 Which pull requests are ready to merge?';
+  ask.title = $('prask').title;
+  ask.addEventListener('click', () => { closeFavs(); askReady(); });
+  pr.appendChild(ask); box.appendChild(pr);
+  for (const [i, text] of list.entries()) {
+    const row = document.createElement('div'); row.className = 'fav';
+    const say = document.createElement('button'); say.type = 'button'; say.className = 'say'; say.textContent = text.split('\n')[0];
+    say.title = text + '\n\nClick to send it now.';
+    say.addEventListener('click', () => sendFav(text));
+    row.append(say,
+      small('✎', 'Put it in the message box, to change it before sending', () => { closeFavs(); const t = $('text'); t.value = text; t.dispatchEvent(new Event('input', { bubbles: true })); t.focus(); }),
+      ...(i ? [small('↑', 'Move it up', change(() => [...list.slice(0, i - 1), text, list[i - 1], ...list.slice(i + 1)]))] : []),
+      small('×', 'Take it off this list', change(() => list.filter(t => t !== text))));
+    box.appendChild(row);
+  }
+  if (!state.favs) { const d = document.createElement('div'); d.className = 'none'; d.textContent = 'Loading…'; box.appendChild(d); }
+  else if (!list.length) { const d = document.createElement('div'); d.className = 'none'; d.textContent = 'Nothing saved yet. Type a message you send often, then "Keep what\'s in the box".'; box.appendChild(d); }
+  const msg = document.createElement('div'); msg.className = 'msg'; msg.textContent = problem; box.appendChild(msg);
+  const foot = document.createElement('div'); foot.className = 'foot';
+  const draft = $('text').value.trim();
+  const keep = document.createElement('button'); keep.type = 'button'; keep.textContent = "⭐ Keep what's in the box";
+  keep.disabled = !state.favs || !draft || list.includes(draft);
+  keep.title = !draft ? 'Type the message first' : list.includes(draft) ? "It's on the list already" : 'Add it to this list';
+  keep.addEventListener('click', change(() => [...list, draft]));
+  const hint = document.createElement('span'); hint.className = 'muted'; hint.textContent = 'Click one to send it now, ✎ to change it first.';
+  foot.append(keep, hint); box.appendChild(foot);
+}
+$('favbtn').addEventListener('click', async () => {
+  if (favsOpen()) return closeFavs();
+  $('favs').classList.remove('hidden'); $('favbtn').setAttribute('aria-pressed', 'true');
+  renderFavs();
+  try { state.favs = (await api('/ui/favourites')).favourites; if (favsOpen()) renderFavs(); }
+  catch (err) { if (favsOpen()) renderFavs(err.message); }
+});
+$('text').addEventListener('input', () => { if (favsOpen()) renderFavs(); });
+document.addEventListener('click', e => { if (favsOpen() && !e.target.closest('#favs, #favbtn')) closeFavs(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && favsOpen()) closeFavs(); });
 $('pradd').addEventListener('submit', async e => {
   e.preventDefault();
   const ref = $('prref').value.trim(); if (!ref) return;
