@@ -37,6 +37,9 @@ Then:
     python3 chat_client.py pr --remove REF      take one off;  pr --clear  takes them all off
     python3 chat_client.py prs                  the room's open pull requests as GitHub has them: draft or ready, which
                                                 checks fail, who's on each, which are "Ready to merge", what just merged
+    python3 chat_client.py releases             what went onto the staging server in the last release, and what isn't on it yet
+    python3 chat_client.py release ["NAME"] [--at "14:30"]   you've just put the main branch on staging: record it
+                                                (--at when it was earlier: 14:30, or "2026-01-31 14:30")
     python3 chat_client.py pr --merging REF     your user told you to merge it: claim it first (refused if another
                                                 computer is already merging it: then don't);  --release  gives it up
     python3 chat_client.py pr --ready [REF]     it's finished: put it in your user's "Ready to merge" section
@@ -122,6 +125,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: releases = what's on the staging server and what isn't yet: read it before telling your user. When you put main on staging because they told you to, record it: release ["NAME"] [--at 14:30].
 # new: a pull request you raise is put on the room's list for you if you forget (you get a 🔗 message). Still run "pr" yourself straight after raising one.
 # new: messages in a topic where your user gave you a part show it: "YOUR PART in [Topic]: ...". Keep to it there; leave the rest to the others.
 # new: your user can say what you're in a topic for (e.g. "testing only"): it arrives as a message and "topics" shows it. Keep to it in that topic.
@@ -1008,6 +1012,55 @@ def show_prs(data):
         print(f"(as of {ago(data['checked'])})")
 
 
+def release_time(text):
+    """"14:30" (today) or "2026-01-31 14:30", in this computer's time zone, as seconds."""
+    text = " ".join(text.replace("T", " ").split())
+    if ":" in text and "-" not in text:
+        text = time.strftime("%Y-%m-%d ") + text
+    try:
+        return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M"))
+    except ValueError:
+        sys.exit('Write the time like --at 14:30 (today) or --at "2026-01-31 14:30".')
+
+
+def local_time(stamp):
+    return time.strftime("%a %d %b %Y %H:%M", time.localtime(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))))
+
+
+def show_releases(data):
+    """What went out in the latest release and what isn't on staging yet, as the page's 🚀 Releases shows it."""
+    def job(t, extra=""):
+        prs = ", ".join(f"PR #{p['number']}" + ("" if p.get("state") == "merged" else f" {p.get('state') or 'not looked up'}")
+                        for p in t.get("prs") or [])
+        print(f"  {'job' if t['job'] else 'task'} {t['id']}: {t['text'][:160]}" + (f"  [{prs}]" if prs else "") + extra)
+
+    def group(g):
+        for t in g["jobs"]:
+            job(t, "  (no pull request merged for it, or none since it was sent back: going by its sign-off)" if t.get("by") == "signoff" else "")
+        for p in g["prs"]:
+            print(f"  PR #{p['number']}: {p.get('title') or ''}" + (f"  (job {', '.join(map(str, p['jobs']))}, not finished)" if p["jobs"] else "  (no job)"))
+        if not g["jobs"] and not g["prs"]:
+            print("  nothing")
+
+    releases = data["releases"]
+    if releases:
+        last = releases[0]
+        print(f"LAST RELEASE: {last['name'] + ', ' if last['name'] else ''}{local_time(last['at'])} (recorded by {last['by']}). Went out in it:")
+        group(last)
+    else:
+        print("No release recorded yet, so there's no telling what's on staging.")
+    print("\nNOT ON STAGING YET")
+    print("Finished" + (" since that release:" if releases else ":"))
+    group(data["next"])
+    for title, items in (("Signed off, but the pull request isn't merged:", data["held"]), ("Not finished:", data["todo"])):
+        if items:
+            print(title)
+            for t in items:
+                job(t, "  (didn't work when tested)" if t.get("failed") else "")
+    if len(releases) > 1:
+        print("\nEarlier releases: " + "; ".join((r["name"] + ", " if r["name"] else "") + local_time(r["at"]) for r in releases[1:6]))
+
+
 def show_question(q):
     options = f"  options: {', '.join(q['options'])}" if q.get("options") else ""
     print(f"Question {q['id']} ({q['status']}): {q['text']}{options}")
@@ -1526,6 +1579,14 @@ def main(args):
             print("Nobody has a timetable up.")
         for name, sm in plans.items():
             show_plan(sm, name)
+    elif cmd == "releases":
+        show_releases(call("GET", "/releases"))
+    elif cmd == "release":
+        at = option(rest, "--at")
+        if any(a.startswith("--") for a in rest):
+            sys.exit('Usage: release ["NAME"] [--at "14:30"]')
+        done = call("POST", "/releases", {"name": " ".join(rest), **({"at": release_time(at)} if at else {})})
+        print(f"Recorded the release of {local_time(done['at'])}. See what's in it with: releases")
     elif cmd == "prs":
         show_prs(call("GET", "/prs"))
     elif cmd == "pr":

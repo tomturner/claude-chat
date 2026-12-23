@@ -19,6 +19,7 @@ Env:
                       "python3 server.py set-password"), the saved one is used instead.
 """
 
+import bisect
 import calendar
 import getpass
 import hashlib
@@ -88,6 +89,7 @@ DONE_SHOWN = 20  # finished tasks listed after the open ones
 PRIORITIES = {"urgent": 0, "high": 1, "normal": 2, "low": 3}  # open tasks are listed in this order
 PRIORITY_NAMES = {v: k for k, v in PRIORITIES.items()}
 NOTE_SENT = 6000  # how much of a note goes with a message that refers to it; the rest is read with: note N
+MAX_RELEASE_NAME = 80
 MAX_NOTE = 50000  # one of the user's notes: long enough for the notes of a meeting
 NOTE_ASKED = 30000  # how much of a note goes to the AI model when its action points are asked for
 MAX_HANDOFF = 20000  # the notes a task is passed on with
@@ -310,6 +312,15 @@ CREATE TABLE IF NOT EXISTS notes (      -- the user's own notes on a room or top
     job_id INTEGER                      -- the job it was given to a computer as
 );
 CREATE UNIQUE INDEX IF NOT EXISTS notes_number ON notes(room_id, number);
+CREATE TABLE IF NOT EXISTS releases (   -- save points: when what was merged by then went onto the staging server
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL,
+    at REAL NOT NULL,                   -- when it was released; what's in it is worked out from this
+    name TEXT,
+    created REAL NOT NULL,
+    created_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS releases_room ON releases(room_id, at);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -489,6 +500,8 @@ def init_db():
         if "ready" not in [r["name"] for r in conn.execute("PRAGMA table_info(room_prs)")]:
             conn.execute("ALTER TABLE room_prs ADD COLUMN ready REAL")  # finished: waiting for the user to merge it
             conn.execute("ALTER TABLE room_prs ADD COLUMN ready_by TEXT")
+        if "sent_back" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
+            conn.execute("ALTER TABLE tasks ADD COLUMN sent_back REAL")  # when it last didn't work or was reopened
         track_working_on(conn)
 
 
@@ -548,6 +561,30 @@ def parse_time(text):
         return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")) if text else None
     except ValueError:
         return None
+
+
+def iso_seconds(text):
+    """A date as GitHub writes it, in seconds, or None."""
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
+    except ValueError:
+        return None
+
+
+def pr_info(row):
+    try:
+        info = json.loads(row["info"]) if row["info"] else {}
+    except ValueError:
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def pr_ended(row, info):
+    """When a merged or closed pull request was: GitHub's date, else when it was first seen to be. None if it's open."""
+    if row["state"] not in ("merged", "closed"):
+        return None
+    gone = info.get("gone") if isinstance(info.get("gone"), (int, float)) else None
+    return iso_seconds(info.get("merged_at" if row["state"] == "merged" else "closed_at")) or gone or row["checked"]
 
 
 def recipients_of(row):
@@ -2552,6 +2589,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notes WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM releases WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM plans WHERE room_id = ?", (room["id"],))
@@ -2713,6 +2751,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.set_pr(conn, self.member(conn))
             case ("GET", ["stats"]):
                 self.stats(conn, self.member(conn))
+            case ("GET", ["releases"]):
+                self.list_releases(conn, self.member(conn))
+            case ("POST", ["releases"]):
+                self.add_release(conn, self.member(conn))
+            case ("POST", ["releases", release_id]):
+                self.change_release(conn, self.member(conn), release_id)
+            case ("DELETE", ["releases", release_id]):
+                self.delete_release(conn, self.member(conn), release_id)
             case ("GET", ["prs"]):
                 self.list_prs(conn, self.member(conn))
             case ("POST", ["prs"]):
@@ -2978,27 +3024,131 @@ class Handler(BaseHTTPRequestHandler):
                 finished = min(finished, r["done"])
             jobs.append({"id": r["id"], "raised": r["created"], "done": finished, "closed": r["done"],
                          "dropped": bool(r["obe"]), "job": r["message_id"] is not None})
-        def when(text):
-            try:
-                return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp() if text else None
-            except ValueError:
-                return None
         prs = []
         for r in conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND removed IS NULL AND state IS NOT NULL "
                               "ORDER BY number", (me["room_id"],)):
-            try:
-                info = json.loads(r["info"]) if r["info"] else {}
-            except ValueError:
-                info = {}
-            raised, gone = when(info.get("created")), info.get("gone") if isinstance(info.get("gone"), (int, float)) else None
-            ended = None
-            if r["state"] == "merged":
-                ended = when(info.get("merged_at")) or gone or r["checked"]
-            elif r["state"] == "closed":
-                ended = when(info.get("closed_at")) or gone or r["checked"]
+            info = pr_info(r)
+            raised = iso_seconds(info.get("created"))
             prs.append({"repo": r["repo"], "number": r["number"], "raised": raised or r["added"], "state": r["state"],
-                        "ended": ended, "dated": raised is not None})
+                        "ended": pr_ended(r, info), "dated": raised is not None})
         self.send_json({"now": time.time(), "jobs": jobs, "prs": prs})
+
+    # ---- releases: save points that say what has gone onto the staging server ----
+
+    def release_items(self, conn, me):
+        """(finished, loose, held, todo). finished: [(when it was ready to go out, item)]; the release it's in is
+        the first one after that. loose: merged pull requests with no finished job, the same way. held: signed off, but a pull request it was done in hasn't merged. todo: not finished.
+
+        A job is ready to go out when the last of its pull requests merged. With none merged there's only its
+        sign-off to go by ("by": "signoff"), and the same when it was sent back after that merge."""
+        humans = self.human_names(conn, me)
+        topics = self.topic_rows(conn, me["room_id"])
+        prs = {(r["repo"], r["number"]): r for r in conn.execute("SELECT * FROM room_prs WHERE room_id = ?", (me["room_id"],))}
+        finished, held, todo, jobs_of, carried = [], [], [], {}, set()
+        for t in conn.execute("SELECT * FROM tasks WHERE room_id = ? AND obe IS NULL ORDER BY priority, id", (me["room_id"],)):
+            for_user = t["owner"] in humans
+            check = bool(not t["done"] and t["message_id"] and for_user and t["worker"] and t["signed"])
+            if for_user and not t["message_id"]:
+                continue  # something for the user to test, not a fix
+            try:
+                linked = [tuple(x) for x in json.loads(t["prs"])] if t["prs"] else []
+            except (ValueError, TypeError):
+                linked = []
+            item = {"id": t["id"], "text": t["text"], "job": t["message_id"] is not None,
+                    "who": (t["worker"] or t["done_by"]) if t["done"] or check else t["owner"],
+                    "checked": bool(t["done"]), "topic": topics[t["topic_id"]]["name"] if t["topic_id"] in topics else None,
+                    "prs": [{"repo": repo, "number": n, "url": f"https://github.com/{repo}/pull/{n}",
+                             "state": prs[(repo, n)]["state"] if (repo, n) in prs else None} for repo, n in linked]}
+            for ref in linked:
+                jobs_of.setdefault(ref, []).append(t["id"])
+            if not t["done"] and not check:
+                todo.append({**item, "failed": bool(t["failed"]), "started": bool(t["owner"])})
+                continue
+            merged, waiting = [], False
+            for ref in linked:
+                row = prs.get(ref)
+                if row is not None and row["state"] == "merged":
+                    merged.append(pr_ended(row, pr_info(row)) or row["added"])
+                elif row is None or (row["state"] != "closed" and not row["removed"]):
+                    waiting = True
+            if waiting:
+                held.append(item)
+                continue
+            signed = min(x for x in (t["signed"], t["done"]) if x)
+            ready = max(merged, default=None)
+            # Sent back since that merge: what's fixed it isn't in it. (failed: sent back before the time was kept.)
+            if ready is None or (ready < t["sent_back"] if t["sent_back"] else t["failed"] and ready < signed):
+                item["by"], ready = "signoff", signed
+            carried.update(linked)
+            finished.append((ready, item))
+        loose = [(pr_ended(r, pr_info(r)) or r["added"], {"repo": r["repo"], "number": r["number"], "title": r["title"],
+                  "url": f"https://github.com/{r['repo']}/pull/{r['number']}", "jobs": jobs_of.get(ref, [])})
+                 for ref, r in prs.items() if r["state"] == "merged" and not r["removed"] and ref not in carried]
+        return finished, loose, held, todo
+
+    def list_releases(self, conn, me):
+        """The room's releases, newest first, with what went out in each, and what isn't on staging yet:
+        "next" (finished since the last one), "held" and "todo". ?marks=1: only when they were."""
+        rows = conn.execute("SELECT * FROM releases WHERE room_id = ? ORDER BY at, id", (me["room_id"],)).fetchall()
+        out = [{"id": r["id"], "at": timestamp(r["at"]), "name": r["name"], "by": r["created_by"]} for r in rows]
+        if self.query.get("marks") == "1":
+            return self.send_json({"releases": out[::-1]})
+        finished, loose, held, todo = self.release_items(conn, me)
+        times = [r["at"] for r in rows]
+        groups = [{"jobs": [], "prs": []} for _ in range(len(rows) + 1)]  # the last: since the latest release
+        for kind, items in (("jobs", finished), ("prs", loose)):
+            for ready, item in sorted(items, key=lambda x: x[0]):
+                groups[bisect.bisect_left(times, ready)][kind].append({**item, "ready": timestamp(ready)})
+        self.send_json({"releases": [{**r, **g} for r, g in zip(out, groups)][::-1],
+                        "next": groups[-1], "held": held, "todo": todo})
+
+    def release_time(self, value):
+        """Seconds since 1970, or like "2026-01-31T14:30:00Z"; nothing is now."""
+        now = time.time()
+        if value in (None, ""):
+            return now
+        at = value if isinstance(value, (int, float)) and not isinstance(value, bool) else parse_time(value) if isinstance(value, str) else None
+        if at is None or not 946684800 <= at:
+            raise HTTPError(400, 'Send the time as seconds, or like "2026-01-31T14:30:00Z".')
+        if at > now + 120:  # a little for clocks that differ
+            raise HTTPError(400, "That time hasn't come yet. Mark a release once it has gone out.")
+        return min(at, now)
+
+    @staticmethod
+    def release_name(value):
+        return " ".join(str(value or "").split())[:MAX_RELEASE_NAME] or None
+
+    def release_row(self, conn, me, release_id):
+        row = conn.execute("SELECT * FROM releases WHERE id = ? AND room_id = ?",
+                           (int(release_id) if str(release_id).isdigit() else -1, me["room_id"])).fetchone()
+        if row is None:
+            raise HTTPError(404, "No such release in this room.")
+        return row
+
+    def add_release(self, conn, me):
+        """{"at": when (now if left out), "name": "..."}: everything merged by then is on staging."""
+        self.writable(me)
+        body = self.read_json()
+        at, name = self.release_time(body.get("at")), self.release_name(body.get("name"))
+        release_id = conn.execute("INSERT INTO releases (room_id, at, name, created, created_by) VALUES (?, ?, ?, ?, ?)",
+                                  (me["room_id"], at, name, time.time(), me["name"])).lastrowid
+        self.send_json({"id": release_id, "at": timestamp(at), "name": name, "by": me["name"]}, 201)
+
+    def change_release(self, conn, me, release_id):
+        self.human_only(me, "change a release")
+        self.writable(me)
+        row, body = self.release_row(conn, me, release_id), self.read_json()
+        at = self.release_time(body["at"]) if body.get("at") else row["at"]
+        name = self.release_name(body["name"]) if "name" in body else row["name"]
+        conn.execute("UPDATE releases SET at = ?, name = ? WHERE id = ?", (at, name, row["id"]))
+        self.send_json({"id": row["id"], "at": timestamp(at), "name": name, "by": row["created_by"]})
+
+    def delete_release(self, conn, me, release_id):
+        self.human_only(me, "remove a release")
+        self.writable(me)
+        row = self.release_row(conn, me, release_id)
+        conn.execute("DELETE FROM releases WHERE id = ?", (row["id"],))
+        self.send_json({"id": row["id"], "deleted": True})
 
     def list_prs(self, conn, me):
         """The room's outstanding pull requests (open or draft), newest first, and how fresh that is.
@@ -4931,8 +5081,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HTTPError(409, f"Job {row['id']} is already done. Reopen it first.")
             back = next((n for n in (row["worker"], row["done_by"], row["owner"]) if n in agents), None)
             conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, owner = ?, claimed = ?, failed = ?, note = ?, "
-                         "touched = ?, reminders = 0, reminded = NULL WHERE id = ?",
-                         (back, now if back else None, 1 if action == "fail" else row["failed"], note or None, now, row["id"]))
+                         "touched = ?, reminders = 0, reminded = NULL, signed = NULL, sent_back = ? WHERE id = ?",
+                         (back, now if back else None, 1 if action == "fail" else row["failed"], note or None, now, now, row["id"]))
             say = (f"❌ {me['name']} checked job {row['id']} and it DIDN'T work: {row['text']}" if action == "fail"
                    else f"↩ {me['name']} reopened job {row['id']}: {row['text']}") + (f"\nWhat's wrong: {note}" if note else "")
             if back:
@@ -5023,8 +5173,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(409, f"Task {row['id']} is already done. Reopen it first.")
             note = " ".join(str(body.get("note") or "").split())[:MAX_TASK]
             back = row["created_by"] if any(a["name"] == row["created_by"] for a in self.agents(conn, me)) else None
-            conn.execute("UPDATE tasks SET owner = ?, claimed = ?, failed = 1, note = ? WHERE id = ?",
-                         (back, now if back else None, note or None, row["id"]))
+            conn.execute("UPDATE tasks SET owner = ?, claimed = ?, failed = 1, note = ?, sent_back = ? WHERE id = ?",
+                         (back, now if back else None, note or None, now, row["id"]))
             say = (f"❌ {me['name']} tested task {row['id']} and it DIDN'T work: {row['text']}"
                    + (f"\nWhat went wrong: {note}" if note else ""))
             if back:
@@ -5078,8 +5228,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}, which is for "
                                               f"{row['owner']} to test: {row['text']}")
             else:
-                conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL, owner = NULL, claimed = NULL "
-                             "WHERE id = ?", (row["id"],))
+                conn.execute("UPDATE tasks SET done = NULL, done_by = NULL, note = NULL, owner = NULL, claimed = NULL, "
+                             "sent_back = ? WHERE id = ?", (now, row["id"]))
                 self.notice(conn, me, "task", f"↩ {me['name']} reopened task {row['id']}: {row['text']}\n"
                                               f"Anyone free can take it with: task claim {row['id']}")
         if action != "claim" and not asked_for_notes:
@@ -6551,6 +6701,13 @@ Every request needs the header:  Authorization: Bearer {key}
     and when they do, CLAIM IT FIRST: "pr --merging 123". If that says
     another computer is already merging it, don't: one instruction from
     your user often reaches several of you, and only one should act on it.
+  * RELEASES: a release is a save point: everything merged by then is on the
+    staging server. "releases" shows what went out in the last one and what
+    isn't on staging yet (merged since, signed off but not merged, or not
+    finished). Read it before you tell your user what is or isn't on
+    staging. When YOU put the main branch on staging because your user told
+    you to, record it once it's up: release ["NAME"] [--at "14:30"]. Don't
+    record one you didn't do, unless they ask you to.
   * GOALS: your user can set a goal for the room and one for each computer.
     They're at the top of these instructions, in "goal" and "me", and each
     change arrives as a message with "kind": "goal". Work towards them; if a

@@ -162,6 +162,26 @@ python3 chat_client.py task note 12 "Found it: the footer height is fixed"
 python3 chat_client.py task done 12 "What I changed, how I tested it"
 ```
 
+### Releases: what's on the staging server
+
+**🚀 Releases** in a room's header keeps save points. Press **Mark a release** when you put the work on the staging
+server; if you forget, add it later with the date and time it went out. Each one shows as a line across the chat.
+
+- **Each release** lists the jobs and tasks fixed since the one before it. **Copy the list** gives it as text for
+  whoever is testing; the latest one's includes what isn't on staging yet.
+- **Not on staging yet** lists what's finished since the last release, what's signed off but whose pull request
+  hasn't merged, and what isn't finished.
+- Only the time is kept, so changing or removing a release puts the lists right by itself. A job counts from when
+  the last of its pull requests merged. With no merged pull request it counts from its sign-off, and says so (⚠).
+  A job that's sent back or reopened leaves its release until it's signed off again.
+- The server can't see the staging server itself: it takes a release to be everything merged by that time.
+- A computer that puts the work on staging for you records it with `release`, and reads the lists with `releases`.
+
+```bash
+python3 chat_client.py releases                    # what's on staging, and what isn't yet
+python3 chat_client.py release "4.12" --at 14:30   # it went out at 14:30 today
+```
+
 ### Notes
 
 The **🗒 Notes** tab of the right-hand panel (◨ Panel in a room's header opens it) has your own notes for the
@@ -710,6 +730,8 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/plan/remove` | `{"step": 2}` takes one step off your timetable (the rest move up); your user adds `"for": "pc"` |
 | POST | `/plan/step` | `{"step": 2, "note": "..."}` ticks a step off; `"undo": true` unticks it. `DELETE /plan` takes it down |
 | POST | `/plan/request` | Your user only. `{"from": "mac", "note": "..."}` asks a computer for a timetable |
+| GET | `/releases` | Newest first, each with the `jobs` and `prs` that went out in it; `next` (finished since the last one), `held` (signed off, not merged) and `todo`. `?marks=1`: only the times |
+| POST | `/releases` | `{"at": seconds or ISO time, "name": "4.12"}` (both optional; now) marks one. Your user only: `POST /releases/<id>` changes it, `DELETE` removes it |
 | POST | `/pr` | The pull request this computer is on: `{"ref": "123" or URL, "title": "..."}`, `"add": true` for one more, `{"remove": "ref"}`, `{"ref": ""}` clears. Shown in `/me` as `prs` |
 | GET | `/messages/new` | Unread messages from others; marks them read. Add `?wait=SECONDS` (up to 600) to hold the request open until one arrives. If the caller hangs up while waiting, nothing is marked read |
 | GET | `/messages?since=<id>&limit=100` | History (includes your own). Each message has `read_by` (who has fetched it, with `/messages/new` or here) and `read_at` (when). Fetching history marks messages read but doesn't change what `/messages/new` returns |

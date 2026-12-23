@@ -615,6 +615,28 @@
   #topicbar .topic .n { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
   #topicbar .add, #topicbar .more { border-style: dashed; color: var(--muted); }
   .msg.offtopic { display: none; }
+  /* a release: a line across the chat at the moment it went out */
+  #messages .relmark { display: block; width: 100%; text-align: center; font: inherit; font-size: 12px; font-weight: 600; color: var(--accent); background: none; border: none; border-top: 2px solid var(--accent); border-radius: 0; margin: 12px 0 6px; padding: 3px 0 0; cursor: pointer; }
+  #messages .relmark:hover { text-decoration: underline; }
+  #relbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(820px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+  #relbox::backdrop { background: rgba(0,0,0,.5); }
+  #relbox h2 { margin: 0 0 4px; font-size: 18px; }
+  #relform { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 14px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  #relform label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); flex: 1 1 190px; min-width: 0; }
+  #relform input { width: 100%; min-width: 0; }
+  #relmsg { color: var(--accent); font-size: 13px; min-height: 18px; }
+  #relbody details { border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; padding: 0 12px; }
+  #relbody details[open] { padding-bottom: 10px; }
+  #relbody summary { cursor: pointer; padding: 10px 0; font-weight: 600; overflow-wrap: anywhere; }
+  #relbody summary .muted { font-weight: normal; font-size: 12px; }
+  #relbody .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  #relbody .acts button { font-size: 12px; padding: 3px 9px; }
+  #relbody h4 { margin: 10px 0 2px; font-size: 13px; }
+  #relbody .it { padding: 5px 0; border-top: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
+  #relbody .it a { color: var(--accent); text-decoration: none; }
+  #relbody .it a:hover { text-decoration: underline; }
+  #relbody .it .sub, #relbody .none { font-size: 12px; color: var(--muted); }
+  #relbox .bar { display: flex; justify-content: flex-end; margin-top: 14px; }
   #topicempty { color: var(--muted); text-align: center; padding: 30px 10px; font-size: 14px; }
   #topicbox { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); padding: 20px; width: min(520px, calc(100vw - 32px)); }
   #topicbox::backdrop { background: rgba(0,0,0,.5); }
@@ -1083,6 +1105,7 @@
         <button type="button" id="addpc" class="hidden" title="Get a prompt to paste into another computer's Claude so it joins this room">+ Add computer</button>
         <button type="button" id="progbtn" class="hidden" title="Progress bars the computers keep up to date">📊 Progress</button>
         <button type="button" id="prsbtn" class="hidden" title="The room's open pull requests: draft or ready, checks, review and conflicts. The computers keep it up to date.">🔀 PRs<span class="n"></span></button>
+        <button type="button" id="relbtn" class="hidden" title="Releases: mark when you put the work on the staging server, and see which jobs went out in each one and which aren't on it yet">🚀 Releases</button>
         <button type="button" id="statsbtn" class="hidden" title="Statistics: jobs and pull requests raised against done, by day or week">📊 Stats</button>
         <button type="button" id="docsbtn" class="hidden" title="Read the documents shared in this room (markdown, HTML, text), with every version">📄 Docs</button>
         <button type="button" id="roomsettings" class="hidden" title="Background colour, goal, rename, remove computers, new invite code, archive or delete">⚙ Room</button>
@@ -1347,6 +1370,19 @@
     <div id="stattip" class="hidden"></div>
     <div class="bar"><button type="button" id="stattable">Show as a table</button><button value="close">Close</button></div>
   </form>
+</dialog>
+<dialog id="relbox">
+  <h2>🚀 Releases</h2>
+  <div class="muted">Mark each release to the staging server here. The jobs in it are worked out from when their pull requests merged, so if you forget, add it later with the time it went out.</div>
+  <form id="relform">
+    <label>When it went out (empty means now)<input type="datetime-local" id="relat"></label>
+    <label>Name (optional)<input id="relname" maxlength="80" autocomplete="off" placeholder="e.g. 4.12"></label>
+    <button type="submit" class="primary" id="relsave">Mark a release</button>
+    <button type="button" id="relcancel" class="hidden">Cancel</button>
+  </form>
+  <div id="relmsg" role="status"></div>
+  <div id="relbody"></div>
+  <div class="bar"><button type="button" id="relclose">Close</button></div>
 </dialog>
 <dialog id="ghbox">
   <form method="dialog">
@@ -1719,7 +1755,7 @@ function closeRoom() {
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
   $('archivedbar').classList.add('hidden');
   $('docsbtn').classList.add('hidden'); closeDoc();
-  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden'); $('statsbtn').classList.add('hidden'); $('jobsbtn').classList.add('hidden'); hideJobsPage();
+  $('prsbtn').classList.add('hidden'); state.prs = null; renderPrs(); $('waitbtn').classList.add('hidden'); $('relbtn').classList.add('hidden'); state.releases = []; if ($('relbox').open) $('relbox').close(); $('statsbtn').classList.add('hidden'); $('jobsbtn').classList.add('hidden'); hideJobsPage();
   $('messages').innerHTML = '<div id="empty">Pick a room on the left.</div>';
   $('asks').innerHTML = ''; state.msgs.clear(); state.els.clear(); state.load = null; state.older = null;
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
@@ -1751,6 +1787,8 @@ async function openRoom(id) {
   state.me = null; state.members = []; renderRoomExtras(); renderProgress();
   $('roomsettings').classList.remove('hidden'); $('docsbtn').classList.remove('hidden');
   $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {}); $('statsbtn').classList.remove('hidden');
+  if ($('relbox').open) $('relbox').close();
+  $('relbtn').classList.remove('hidden'); state.releases = []; refreshReleases().catch(() => {});
   $('notesbtn').classList.remove('hidden'); state.notes = []; noteUi.open.clear(); noteUi.editing = 0; $('notetext').value = ''; renderNotes(); refreshNotes().catch(() => {});
   $('jobsbtn').classList.remove('hidden'); hideJobsPage(); jobsPg.list = null; jobsPg.topic = ''; jobsPg.who = '';
   closeDoc();
@@ -3334,7 +3372,7 @@ async function loadMessages() {
     box.scrollTop = box.scrollHeight;
     load.done = true;  // what's new from here on comes with fetchMessages
     keyed('/messages/new').catch(() => {});  // mark read, so the agents see read receipts
-    topicEmpty(); markTopicSeen(); paintAsks();
+    topicEmpty(); markTopicSeen(); paintAsks(); paintReleases();
     state.older = d.more ? loadOlder(load, d.oldest) : Promise.resolve();
   } finally {
     if (live()) load.done = true;
@@ -3359,7 +3397,7 @@ async function loadOlder(load, before) {
     await new Promise(r => setTimeout(r));  // let the page draw and take clicks between batches
   }
   if (state.load !== load) return;
-  topicEmpty(); paintAsks(); renderAsks(); renderCatchup();  // they count or point at messages that have only now arrived
+  topicEmpty(); paintAsks(); renderAsks(); renderCatchup(); paintReleases();  // they count or point at messages that have only now arrived
 }
 
 async function fetchMessages() {
@@ -4989,7 +5027,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); await refreshReleases(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
   } catch (e) { console.warn(e); }
 }
 
@@ -5327,6 +5365,184 @@ $('ghtoken').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preve
 $('ghremove').addEventListener('click', async () => {
   try { showGithubKey(await api('/ui/github', { method: 'DELETE' })); $('ghmsg').className = 'ok'; $('ghmsg').textContent = 'Removed from this server. Delete the token on GitHub too if you no longer need it.'; refreshPrs().catch(() => {}); }
   catch (err) { $('ghmsg').textContent = err.message; }
+});
+
+// ---- releases: save points that say what has gone onto the staging server ----
+// Only the time of each is kept. The server works out what was in it from when the pull requests merged, so one
+// can be added late, moved or removed and the lists put themselves right.
+const relUi = { data: null, editing: null, open: new Set(), room: null };
+const relTitle = r => (r.name ? r.name + ' · ' : '') + new Date(r.at).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+async function refreshReleases() {
+  const room = state.room;
+  if (!room || !state.key) return;
+  const { releases } = await keyed('/releases?marks=1');
+  if (room !== state.room) return;
+  const changed = JSON.stringify(releases) !== JSON.stringify(state.releases);
+  state.releases = releases;
+  if (changed) paintReleases();
+  if ($('relbox').open) await loadReleases();
+}
+// The line across the chat at each release, in every topic: above the first message sent after it.
+function paintReleases() {
+  const box = $('messages'), fromBottom = box.scrollHeight - box.scrollTop, end = fromBottom - box.clientHeight < 80, top = box.scrollTop;
+  const before = box.scrollHeight;
+  box.querySelectorAll('.relmark').forEach(d => d.remove());
+  const marks = [...(state.releases || [])].reverse();  // oldest first
+  const els = marks.length ? [...box.querySelectorAll('.msg:not(.offtopic)')] : [];
+  if (els.length) {
+    let i = 0;
+    const time = el => new Date(state.msgs.get(Number(el.dataset.id)).time).getTime();
+    for (const r of marks) {
+      const at = new Date(r.at).getTime();
+      while (i < els.length && time(els[i]) <= at) i++;
+      if (!i) continue;  // from before anything here (or older messages are still loading: it's drawn again after them)
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'relmark';
+      b.textContent = `🚀 Released · ${relTitle(r)}`; b.title = 'See what went out in it';
+      b.addEventListener('click', () => { relUi.open.add(r.id); openReleases(r.id); });
+      if (i < els.length) els[i].before(b); else box.appendChild(b);
+    }
+  }
+  if (end) box.scrollTop = box.scrollHeight;
+  else if (box.scrollHeight !== before) box.scrollTop = top;
+}
+
+async function loadReleases() {
+  const room = state.room, data = await keyed('/releases');
+  if (room !== state.room) return;
+  const same = JSON.stringify(data) === JSON.stringify(relUi.data);
+  relUi.data = data;
+  if (!same) renderReleases();
+}
+async function openReleases(id) {
+  if (relUi.room !== state.room.id) { relUi.room = state.room.id; relUi.open.clear(); relUi.open.add('next'); if (id) relUi.open.add(id); }
+  relUi.data = null; relEdit(null);
+  $('relbody').textContent = 'Loading…'; $('relbox').showModal();
+  try {
+    const first = !id && relUi.open.size === 1;
+    await loadReleases();
+    if (first && relUi.data?.releases.length) { relUi.open.add(relUi.data.releases[0].id); renderReleases(); }
+    if (id) $('relbody').querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: 'start' });
+  } catch (err) { $('relbody').textContent = ''; $('relmsg').textContent = err.message; }
+}
+// The form at the top marks a new release, or changes one (r).
+function relEdit(r) {
+  relUi.editing = r;
+  const d = r && new Date(r.at), two = n => String(n).padStart(2, '0');
+  $('relat').value = relUi.was = r ? `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}` : '';
+  $('relname').value = r ? r.name || '' : '';
+  $('relsave').textContent = r ? 'Save the change' : 'Mark a release';
+  $('relcancel').classList.toggle('hidden', !r); $('relmsg').textContent = '';
+  $('relform').classList.toggle('hidden', !!state.room?.archived);
+}
+
+const relPrs = t => (t.prs || []).map(p => `#${p.number}` + (p.state === 'merged' ? '' : ` (${p.state || 'not looked up'})`)).join(', ');
+const relWhat = t => `${t.job ? 'Job' : 'Task'} ${t.id}`;
+const relLine = s => { const x = String(s || '').replace(/\s+/g, ' ').trim(); return x.length > 160 ? x.slice(0, 159) + '…' : x; };
+// The lists as text, to paste into an email or a chat for the people testing.
+function relText(g) {
+  return [...g.jobs.map(t => `- ${relWhat(t)}: ${relLine(t.text)}` + (t.prs.length ? ` [PR ${relPrs(t)}]` : '')),
+    ...g.prs.map(p => `- PR #${p.number}: ${relLine(p.title)}` + (p.jobs.length ? ` (part of job ${p.jobs.join(', ')}, which isn't finished)` : ''))];
+}
+function relMissing(d) {
+  const part = (name, lines) => lines.length ? [name, ...lines, ''] : [];
+  const list = ts => ts.map(t => `- ${relWhat(t)}: ${relLine(t.text)}` + (t.prs.length ? ` [PR ${relPrs(t)}]` : '') + (t.failed ? " (didn't work when tested)" : ''));
+  return [...part('Finished, going out in the next release:', relText(d.next)), ...part("Signed off, but the pull request isn't merged:", list(d.held)), ...part('Not finished:', list(d.todo))];
+}
+
+function renderReleases() {
+  const d = relUi.data, box = $('relbody'), live = !state.room?.archived;
+  if (!d) return;
+  const scroll = $('relbox').scrollTop;
+  box.replaceChildren();
+  const section = (id, title, note) => {
+    const el = document.createElement('details'); el.dataset.id = id; el.open = relUi.open.has(id);
+    el.addEventListener('toggle', () => { if (!el.isConnected) return; if (el.open) relUi.open.add(id); else relUi.open.delete(id); });
+    const sm = statEl('summary', '', title + ' '); sm.appendChild(statEl('span', 'muted', note));
+    const acts = statEl('div', 'acts'); el.append(sm, acts); box.appendChild(el);
+    const button = (text, tip, fn) => { const b = statEl('button', '', text); b.type = 'button'; b.title = tip; b.addEventListener('click', () => fn(b)); acts.appendChild(b); };
+    return { el, button };
+  };
+  const copy = lines => async b => { await copyText(lines().join('\n').trim() + '\n'); b.textContent = 'Copied ✓'; setTimeout(() => { b.textContent = 'Copy the list'; }, 1500); };
+  const jobs = (el, title, items) => {
+    if (!items.length) return;
+    if (title) el.appendChild(statEl('h4', '', `${title} · ${items.length}`));
+    for (const t of items) {
+      const it = statEl('div', 'it'), a = statEl('a', '', `${relWhat(t)}`); a.href = '#'; a.title = 'Everything about it';
+      a.addEventListener('click', e => { e.preventDefault(); $('relbox').close(); openJob(t.id); });
+      it.append(a, ' ' + relLine(t.text));
+      const sub = statEl('div', 'sub'), bits = [];
+      if (t.failed) bits.push("❌ didn't work when tested");
+      else if (t.checked) bits.push('✅ checked');
+      else if (t.checked === false && !('started' in t)) bits.push('🧪 signed off, not checked yet');
+      else if (!t.started) bits.push('not started');
+      if (t.who) bits.push(t.who === state.user ? 'you' : t.who);
+      if (t.topic) bits.push('# ' + t.topic);
+      if (t.by === 'signoff') bits.push(`⚠ no pull request merged${t.prs.some(p => p.state === 'merged') ? ' since it was sent back' : ''}, so going by when it was signed off`);
+      sub.textContent = bits.join(' · ');
+      for (const p of t.prs) {
+        sub.append(' · ');
+        const l = statEl('a', '', `#${p.number} ${p.state || 'not looked up'}`); l.href = p.url; l.target = '_blank'; l.rel = 'noopener'; sub.appendChild(l);
+      }
+      it.appendChild(sub); el.appendChild(it);
+    }
+  };
+  const loose = (el, prs) => {
+    if (!prs.length) return;
+    el.appendChild(statEl('h4', '', `Merged pull requests without a finished job · ${prs.length}`));
+    for (const p of prs) {
+      const it = statEl('div', 'it'), a = statEl('a', '', `#${p.number}`); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
+      it.append(a, ' ' + relLine(p.title));
+      if (p.jobs.length) it.appendChild(statEl('div', 'sub', `part of job ${p.jobs.join(', ')}, which isn't finished`));
+      el.appendChild(it);
+    }
+  };
+  const tally = g => [`${g.jobs.length} job${g.jobs.length === 1 ? '' : 's'}`, g.prs.length && `${g.prs.length} other pull request${g.prs.length === 1 ? '' : 's'}`].filter(Boolean).join(', ');
+  const last = d.releases[0];
+
+  const n = section('next', 'Not on staging yet', `${d.next.jobs.length + d.held.length} finished, ${d.todo.length} still to do`);
+  n.button('Copy the list', 'Copy it as text, to send to whoever is testing', copy(() => ['Not on the staging server yet', '', ...relMissing(d)]));
+  if (last || d.next.jobs.length) n.el.appendChild(statEl('h4', '', (last ? 'Finished since the last release' : 'Finished') + ` · ${d.next.jobs.length}`));
+  jobs(n.el, '', d.next.jobs);
+  if (last && !d.next.jobs.length) n.el.appendChild(statEl('div', 'none', 'Nothing yet.'));
+  loose(n.el, d.next.prs);
+  jobs(n.el, "Signed off, but the pull request isn't merged", d.held);
+  jobs(n.el, 'Not finished', d.todo);
+
+  if (!last) box.appendChild(statEl('div', 'none', 'No release marked yet. The first one takes in everything finished before it, so add your previous release too, with its time, to see only what came after that one.'));
+  d.releases.forEach((r, i) => {
+    const prev = d.releases[i + 1], s = section(r.id, '🚀 ' + relTitle(r), `${tally(r)}${i ? '' : ' · the latest'}`);
+    s.button('Copy the list', 'Copy it as text, to send to whoever is testing' + (i ? '' : ", with what isn't on staging yet"), copy(() => [
+      `Released to staging: ${relTitle(r)}`, prev ? `Fixed since the release before it (${relTitle(prev)}):` : 'Fixed:', '',
+      ...(r.jobs.length || r.prs.length ? relText(r) : ['- nothing']),
+      ...(!i && relMissing(d).length ? ['', 'NOT ON STAGING YET', '', ...relMissing(d)] : [])]));
+    if (live) {
+      s.button('Change', 'Change its time or name', () => { relEdit(r); $('relbox').scrollTop = 0; $('relat').focus(); });
+      s.button('Remove', "Take this save point off. What was in it moves to the next release, or back to 'Not on staging yet'.", async b => {
+        if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Remove it?'; return; }
+        try { await keyed('/releases/' + r.id, { method: 'DELETE' }); if (relUi.editing?.id === r.id) relEdit(null); await refreshReleases(); }
+        catch (err) { $('relmsg').textContent = err.message; }
+      });
+    }
+    s.el.appendChild(statEl('div', 'none', `Marked by ${r.by === state.user ? 'you' : r.by}. ` + (prev ? `Fixed since ${relTitle(prev)}:` : 'The first release: everything finished before it.')));
+    jobs(s.el, '', r.jobs); loose(s.el, r.prs);
+    if (!r.jobs.length && !r.prs.length) s.el.appendChild(statEl('div', 'none', 'Nothing was finished between the two.'));
+  });
+  $('relbox').scrollTop = scroll;
+}
+$('relbtn').addEventListener('click', () => openReleases());
+$('relclose').addEventListener('click', () => $('relbox').close());
+$('relcancel').addEventListener('click', () => relEdit(null));
+$('relform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = relUi.editing, at = $('relat').value, body = { name: $('relname').value.trim() };
+  if (at && at !== relUi.was) body.at = new Date(at).getTime() / 1000;  // left alone: keep it to the second
+  $('relsave').disabled = true;
+  try {
+    const saved = await postJson('/releases' + (r ? '/' + r.id : ''), body);
+    relUi.open.add(saved.id); relEdit(null); await refreshReleases();
+  } catch (err) { $('relmsg').textContent = err.message; }
+  finally { $('relsave').disabled = false; }
 });
 
 // ---- statistics: raised against done, for jobs and for pull requests ----
@@ -6522,7 +6738,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); renderProgress(); renderTasks(); renderNotes(); renderAsks();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); paintReleases(); renderProgress(); renderTasks(); renderNotes(); renderAsks();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }
