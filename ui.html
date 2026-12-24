@@ -1316,9 +1316,11 @@
     <div id="fwdquote"></div>
     <label for="fwdroom">To room</label>
     <select id="fwdroom"></select>
+    <label for="fwdtopic">Topic</label>
+    <select id="fwdtopic"></select>
     <div class="label">To</div>
     <div id="fwdto"></div>
-    <div class="muted">Tick nobody to send it to everyone in that room.</div>
+    <div class="muted">Tick nobody to send it to everyone there.</div>
     <label for="fwdnote">Add a note (optional)</label>
     <textarea id="fwdnote" rows="2" placeholder="e.g. Can you look at this one?"></textarea>
     <div id="fwdmsg"></div>
@@ -7018,27 +7020,40 @@ function openForward(m) {
   const other = state.rooms.find(r => !r.archived && r.id !== state.room?.id);
   sel.value = other ? other.id : state.room?.id || '';
   $('fwdnote').value = ''; $('fwdmsg').textContent = ''; $('fwdsend').disabled = false;
-  renderForwardTo();
+  renderForwardTopics();
   box.showModal();
   $('fwdnote').focus();
 }
 
+// The chosen room's topics (not archived ones: nothing can be sent there).
+function renderForwardTopics() {
+  const room = state.rooms.find(r => r.id === $('fwdroom').value), sel = $('fwdtopic');
+  sel.replaceChildren(new Option('General', '0'));
+  for (const t of (room?.topics || []).filter(t => t.id && !t.closed)) sel.add(new Option('# ' + t.name, t.id));
+  sel.disabled = sel.options.length < 2;
+  renderForwardTo();
+}
+function forwardTopic() {
+  return (state.rooms.find(r => r.id === $('fwdroom').value)?.topics || []).find(t => t.id && t.id === Number($('fwdtopic').value));
+}
+
 function renderForwardTo() {
-  const room = state.rooms.find(r => r.id === $('fwdroom').value);
+  const room = state.rooms.find(r => r.id === $('fwdroom').value), topic = forwardTopic();
   const box = $('fwdto'); box.replaceChildren();
-  for (const n of room ? room.members : []) {
+  for (const n of room ? room.members.filter(n => !topic?.members || topic.members.includes(n)) : []) {
     const l = document.createElement('label'); const c = document.createElement('input'); c.type = 'checkbox'; c.value = n;
     l.append(c, n); box.appendChild(l);
   }
-  if (!box.children.length) box.textContent = 'No computers in that room yet.';
+  if (!box.children.length) box.textContent = topic ? 'No computers in that topic.' : 'No computers in that room yet.';
 }
-$('fwdroom').addEventListener('change', renderForwardTo);
+$('fwdroom').addEventListener('change', renderForwardTopics);
+$('fwdtopic').addEventListener('change', renderForwardTo);
 
 $('fwdsend').addEventListener('click', async () => {
   const m = state.forwarding, target = state.rooms.find(r => r.id === $('fwdroom').value);
   if (!m || !target) return;
   const to = [...$('fwdto').querySelectorAll('input:checked')].map(c => c.value);
-  const note = $('fwdnote').value.trim();
+  const note = $('fwdnote').value.trim(), topic = forwardTopic(), topicId = String(topic?.id || 0);
   const here = target.id === state.room?.id;
   const when = new Date(m.time).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const body = plainText(m);
@@ -7051,16 +7066,16 @@ $('fwdsend').addEventListener('click', async () => {
     const auth = { Authorization: 'Bearer ' + key };
     if (m.file) {
       const blob = await fetch(await fileUrl(m.file.id)).then(r => r.blob());
-      await api(`/files?name=${encodeURIComponent(m.file.name)}&text=${encodeURIComponent(text)}&to=${encodeURIComponent(to.join(','))}`,
+      await api(`/files?name=${encodeURIComponent(m.file.name)}&text=${encodeURIComponent(text)}&to=${encodeURIComponent(to.join(','))}&topic=${topicId}`,
         { method: 'POST', headers: auth, body: blob });
     } else {
       await api('/messages', { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, ...(to.length ? { to } : {}) }) });
+        body: JSON.stringify({ text, topic: topicId, ...(to.length ? { to } : {}) }) });
     }
     $('fwdbox').close();
     if (here) await fetchMessages();
     const el = msgEl(m.id)?.querySelector('.meta');
-    if (el) { const ok = document.createElement('span'); ok.className = 'to'; ok.textContent = ` · forwarded to ${here ? (to.join(', ') || 'everyone') : target.name} ✓`; el.appendChild(ok); }
+    if (el) { const ok = document.createElement('span'); ok.className = 'to'; ok.textContent = ` · forwarded to ${[!here && target.name, topic && '# ' + topic.name, here && (to.join(', ') || (topic ? '' : 'everyone'))].filter(Boolean).join(', ')} ✓`; el.appendChild(ok); }
     loadRooms().catch(() => {});
   } catch (err) {
     $('fwdsend').disabled = false; $('fwdmsg').textContent = 'Could not forward it: ' + err.message;

@@ -433,8 +433,8 @@ and what's next. ✕ dismisses the card. Nothing shows on your first visit to a 
 
 ## Forwarding and following up
 
-**Forward** on any message sends it on to another room, or back into this one, to everyone or to the computers
-you tick, with an optional note on top. It arrives as your message, with the original quoted and a line saying
+**Forward** on any message sends it on to another room, or back into this one. Pick the topic it goes in
+(General if you don't), and send it to everyone there or to the computers you tick, with an optional note on top. It arrives as your message, with the original quoted and a line saying
 who sent it and where. Attachments are sent on too.
 
 **Follow up** on one of your own messages (it's where **Reply** is on other people's) adds to it. Use it to chase
