@@ -610,10 +610,18 @@
   #topicbar { display: flex; gap: 6px; align-items: center; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-x: auto; scrollbar-width: thin; }
   #topicbar button { flex: none; font-size: 13px; padding: 3px 11px; border-radius: 999px; white-space: nowrap; }
   #topicbar .topic.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-  #topicbar .topic.closed { opacity: .6; text-decoration: line-through; }
+  #topicbar .topic.closed { opacity: .75; border-style: dashed; }
   #topicbar .topic .who { opacity: .75; font-size: 12px; }
   #topicbar .topic .n { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 17px; text-align: center; }
   #topicbar .add, #topicbar .more { border-style: dashed; color: var(--muted); }
+  #archmenu { position: fixed; z-index: 30; width: min(420px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 6px; }
+  #archmenu .row { display: flex; gap: 8px; align-items: center; }
+  #archmenu .row + .row { border-top: 1px solid var(--line); }
+  #archmenu .open { flex: 1; min-width: 0; text-align: left; background: none; border: none; color: var(--text); padding: 8px; border-radius: 6px; overflow-wrap: anywhere; }
+  #archmenu .open:hover { background: var(--bg); }
+  #archmenu .open .muted { display: block; font-size: 12px; }
+  #archmenu .back { flex: none; font-size: 12px; padding: 4px 10px; }
+  #archmenu .err { color: var(--accent); font-size: 13px; padding: 6px 8px; }
   .msg.offtopic { display: none; }
   /* a release: a line across the chat at the moment it went out */
   #messages .relmark { display: block; width: 100%; text-align: center; font: inherit; font-size: 12px; font-weight: 600; color: var(--accent); background: none; border: none; border-top: 2px solid var(--accent); border-radius: 0; margin: 12px 0 6px; padding: 3px 0 0; cursor: pointer; }
@@ -1333,7 +1341,7 @@
     <div id="topicmsg"></div>
     <div class="bar">
       <span class="order hidden" id="topicorder"><button type="button" id="topicleft" title="Move this topic one place left in the bar">◀ Move left</button><button type="button" id="topicright" title="Move this topic one place right in the bar">Move right ▶</button></span>
-      <button type="button" id="topicclose" class="hidden">Close topic</button>
+      <button type="button" id="topicclose" class="hidden">🗄 Archive topic</button>
       <button value="close">Cancel</button>
       <button type="button" class="primary" id="topicsave">Start topic</button>
     </div>
@@ -1749,7 +1757,7 @@ function renderRooms() {
 
 function closeRoom() {
   state.room = null; state.key = null; state.topic = 0;
-  $('topicbar').classList.add('hidden'); $('topicbox').open && $('topicbox').close();
+  closeArchive(); $('topicbar').classList.add('hidden'); $('topicbox').open && $('topicbox').close();
   $('progstrip').classList.add('hidden'); $('progbtn').classList.add('hidden'); $('progbox').open && $('progbox').close();
   $('app').classList.remove('in-room');
   $('composer').classList.add('hidden'); $('addpc').classList.add('hidden'); $('roomsettings').classList.add('hidden');
@@ -1777,7 +1785,7 @@ async function openRoom(id) {
   state.awayMark = { room: id, away: state.away, at: prev ? prev.at : Date.now() };
   state.hiddenMark = null; $('catchup').classList.add('hidden');
   state.room = room; state.key = key; state.lastId = 0; state.pending = [];
-  state.topic = savedTopic(room); state.topicSeen = {}; state.showClosedTopics = false;
+  state.topic = savedTopic(room); state.topicSeen = {}; closeArchive();
   if (toastState.seen) renderToasts(toastState.list);  // no "Go to room" for the room you're now in
   state.replyTo = null; $('replying').classList.add('hidden');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
@@ -6688,10 +6696,10 @@ function renderTopics() {
   bar.classList.remove('hidden');
   const list = topics.length ? topics : [{ id: 0, name: 'General', members: null, closed: null, unread: 0 }];
   for (const t of list) {
-    if (t.closed && !state.showClosedTopics && t.id !== state.topic) continue;
+    if (t.closed && t.id !== state.topic) continue;  // archived: in the menu, unless you're reading it
     const b = document.createElement('button'); b.type = 'button';
     b.className = 'topic' + (t.id === (state.topic || 0) ? ' active' : '') + (t.closed ? ' closed' : '');
-    b.append((t.id ? '# ' : '') + t.name);
+    b.append((t.closed ? '🗄 ' : '') + (t.id ? '# ' : '') + t.name);
     if (t.id && t.members) { const w = document.createElement('span'); w.className = 'who'; w.textContent = ' · ' + (t.members.join(', ') || 'just you'); b.appendChild(w); }
     const jobs = (state.tasks || []).filter(x => x.job && (x.job.topic || 0) === t.id && x.state !== 'done');
     if (jobs.length) {
@@ -6706,19 +6714,18 @@ function renderTopics() {
     const unread = t.id === (state.topic || 0) ? 0 : t.unread;
     if (unread) { const n = document.createElement('span'); n.className = 'n'; n.textContent = unread > 99 ? '99+' : unread; b.appendChild(n); }
     b.title = t.id === 0 ? "The room's main conversation"
-      : (t.members ? 'With ' + (t.members.join(', ') || 'no computers') : 'With every computer in the room') + (t.closed ? ' (closed)' : '')
-        + (t.id === state.topic ? '. Click to rename it, change who\'s in it and what for, move it, or close it.' : '') + '. Drag to move it left or right.'
+      : (t.members ? 'With ' + (t.members.join(', ') || 'no computers') : 'With every computer in the room') + (t.closed ? ' (archived)' : '')
+        + (t.id === state.topic ? '. Click to rename it, change who\'s in it and what for, move it, or archive it.' : '') + (t.closed ? '' : '. Drag to move it left or right.')
         + Object.entries(t.roles || {}).map(([n, why]) => `\n${n} is here for: ${why}`).join('');
     b.addEventListener('click', () => t.id && t.id === state.topic ? openTopicBox(t) : switchTopic(t.id));
-    if (t.id && !live.archived) dragTopic(b, t);
+    if (t.id && !t.closed && !live.archived) dragTopic(b, t);
     bar.appendChild(b);
-  }
-  const closed = topics.filter(t => t.closed).length;
-  if (closed) {
-    const c = document.createElement('button'); c.type = 'button'; c.className = 'more';
-    c.textContent = state.showClosedTopics ? 'Hide closed' : `Closed (${closed})`;
-    c.addEventListener('click', () => { state.showClosedTopics = !state.showClosedTopics; renderTopics(); });
-    bar.appendChild(c);
+    if (t.closed && !live.archived) {
+      const back = document.createElement('button'); back.type = 'button'; back.className = 'more';
+      back.textContent = '↩ Bring back'; back.title = `Put # ${t.name} back on the bar, so you can write in it again`;
+      back.addEventListener('click', () => bringBack(t).catch(err => window.alert(err.message)));
+      bar.appendChild(back);
+    }
   }
   if (!live.archived) {
     const add = document.createElement('button'); add.type = 'button'; add.className = 'add';
@@ -6726,7 +6733,77 @@ function renderTopics() {
     add.addEventListener('click', () => openTopicBox(null));
     bar.appendChild(add);
   }
+  const archived = topics.filter(t => t.closed);
+  if (archived.length) {
+    const c = document.createElement('button'); c.type = 'button'; c.className = 'more'; c.id = 'archbtn';
+    const asks = (state.questionList || []).filter(q => q.status === 'open' && archived.some(t => t.id === q.topic)).length;
+    c.textContent = `🗄 Archived (${archived.length})${asks ? ` ❓${asks}` : ''} ▾`;
+    c.title = 'Topics you\'ve put away. Read one, or bring it back.';
+    c.setAttribute('aria-expanded', $('archmenu') ? 'true' : 'false');
+    c.addEventListener('click', () => $('archmenu') ? closeArchive() : openArchive());
+    bar.appendChild(c);
+  } else closeArchive();
+  if ($('archmenu')) fillArchive();
 }
+
+// The archived topics, in a menu under their button. It's outside the bar, which scrolls sideways and would cut it off.
+function openArchive() {
+  const menu = document.createElement('div'); menu.id = 'archmenu';
+  document.body.appendChild(menu);
+  fillArchive(); $('archbtn').setAttribute('aria-expanded', 'true');
+  const r = $('archbtn').getBoundingClientRect();
+  menu.style.top = r.bottom + 4 + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+}
+
+function closeArchive() { $('archmenu')?.remove(); $('archbtn')?.setAttribute('aria-expanded', 'false'); }
+
+function fillArchive() {
+  const menu = $('archmenu'), live = (state.rooms || []).find(r => r.id === state.room.id) || state.room;
+  const list = roomTopics().filter(t => t.closed).sort((a, b) => new Date(b.closed) - new Date(a.closed)).map(t => {
+    const jobs = (state.tasks || []).filter(x => x.job && x.job.topic === t.id && x.state !== 'done').length;
+    const asks = (state.questionList || []).filter(q => q.status === 'open' && q.topic === t.id).length;
+    return [t, ['archived ' + ago(t.closed), jobs && `${jobs} open job${jobs > 1 ? 's' : ''}`,
+      asks && `${asks} question${asks > 1 ? 's' : ''} for you`, t.unread && `${t.unread} unread`].filter(Boolean).join(' · ')];
+  });
+  const key = JSON.stringify([list.map(([t, sub]) => [t.id, t.name, sub]), !!live.archived]);
+  if (menu.dataset.key === key) return;  // nothing's changed: don't redraw under the pointer
+  menu.dataset.key = key; menu.replaceChildren();
+  for (const [t, sub] of list) {
+    const row = document.createElement('div'); row.className = 'row';
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'open'; open.title = 'Read it';
+    const s = document.createElement('span'); s.className = 'muted'; s.textContent = sub;
+    open.append('# ' + t.name, s);
+    open.addEventListener('click', () => { closeArchive(); switchTopic(t.id); });
+    row.appendChild(open);
+    if (!live.archived) {
+      const back = document.createElement('button'); back.type = 'button'; back.className = 'back'; back.textContent = '↩ Bring back';
+      back.title = 'Put it back on the bar, with everything that was in it';
+      back.addEventListener('click', async () => {
+        back.disabled = true;
+        try { await bringBack(t); }
+        catch (err) {
+          back.disabled = false; menu.querySelector('.err')?.remove();
+          const e = document.createElement('div'); e.className = 'err'; e.textContent = err.message; row.after(e);
+        }
+      });
+      row.appendChild(back);
+    }
+    menu.appendChild(row);
+  }
+}
+
+async function bringBack(t) {
+  await roomApi(`/topics/${t.id}`, { method: 'POST', body: JSON.stringify({ closed: false }) });
+  closeArchive();
+  await loadRooms();
+  switchTopic(t.id);
+  await fetchMessages();
+}
+
+document.addEventListener('pointerdown', e => { if ($('archmenu') && !e.target.closest('#archmenu, #archbtn')) closeArchive(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('archmenu')) { closeArchive(); $('archbtn')?.focus(); } });
+window.addEventListener('resize', closeArchive);
 
 function topicPlaceholder() {
   const t = currentTopic();
@@ -6772,9 +6849,10 @@ function openTopicBox(t) {
   $('topicname').value = t ? t.name : '';
   $('topicsave').textContent = t ? 'Save' : 'Start topic';
   $('topicclose').classList.toggle('hidden', !t);
-  $('topicorder').classList.toggle('hidden', !t || roomTopics().length < 2);
+  $('topicorder').classList.toggle('hidden', !t || !!t.closed || topicIds().length < 2);
   orderButtons();
-  $('topicclose').textContent = t?.closed ? 'Reopen topic' : 'Close topic';
+  $('topicclose').textContent = t?.closed ? '↩ Bring back' : '🗄 Archive topic';
+  $('topicclose').title = t?.closed ? 'Put it back on the bar, so you can write in it again' : 'Take it off the bar for now. Nothing is lost: it\'s under 🗄 Archived, and you can bring it back';
   $('topicmsg').textContent = '';
   const who = $('topicwho'); who.replaceChildren();
   const all = document.createElement('label'); all.className = 'all';
@@ -6831,9 +6909,10 @@ async function saveTopic(extra) {
 
 // ---- arranging the topics: drag a chip, or Move left / Move right in its box ----
 
-function topicIds() { return roomTopics().filter(t => t.id).map(t => t.id); }
+function topicIds() { return roomTopics().filter(t => t.id && !t.closed).map(t => t.id); }
 
 async function saveTopicOrder(ids) {
+  ids = [...ids, ...roomTopics().filter(t => t.closed).map(t => t.id)];  // the archived ones aren't on the bar: they go last
   const live = (state.rooms || []).find(r => r.id === state.room.id);
   if (live) live.topics = [live.topics.find(t => t.id === 0), ...ids.map(id => live.topics.find(t => t.id === id))].filter(Boolean);
   renderTopics(); orderButtons();
@@ -7019,7 +7098,7 @@ function updateTarget() {
   const box = $('text'), text = box.value;
   const { names, end, inherited } = audience(text);
   const tp = currentTopic();
-  $('target').textContent = !names.length ? (tp?.closed ? `# ${tp.name} is closed. Reopen it (click its name above) to write here.`
+  $('target').textContent = !names.length ? (tp?.closed ? `# ${tp.name} is archived. Press ↩ Bring back above to write here.`
       : tp?.members ? (tp.members.length ? `Only ${tp.members.join(', ')} will get this: they're the computers in # ${tp.name}.`
         : `No computers are in # ${tp.name}, so only you will see this.`) : '')
     : inherited ? `Only ${names.join(', ')} will get this, like the message you're replying to. Start with @names to change that.`

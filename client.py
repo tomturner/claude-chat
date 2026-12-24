@@ -1615,7 +1615,7 @@ def main(args):
         print("General  (the main conversation)")
         for t in got["topics"]:
             who = "everyone" if t["members"] is None else ", ".join(t["members"]) or "just your user"
-            print(f"{t['name']}  (topic {t['id']}, with {who}{', closed' if t['closed'] else ''})")
+            print(f"{t['name']}  (topic {t['id']}, with {who}{', archived' if t['closed'] else ''})")
             for name, text in (t.get("roles") or {}).items():
                 print(f"    {name} is in it for: {text}")
         if got.get("report_topic"):

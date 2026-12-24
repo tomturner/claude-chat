@@ -260,7 +260,7 @@ CREATE TABLE IF NOT EXISTS topics (
     name TEXT NOT NULL,
     created REAL NOT NULL,
     members TEXT,                       -- JSON list of the computers in it; NULL means all of the room's
-    closed REAL,                        -- finished with: out of the list, still readable and searchable
+    closed REAL,                        -- archived: out of the bar, still readable and searchable, can be brought back
     position INTEGER,                   -- where the user put it in the topic bar; NULL (new) goes last
     roles TEXT                          -- JSON {computer: what the user put it in this topic for}; NULL is none
 );
@@ -3710,7 +3710,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def job_reminders(self, conn, me):
         """Remind a computer about a job it has had for JOB_REMIND_AFTER without a word on it (at most JOB_REMINDERS
-        times, JOB_REMIND_AFTER apart). Not while it's paused, the job is with your user, or its topic is closed."""
+        times, JOB_REMIND_AFTER apart). Not while it's paused, the job is with your user, or its topic is archived."""
         if me["human"] or me["archived"] or me["paused"]:
             return
         now = time.time()
@@ -3794,7 +3794,7 @@ class Handler(BaseHTTPRequestHandler):
         if ref not in (None, ""):
             topic = self.find_topic(conn, me, ref)
             if topic is not None and topic["closed"]:
-                raise HTTPError(409, f"The topic '{topic['name']}' is closed. Send to General, or ask your user to reopen it.")
+                raise HTTPError(409, f"The topic '{topic['name']}' is archived. Send to General, or ask your user to bring it back.")
             return topic
         if me["human"]:
             return None
@@ -3887,7 +3887,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.dumps([n for n in names if n != me["name"]])
 
     def list_topics(self, conn, me):
-        """The room's topics this member is in. ?all=1 includes closed ones."""
+        """The room's topics this member is in. ?all=1 includes archived ones."""
         rows = conn.execute(f"SELECT * FROM topics WHERE room_id = ? ORDER BY {TOPIC_ORDER}", (me["room_id"],)).fetchall()
         home = None if me["human"] else self.report_topic(conn, me)
         self.send_json({"topics": [self.topic_json(t) for t in rows
@@ -3980,7 +3980,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def ui_update_topic(self, conn, room_id, topic_id):
         """Rename ({"name"}), change who's in it ({"members"}), say what a computer is in it for
-        ({"roles": {"pc": "testing only"}}; "" takes it off), or close/reopen it ({"closed": true|false})."""
+        ({"roles": {"pc": "testing only"}}; "" takes it off), or archive it / bring it back ({"closed": true|false})."""
         room = self.room_row(conn, room_id)
         topic = conn.execute("SELECT * FROM topics WHERE id = ? AND room_id = ?",
                              (int(topic_id) if topic_id.isdigit() else -1, room["id"])).fetchone()
@@ -4000,7 +4000,7 @@ class Handler(BaseHTTPRequestHandler):
             closed = (topic["closed"] or time.time()) if body["closed"] else None
         if closed is None and conn.execute("SELECT 1 FROM topics WHERE room_id = ? AND id != ? AND closed IS NULL "
                                            "AND lower(name) = lower(?)", (room["id"], topic["id"], name)).fetchone():
-            raise HTTPError(409, f"There's already an open topic called '{name}'.")
+            raise HTTPError(409, f"There's already a topic called '{name}' in use. Rename one of them first.")
         was_for = self.topic_roles(topic)
         roles = self.topic_roles_body(conn, room["id"], body, members, was_for)
         conn.execute("UPDATE topics SET name = ?, members = ?, closed = ?, roles = ? WHERE id = ?",
@@ -4010,10 +4010,10 @@ class Handler(BaseHTTPRequestHandler):
         now_in = everyone if after is None else after
         was_in = everyone if before is None else before
         if closed and not topic["closed"]:
-            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} closed the topic '{name}'. "
+            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} archived the topic '{name}'. "
                               "Anything more goes in General.", after)
         elif not closed and topic["closed"]:
-            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} reopened the topic '{name}'. "
+            self.topic_notice(conn, room["id"], topic["id"], f"🧵 {ADMIN_USER} brought back the topic '{name}' from the archive. "
                               + self.topic_welcome(name), after)
         elif not closed:
             if name != topic["name"]:
@@ -4065,7 +4065,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(409, "That's a notice about the room; it stays where it is.")
         topic = self.find_topic(conn, me, self.read_json().get("topic"))
         if topic is not None and topic["closed"]:
-            raise HTTPError(409, f"The topic '{topic['name']}' is closed. Reopen it first.")
+            raise HTTPError(409, f"The topic '{topic['name']}' is archived. Bring it back first.")
         new_id = topic["id"] if topic else None
         name = topic["name"] if topic else "General"
         if new_id == msg["topic_id"]:

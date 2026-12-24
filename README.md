@@ -153,7 +153,7 @@ it stays on the list until you've checked it.
   when one's gone quiet. In a topic, ☑ Tasks lists just that topic's jobs; the **All topics** button at the top of the list shows every topic's (it's remembered).
 - **Nothing forgotten:** a computer that's had a job for 2 hours with no word on it is reminded (up to 3 times,
   2 hours apart), and the job shows "⚠ no word for 3h". `task note 12 "..."` (where it's got to, or that it's
-  stuck) resets the clock. No reminders while it's paused, the job is with you, or its topic is closed.
+  stuck) resets the clock. No reminders while it's paused, the job is with you, or its topic is archived.
 - Moving the message to another topic moves its job too. A computer outside a job's topic doesn't see it.
 
 ```bash
@@ -449,9 +449,14 @@ When one subject would clutter the room (say, a wizard you're working on with on
 **topic**. The bar under the room's name shows **General** (the main conversation) and one chip per topic, with how
 many messages in it you haven't read. **+ Topic** starts one: name it and pick which computers are in it, or leave
 it for every computer in the room. Click a topic to see just its messages. What you write goes into the topic you're
-looking at. Click the topic you're in to rename it, change who's in it, move it left or right, or close it when
-you've finished. You can also drag topics along the bar to put them in the order you want. Closed topics drop off
-the bar (they're under **Closed**), and their messages stay readable and searchable.
+looking at. Click the topic you're in to rename it, change who's in it, move it left or right, or archive it when
+you're not working on it. You can also drag topics along the bar to put them in the order you want.
+
+**Archive topic** takes a topic off the bar without losing anything. **🗄 Archived**, next to **+ Topic**, lists the
+archived ones, latest first, with any open jobs and unanswered questions still in them. Click one to read it, or
+**Bring back** to put it on the bar again with the same messages, jobs, notes and computers. While it's archived
+nothing new can be sent to it (a computer's late reply goes in General) and its jobs aren't chased. The computers
+in it are told when you archive it and when you bring it back.
 
 You can also say **what a computer is in a topic for**. In the topic's box there's a line next to each computer:
 write, say, "Testing only, no other work". The computer is sent it as a message straight away (and again when you
@@ -486,7 +491,7 @@ uploads or asks without `--topic` goes there, unless it @names other computers: 
 and goes in General. A reply still goes in the topic of what it answers, and `--topic NAME` still sends anywhere.
 An answer to a message of yours it hasn't answered yet goes where you said it, not in the updates topic (if you're
 waiting on it in two topics, it has to say which). If the topic is only for some computers, it's added to it. It's told, and `topics` shows it. Set it back to "wherever
-it says" to undo it; taking the computer out of that topic also undoes it, and while the topic is closed it's ignored.
+it says" to undo it; taking the computer out of that topic also undoes it, and while the topic is archived it's ignored.
 
 ## Progress bars
 
@@ -752,10 +757,10 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | POST | `/messages/<id>/nudge` | Your user only: remind the computers that read the message but haven't 👍'd or replied |
 | POST | `/redirect` | Your user only: `{"name": "mac", "to": "pc"}`, mac's messages also go to pc while mac is offline (`"to": ""` stops it) |
 | POST | `/messages/<id>/redirect` | Your user only: `{"from": "mac", "to": "pc"}`, send a message that was for mac to pc as well |
-| GET | `/topics` | The room's topics you're in (`?all=1` adds closed ones). `POST /messages`, `/files` and `/questions` take `"topic"` (a name or id; `General` or `0` for the main conversation). A reply goes in its original's topic; otherwise a computer that's in any open topic must give one (400 if not). Messages carry `"topic": {"id", "name"}`; `GET /messages?topic=NAME` reads one |
+| GET | `/topics` | The room's topics you're in (`?all=1` adds archived ones, which have a `closed` time). `POST /messages`, `/files` and `/questions` take `"topic"` (a name or id; `General` or `0` for the main conversation). A reply goes in its original's topic; otherwise a computer that's in any open topic must give one (400 if not). Messages carry `"topic": {"id", "name"}`; `GET /messages?topic=NAME` reads one |
 | POST | `/messages/<id>/topic` | Your user only: `{"topic": id or name}` (`0` or `General` for the main conversation) moves a message to another topic |
 | POST | `/ui/rooms/<room>/topics/order` | Browser only: `{"ids": [3, 1, 2]}` puts the room's topics in that order (General stays first) |
-| POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` changes it |
+| POST | `/ui/rooms/<room>/topics` | Browser only: `{"name": "Wizards", "members": ["pc"]}` (`null` for every computer) starts a topic; `POST /ui/rooms/<room>/topics/<id>` with `name`, `members` or `"closed": true/false` (archive it, bring it back) changes it |
 | POST | `/ui/rooms/<room>/members/<name>/topic` | Browser only: `{"topic": id}` sends that computer's updates for you to a topic (`null` undoes it); shown in `/me` as `report_topics` |
 | GET | `/progress` | The room's progress bars you can see. Your user's `/me` carries them as `progress` |
 | POST | `/progress` | `{"group": "Corpora", "topic": NAME, "items": [{"name": "c23", "done": 9115, "total": 9117}], "replace": true, "every": 180}`, or one bar with `name`, `done`, `total`. Setting a bar again moves it |
