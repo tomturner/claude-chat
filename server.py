@@ -3262,7 +3262,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def pr_messages(self, conn, me, row):
         """What's been said about one pull request that me can see, oldest first: every message that names it, what was
-        said on its page, and the replies under those (not under one that names others too: they may be about those)."""
+        said on its page, the replies under those (not under one that names others too: they may be about those), and
+        the whole history of the jobs it was done for."""
         here, tag = (row["repo"].lower(), row["number"]), f"{row['repo']}#{row['number']}"
         busy = {r["repo"]: r["n"] for r in conn.execute("SELECT repo, COUNT(*) AS n FROM room_prs WHERE room_id = ? GROUP BY repo", (row["room_id"],))}
         where = {}  # number -> its repository: the room's busiest, if two have that number
@@ -3284,7 +3285,8 @@ class Handler(BaseHTTPRequestHandler):
                 "UNION SELECT m.id FROM messages m JOIN thread t ON m.in_reply_to = t.id OR m.reply_to = t.id "
                 "WHERE m.room_id = ? AND (m.kind IS NULL OR m.kind NOT IN ('reaction', 'reminder'))) SELECT id FROM thread",
                 (*tops[i:i + 500], row["room_id"])))
-        ids.update(t["message_id"] for t in self.pr_jobs(conn, row) if t["message_id"])  # what it was asked for in
+        for t in self.pr_jobs(conn, row):
+            ids |= self.task_message_ids(conn, t)
         ids, rows = sorted(ids)[-TASK_HISTORY_MAX:], []
         for i in range(0, len(ids), 500):
             rows += conn.execute(f"SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND id IN ({','.join('?' * len(ids[i:i + 500]))}) "
@@ -3314,13 +3316,16 @@ class Handler(BaseHTTPRequestHandler):
         who, topic = self.pr_target(conn, me, row, rows)
         info, doing = pr_info(row), pr_doing(row)
         ended = pr_ended(row, info)
+        jobs = self.pr_jobs(conn, row)
+        job_of = {i: t["id"] for t in reversed(jobs) for i in self.task_message_ids(conn, t)}
         self.send_json({
             "pr": {**info, "repo": row["repo"], "number": row["number"], "url": f"https://github.com/{row['repo']}/pull/{row['number']}",
                    "title": row["title"], "state": row["state"], "added_by": row["added_by"], "ended": timestamp(ended) if ended else None,
                    "doing": doing and {**doing, "at": timestamp(doing["at"])},
                    "ready": timestamp(row["ready"]) if row["ready"] else None, "ready_by": row["ready_by"] if row["ready"] else None,
                    "unreachable": bool(row["failed"] and row["failed"] != "{}")},
-            "jobs": [self.task_dict(t, humans) for t in self.pr_jobs(conn, row)],
+            "jobs": [self.task_dict(t, humans) for t in jobs],
+            "job_of": {r["id"]: job_of[r["id"]] for r in rows if r["id"] in job_of},  # which job each message belongs to
             "to": who, "topic": {"id": topic["id"], "name": topic["name"]} if topic else None,
             **self.messages_json(conn, me, rows)})
 
@@ -4934,21 +4939,25 @@ class Handler(BaseHTTPRequestHandler):
     def list_tasks(self, conn, me):
         self.send_json({"tasks": self.tasks(conn, me, every=self.query.get("all") == "1")})
 
-    def task_history(self, conn, me, task_id):
-        """Everything about one task or job, oldest first: the message a job was made from, the replies under it
-        (and under those), and what was said about it as it was made, noted, passed on, signed off and checked."""
-        row = self.task_row(conn, me, task_id, read=True)
+    def task_message_ids(self, conn, row):
+        """The messages in one task's or job's history."""
         ids = {r["id"] for r in conn.execute("SELECT id FROM messages WHERE room_id = ? AND task_id = ?",
-                                             (me["room_id"], row["id"]))}
+                                             (row["room_id"], row["id"]))}
         if row["handoff"]:
             ids.add(row["handoff"])
         if row["message_id"]:
             ids.update(r["id"] for r in conn.execute(
                 "WITH RECURSIVE thread(id) AS (SELECT ? UNION SELECT m.id FROM messages m JOIN thread t "
                 "ON m.in_reply_to = t.id OR m.reply_to = t.id WHERE m.room_id = ?) SELECT id FROM thread LIMIT ?",
-                (row["message_id"], me["room_id"], TASK_HISTORY_MAX)))
+                (row["message_id"], row["room_id"], TASK_HISTORY_MAX)))
+        return ids
+
+    def task_history(self, conn, me, task_id):
+        """Everything about one task or job, oldest first: the message a job was made from, the replies under it
+        (and under those), and what was said about it as it was made, noted, passed on, signed off and checked."""
+        row = self.task_row(conn, me, task_id, read=True)
         rows = []
-        ids = sorted(ids)[:TASK_HISTORY_MAX]
+        ids = sorted(self.task_message_ids(conn, row))[:TASK_HISTORY_MAX]
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
             rows += conn.execute(f"SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND id IN ({','.join('?' * len(chunk))}) "

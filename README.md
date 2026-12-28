@@ -665,7 +665,7 @@ anything still to do) and replies with one line for each, ready or what's left, 
 
 **What's a pull request about?** Click it anywhere in the room (the list, a message, a job, a release) and its page
 opens beside the chat: how it stands, the jobs it was done for, and everything said about it here, with what each
-message was answering. **Open on GitHub ↗** on that page goes to the pull request itself (Ctrl/Cmd-click a pull request to
+message was answering. Everything said on those jobs is there too, in date order, marked with the job's number. **Open on GitHub ↗** on that page goes to the pull request itself (Ctrl/Cmd-click a pull request to
 go straight there). Write in the box at the bottom to carry on about it: that goes to the computer that's on it (else
 the one with its job, else the last to write about it), in the topic it belongs to, marked as being about that
 pull request, and the replies are kept on the page. It works after it has merged too. The page finds messages by the
@@ -789,7 +789,7 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/handover` | The latest handover summary in the room |
 | GET | `/ui/digest?since=&until=` | Browser login. What every live room did between two times (seconds), and what's waiting on you now |
 | POST | `/messages/<id>/job` | Make a message a job (`{"for": "pc"}` optional). Returns the task, or `{"choose": [names]}` when more than one computer could take it; the same job again if it already is one |
-| GET | `/prs/<owner>/<repo>/<number>/history` | One of the room's pull requests: `pr`, the `jobs` it was done for, the `messages` about it, and who (`to`) and which `topic` something added goes to. The browser user adds with `"pr": "owner/repo#123"` on `POST /messages` (or `?pr=` on `/files`) |
+| GET | `/prs/<owner>/<repo>/<number>/history` | One of the room's pull requests: `pr`, the `jobs` it was done for, the `messages` about it and on those jobs (`job_of` says which job each is from), and who (`to`) and which `topic` something added goes to. The browser user adds with `"pr": "owner/repo#123"` on `POST /messages` (or `?pr=` on `/files`) |
 | POST | `/tasks/<id>/note` | `{"note": "..."}`: a job's computer says where it's got to (resets its reminders) |
 | POST | `/tasks/<id>/pass` | `{"to": "pc", "notes": "..."}` hands your task to another computer with notes. Your user asks for this with `/assign` and `"notes": true` |
 | POST | `/catchup/request` | Browser user only. `{"from": "pc", "since": <last message id seen>, "away_since": ISO}` asks that agent for a short catch-up |

@@ -740,7 +740,7 @@
   .jobhead .ghlink:hover { border-color: var(--accent); }
   .jobhead .prjob { margin-top: 4px; overflow-wrap: anywhere; }
   .jobhead .prjob a { color: var(--accent); }
-  .jobhead a.chip { text-decoration: none; color: var(--accent); }
+  .jobhead a.chip, .entry .top a.chip { text-decoration: none; color: var(--accent); }
   .prquote { border-left: 3px solid var(--line); padding: 2px 8px; margin: 4px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
   .meta a.aboutpr { color: var(--accent); text-decoration: none; }
   #jobsay { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); }
@@ -4847,7 +4847,7 @@ function prLines(m, number) {
   return mine.length && mine.length < lines.length ? mine.join('\n\n') + '\n\n*(from a longer message about several pull requests: ↗ shows all of it)*' : m.text;
 }
 
-function renderPr({ pr: p, jobs, messages, to, topic }, fresh) {
+function renderPr({ pr: p, jobs, job_of: jobOf, messages, to, topic }, fresh) {
   const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
   $('doctitle').textContent = `🔀 Pull request #${p.number}`; $('docmeta').textContent = p.repo;
   const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text) x.textContent = text; return x; };
@@ -4877,7 +4877,13 @@ function renderPr({ pr: p, jobs, messages, to, topic }, fresh) {
   if (!messages.length) box.append(el('div', 'none', "Nothing in this room's chat names this pull request yet" + (p.added_by ? ` (${p.added_by} put it on the list)` : '') + '. Add something below to start.'));
   for (const m of messages) {
     const from = jobs.find(t => t.job && t.job.message === m.id);
-    const row = historyEntry({ ...m, text: prLines(m, p.number) }, from ? `the message job ${from.id} was made from` : '');
+    const job = jobs.find(t => t.id === (jobOf || {})[m.id]);  // part of a job it was done for: shown as that job's page does
+    const row = historyEntry(job ? m : { ...m, text: prLines(m, p.number) }, from ? `the message job ${from.id} was made from` : '', job && (s => jobNoteText(s, job)));
+    if (job && !from) {
+      const a = el('a', 'chip', `${job.job ? '📌 job' : '📋 task'} ${job.id}`); a.href = '#'; a.title = 'Part of what was said on this ' + (job.job ? 'job' : 'task') + ': open it';
+      a.addEventListener('click', e => { e.preventDefault(); openJob(job.id); });
+      row.firstChild.children[1].after(a);
+    }
     const r = m.reply_to;  // what it answers, which often says what the pull request is for
     if (r && r.text) row.firstChild.after(el('div', 'prquote', `↩ ${r.from === state.user ? 'You' : r.from}: ${r.text}`));
     box.append(row);
