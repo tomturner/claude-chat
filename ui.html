@@ -736,6 +736,13 @@
   #doctoc a:hover { color: var(--accent); }
   #doctoc a.l2 { padding-left: 14px; } #doctoc a.l3, #doctoc a.l4, #doctoc a.l5, #doctoc a.l6 { padding-left: 28px; color: var(--muted); }
   #docbody { flex: 1; overflow: auto; min-height: 0; }
+  .jobhead .ghlink { display: inline-block; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; }
+  .jobhead .ghlink:hover { border-color: var(--accent); }
+  .jobhead .prjob { margin-top: 4px; overflow-wrap: anywhere; }
+  .jobhead .prjob a { color: var(--accent); }
+  .jobhead a.chip { text-decoration: none; color: var(--accent); }
+  .prquote { border-left: 3px solid var(--line); padding: 2px 8px; margin: 4px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .meta a.aboutpr { color: var(--accent); text-decoration: none; }
   #jobsay { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; align-items: end; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); }
   #jobsay textarea { resize: vertical; min-height: 44px; max-height: 40vh; font-size: 14px; }
   #jobsay .hint { grid-column: 1 / -1; font-size: 12px; }
@@ -1731,7 +1738,7 @@ function renderRooms() {
     for (const [name, prs] of Object.entries(r.prs || {})) {
       const d = document.createElement('div'); d.className = 'prs';
       const b = document.createElement('b'); b.textContent = '⇄ ' + name + ': ';
-      d.appendChild(b); prLinks(d, prs, true);
+      d.appendChild(b); prLinks(d, prs, true); d.querySelectorAll('a').forEach(a => { a.dataset.room = r.id; });
       d.title = name + ' is working on ' + prs.map(p => p.label + (p.title ? ' ' + p.title : '')).join(', ');
       el.appendChild(d);
     }
@@ -3004,7 +3011,7 @@ function taskRow(t, live) {
     const [cls, word] = p.state === 'merged' ? ['merged', '✓ merged'] : p.state === 'closed' ? ['closed', 'closed, not merged']
       : !p.state ? ['', 'not looked up'] : p.ready ? ['ready', 'ready to merge'] : [p.state, p.state === 'draft' ? 'draft' : 'open'];
     g.className = 'tag pr ' + cls; g.textContent = `#${p.number} ${word}` + (p.state && p.state !== 'merged' && p.state !== 'closed' && c.fail ? ` · ✗ ${c.fail} failing` : '');
-    g.title = (p.title ? p.title + '\n' : '') + `Pull request ${p.repo}#${p.number}: ${word}` + (c.fail ? `, ${c.fail} checks failing` : c.pending ? `, ${c.pending} checks running` : c.pass ? ', checks passed' : '') + '. Opens it on GitHub.';
+    g.title = (p.title ? p.title + '\n' : '') + `Pull request ${p.repo}#${p.number}: ${word}` + (c.fail ? `, ${c.fail} checks failing` : c.pending ? `, ${c.pending} checks running` : c.pass ? ', checks passed' : '') + '. Click for everything about it.';
     what.append(' ', g);
   }
   if (t.working && t.state !== 'done') {
@@ -3738,6 +3745,10 @@ function buildMessage(m) {
   meta.textContent = `${m.from} · ${new Date(m.time).toLocaleString()}`;
   const tpc = m.topic && roomTopics().find(t => t.id === m.topic.id);
   const sameAsTopic = tpc?.members && m.to && m.to.length === tpc.members.filter(n => n !== m.from).length && m.to.every(n => tpc.members.includes(n));
+  if (m.pr && !m.deleted) {
+    const a = document.createElement('a'); a.className = 'aboutpr'; a.href = `https://github.com/${m.pr.repo}/pull/${m.pr.number}`;
+    a.textContent = ` 🔀 about #${m.pr.number}`; a.title = 'Written on this pull request\'s page: open it'; meta.appendChild(a);
+  }
   if (m.to && !sameAsTopic) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
   if (m.redirected) {
     const rd = document.createElement('span'); rd.className = 'to';
@@ -4090,7 +4101,7 @@ function renderMarkdown(src) {
 const INLINE = /(`+)([\s\S]*?[^`]|[^`])\1(?!`)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]*[^\s<>.,:;"')\]!?])|\*\*(?=\S)([\s\S]+?)\*\*|~~(?=\S)([\s\S]+?)~~|(?<![\w*])\*(?![\s*])([^*]+?)(?<!\s)\*(?![\w*])|!\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
 
 // A mention of a job or task ("job 71", "tasks 3 and 4") or of a pull request ("#7196", "PR 7196",
-// "owner/name#12") becomes a link: a job opens its history, a pull request opens on GitHub. They're links
+// "owner/name#12") becomes a link: a job or a pull request opens its page. They're links
 // only once the room is known to have that job or pull request (paintRefs), so "#3" in passing stays text.
 const REFS = /\b([\w.-]+\/[\w.-]+)#(\d{1,7})\b|(?<![\w\/&#])(?:\b(?:PRs?|pull requests?)\s+#?|#)(\d{1,7})\b|\b(?:jobs?|tasks?)\s+#?(\d{1,7})\b|\bnotes?\s+#?(\d{1,6})\b/gi;
 const REF_MORE = /^(\s*(?:,\s*and|,|and|&)\s*#?)(\d{1,7})\b/i;
@@ -4123,7 +4134,7 @@ function paintRef(a, known) {
   } else {
     const repo = a.dataset.repo || (known && known.prs.get(n));
     if (!repo) { a.removeAttribute('href'); return; }
-    a.href = `https://github.com/${repo}/pull/${n}`; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = `Pull request ${repo}#${n}: opens on GitHub`;
+    a.href = `https://github.com/${repo}/pull/${n}`; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = `Pull request ${repo}#${n}: what's been said about it`;
   }
 }
 function paintRefs() {  // the room's jobs or pull requests changed: mentions written before it knew of them
@@ -4137,6 +4148,24 @@ document.addEventListener('click', e => {
   if (!a || !a.hasAttribute('href')) return;
   e.preventDefault(); e.stopPropagation();
   if (a.dataset.kind === 'note') openNote(Number(a.dataset.n)); else openJob(Number(a.dataset.n));
+}, true);
+// A pull request anywhere in the room opens its page here: what it's for and what's been said about it. GitHub is a link
+// on that page (data-gh marks those). Ctrl/Cmd-click still goes straight to GitHub, as does one this room doesn't know.
+document.addEventListener('click', e => {
+  if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest?.('a[href^="https://github.com/"]');
+  const m = a && !('gh' in a.dataset) && a.href.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/);
+  if (!m) return;
+  if (a.dataset.room && a.dataset.room !== state.room?.id) {  // under another room in the list: go there first
+    e.preventDefault(); e.stopPropagation();
+    openRoom(a.dataset.room).then(() => openPr(m[1], Number(m[2])));
+    return;
+  }
+  const known = state.room && state.prs?.refs?.prs.find(([repo, n]) => n === Number(m[2]) && repo.toLowerCase() === m[1].toLowerCase());
+  if (!known) return;
+  e.preventDefault(); e.stopPropagation();
+  a.closest('dialog[open]')?.close();
+  openPr(known[0], known[1]);
 }, true);
 function plain(parent, text) {
   if (parent.closest('a') || !/\d/.test(text)) { parent.appendChild(document.createTextNode(text)); return; }
@@ -4516,14 +4545,14 @@ function closeDoc() {
   if (jobsPg.on) renderJobsPage();  // nothing is picked out in the list any more
 }
 
-function docButtons(kind) {  // kind: 'list', 'file', 'message' or 'job'
+function docButtons(kind) {  // kind: 'list', 'file', 'message', 'job' or 'pr'
   const doc = kind === 'file' || kind === 'message';
-  $('docback').classList.toggle('hidden', kind === 'list' || kind === 'job');
+  $('docback').classList.toggle('hidden', kind === 'list' || kind === 'job' || kind === 'pr');
   for (const id of ['docsrc', 'doccopy']) $(id).classList.toggle('hidden', !doc);
   $('docdl').classList.toggle('hidden', kind !== 'file');
   $('docver').classList.add('hidden'); $('doctocbtn').classList.add('hidden'); $('doctoc').classList.add('hidden');
   $('docnew').classList.add('hidden');
-  if (kind !== 'job') $('jobsay').classList.add('hidden');
+  if (kind !== 'job' && kind !== 'pr') $('jobsay').classList.add('hidden');
 }
 
 // Every document in the room, newest first, one row per name (the newest version).
@@ -4703,6 +4732,10 @@ function renderJob({ task: t, messages }, fresh) {
   if (t.failed && t.state !== 'done') fact("didn't work when tested", 'bad');
   if (t.passing_to && t.state !== 'done') fact(`being passed to ${t.passing_to}`, 'warn');
   fact(`added by ${t.created_by} ${ago(t.time)}`);
+  for (const p of t.prs || []) {
+    const a = document.createElement('a'); a.className = 'chip'; a.href = p.url; a.textContent = `🔀 #${p.number} ${p.state || 'not looked up'}`;
+    a.title = (p.title ? p.title + '\n' : '') + 'Everything about this pull request'; facts.appendChild(a);
+  }
   head.append(text, facts);
   const last = t.state === 'done' ? t.note : (t.job && t.job.latest) || t.note;
   if (last) {
@@ -4717,16 +4750,28 @@ function renderJob({ task: t, messages }, fresh) {
     e.textContent = 'Nothing was kept about this one beyond the above.';
     box.appendChild(e);
   }
-  for (const m of messages) {
+  for (const m of messages) box.appendChild(historyEntry(m, m.id === origin ? 'the message it was made from' : '', s => jobNoteText(s, t)));
+  body.replaceChildren(box);
+  if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;  // new word on it while you're reading the end
+  // While it's still open: a box to add more about it. What you type goes under the job's own message (in its
+  // topic), to the computer that has it, and stays in this history.
+  const has = [t.owner, t.job && t.job.worker].find(n => n && state.members.includes(n));
+  sayBox(t.state !== 'done', String(t.id), tid, `Add more about ${what.toLowerCase()} ${t.id}…`,
+    (has ? `Goes to ${has}` : 'Goes to every computer') + (t.job ? `, under the job's message in ${topic || 'the chat'}` : ', in General'));
+}
+
+// One message in a job's or pull request's history. origin: what to call it if it's where the work came from; trim: cuts the
+// text down for reading here.
+function historyEntry(m, origin, trim) {
     const row = document.createElement('div');
     const note = !!m.kind;  // what the room said about it (made, noted, signed off...), not somebody's message
-    row.className = 'entry' + (note ? ' note' : '') + (m.id === origin ? ' origin' : '');
+    row.className = 'entry' + (note ? ' note' : '') + (origin ? ' origin' : '');
     const top = document.createElement('div'); top.className = 'top';
     const who = document.createElement('b'); who.textContent = m.from === state.user ? 'You' : m.from;
     const when = document.createElement('span'); when.className = 'muted'; when.textContent = new Date(m.time).toLocaleString();
     when.title = ago(m.time);
     top.append(who, when);
-    if (m.id === origin) { const g = document.createElement('span'); g.className = 'chip ok'; g.textContent = 'the message it was made from'; top.appendChild(g); }
+    if (origin) { const g = document.createElement('span'); g.className = 'chip ok'; g.textContent = origin; top.appendChild(g); }
     else if (!note && m.to && m.to.length) { const g = document.createElement('span'); g.className = 'muted'; g.textContent = '→ ' + m.to.join(', '); top.appendChild(g); }
     if (msgEl(m.id) || state.older) {
       const go = document.createElement('a'); go.href = '#'; go.className = 'go'; go.textContent = '↗'; go.title = 'Show it in the chat';
@@ -4734,7 +4779,7 @@ function renderJob({ task: t, messages }, fresh) {
       top.appendChild(go);
     }
     row.appendChild(top);
-    const said = note ? jobNoteText(m.text, t) : m.text;
+    const said = note && trim ? trim(m.text) : m.text;
     if (said) row.appendChild(m.format === 'html' ? htmlFrame(said) : renderMarkdown(said));
     if (m.file) {
       const f = { ...m.file, from: m.from, time: m.time };
@@ -4748,27 +4793,101 @@ function renderJob({ task: t, messages }, fresh) {
       a.addEventListener('click', async e => { e.preventDefault(); const link = document.createElement('a'); link.href = await fileUrl(f.id); link.download = f.name; link.click(); });
       row.appendChild(a);
     }
-    box.appendChild(row);
-  }
-  body.replaceChildren(box);
-  if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;  // new word on it while you're reading the end
-  // While it's still open: a box to add more about it. What you type goes under the job's own message (in its
-  // topic), to the computer that has it, and stays in this history.
-  const say = $('jobsay'), open = t.state !== 'done' && !state.room?.archived;
+    return row;
+}
+
+// The box under a job's or pull request's history. key: the job's number, or "owner/name#123".
+function sayBox(open, key, topic, placeholder, hint) {
+  const say = $('jobsay'); open = open && !state.room?.archived;
   say.classList.toggle('hidden', !open);
   if (open) {
     const input = $('jobsaytext'), drafts = docState.jobDrafts || (docState.jobDrafts = {});
-    if (say.dataset.job !== String(t.id)) {  // another job: keep what was being typed for the last one
+    if (say.dataset.job !== key) {  // another job: keep what was being typed for the last one
       if (say.dataset.job) drafts[say.dataset.job] = { text: input.value, files: jobSayFiles };
-      say.dataset.job = String(t.id); input.value = drafts[t.id]?.text || ''; jobSayFiles = drafts[t.id]?.files || [];
+      say.dataset.job = key; input.value = drafts[key]?.text || ''; jobSayFiles = drafts[key]?.files || [];
       paintJobSayFiles();
     }
-    const has = [t.owner, t.job && t.job.worker].find(n => n && state.members.includes(n));
-    input.placeholder = `Add more about ${what.toLowerCase()} ${t.id}…`;
-    say.querySelector('.hint').textContent = (has ? `Goes to ${has}` : 'Goes to every computer') + (t.job ? `, under the job's message in ${topic || 'the chat'}` : ', in General')
-      + '. Enter to send, Shift+Enter for a new line.';
+    say.dataset.topic = topic || 0;
+    input.placeholder = placeholder;
+    say.querySelector('.hint').textContent = hint + '. Enter to send, Shift+Enter for a new line.';
   }
 }
+
+// ---- everything about one pull request, in the reader: what it's for, how it stands and what's been said about it ----
+
+async function openPr(repo, number) {
+  const room = state.room, is = () => docState.cur?.pr?.number === number && docState.cur.pr.repo === repo;
+  const fresh = !is();
+  if (fresh) {
+    docState.cur = { pr: { repo, number } }; docState.jobKey = '';
+    docShow(true); docButtons('pr'); $('jobsay').classList.add('hidden');
+    $('doctitle').textContent = `🔀 Pull request #${number}`; $('docmeta').textContent = repo;
+    $('docbody').replaceChildren(Object.assign(document.createElement('div'), { className: 'doclist', textContent: 'Loading…' }));
+  }
+  let data;
+  try { data = await keyed(`/prs/${repo}/${number}/history`); }
+  catch (e) {
+    if (!fresh || !is()) return;
+    const a = document.createElement('a'); a.href = `https://github.com/${repo}/pull/${number}`; a.target = '_blank'; a.rel = 'noopener'; a.dataset.gh = ''; a.textContent = 'Open it on GitHub ↗';
+    $('docbody').firstChild.replaceChildren(e.message + ' ', a); return;
+  }
+  if (room !== state.room || !is()) return;
+  const key = JSON.stringify(data);
+  if (key === docState.jobKey) return;
+  docState.jobKey = key;
+  renderPr(data, fresh);
+}
+
+// A round-up of many pull requests: only the lines that name this one.
+function prLines(m, number) {
+  if (m.format === 'html') return m.text;
+  const named = new Set([...m.text.matchAll(/(?:#|\/pull\/)(\d+)\b/g)].map(x => x[1]));
+  if (named.size < 4) return m.text;
+  const lines = m.text.split('\n'), mine = lines.filter(l => new RegExp(`(?:#|/pull/)${number}\\b`).test(l));
+  return mine.length && mine.length < lines.length ? mine.join('\n\n') + '\n\n*(from a longer message about several pull requests: ↗ shows all of it)*' : m.text;
+}
+
+function renderPr({ pr: p, jobs, messages, to, topic }, fresh) {
+  const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+  $('doctitle').textContent = `🔀 Pull request #${p.number}`; $('docmeta').textContent = p.repo;
+  const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text) x.textContent = text; return x; };
+  const box = el('div', 'jobhist'), head = el('div', 'jobhead'), facts = el('div', 'facts');
+  const gone = p.state === 'merged' || p.state === 'closed';
+  if (gone) facts.append(el('span', 'chip ' + (p.state === 'merged' ? 'ok' : ''), (p.state === 'merged' ? '✓ merged' : 'closed, not merged') + (p.ended ? ' ' + ago(p.ended) : '')));
+  else facts.append(...prChips(p));
+  if (!gone && p.ready) facts.append(el('span', 'chip ok', `ready to merge, said ${p.ready_by || 'someone'} ${ago(p.ready)}`));
+  if (p.doing) facts.append(el('span', 'chip warn', `🔒 ${p.doing.by} is ${p.doing.what || 'on it'}`));
+  if (p.branch) facts.append(el('span', 'chip', p.branch));
+  const gh = el('a', 'ghlink', 'Open on GitHub ↗'); gh.href = p.url; gh.target = '_blank'; gh.rel = 'noopener'; gh.dataset.gh = '';
+  head.append(el('div', 'what', p.title || `Pull request #${p.number}`), facts);
+  if (!gone && p.failing && p.failing.length) head.append(el('div', 'last', '✗ Failing: ' + p.failing.join(', ')));
+  head.append(gh);
+  if (jobs.length) {
+    const l = el('div', 'last'); l.append(el('b', '', 'What it was done for'));
+    for (const t of jobs) {
+      const d = el('div', 'prjob'), a = el('a', '', `${t.job ? '📌 Job' : '📋 Task'} ${t.id}`); a.href = '#'; a.title = 'Everything about it';
+      a.addEventListener('click', e => { e.preventDefault(); openJob(t.id); });
+      d.append(a, `: ${t.text.length > 300 ? t.text.slice(0, 300) + '…' : t.text} `,
+        el('span', 'muted', t.state === 'done' ? (t.obe ? '(no longer needed)' : '(done)') : t.for_user ? '(signed off, for you to check)' : t.owner ? `(${t.owner} has it)` : '(nobody has it yet)'));
+      l.append(d);
+    }
+    head.append(l);
+  }
+  box.append(head);
+  if (!messages.length) box.append(el('div', 'none', "Nothing in this room's chat names this pull request yet" + (p.added_by ? ` (${p.added_by} put it on the list)` : '') + '. Add something below to start.'));
+  for (const m of messages) {
+    const from = jobs.find(t => t.job && t.job.message === m.id);
+    const row = historyEntry({ ...m, text: prLines(m, p.number) }, from ? `the message job ${from.id} was made from` : '');
+    const r = m.reply_to;  // what it answers, which often says what the pull request is for
+    if (r && r.text) row.firstChild.after(el('div', 'prquote', `↩ ${r.from === state.user ? 'You' : r.from}: ${r.text}`));
+    box.append(row);
+  }
+  body.replaceChildren(box);
+  if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;
+  sayBox(true, `${p.repo}#${p.number}`, topic?.id, `Add more about pull request #${p.number}…`,
+    (to ? `Goes to ${to.join(', ')}` : 'Goes to every computer') + ` in ${topic ? '# ' + topic.name : 'General'}, and is kept here`);
+}
+
 let jobSayFiles = [];  // pictures and files waiting to go with what's typed in the job's box
 function paintJobSayFiles() {
   const box = $('jobsay').querySelector('.files'); box.replaceChildren();
@@ -4796,21 +4915,24 @@ $('jobsay').addEventListener('drop', e => {
   e.preventDefault(); e.stopPropagation(); addJobSayFiles(e.dataTransfer.files);
 });
 async function sendJobSay() {
-  const say = $('jobsay'), input = $('jobsaytext'), id = Number(say.dataset.job), text = input.value.trim(), files = jobSayFiles.slice();
+  const say = $('jobsay'), input = $('jobsaytext'), id = say.dataset.job, about = id.includes('#') ? { pr: id } : { job: Number(id) }, text = input.value.trim(), files = jobSayFiles.slice();
   if ((!text && !files.length) || !id || say.dataset.busy) return;
   say.dataset.busy = '1';
   try {
     // What's typed goes on the first attachment, so the computer gets the words and the picture together.
     for (const [i, f] of files.entries()) {
-      await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(i === 0 ? text : '')}&job=${id}`, { method: 'POST', body: f });
+      await keyed(`/files?name=${encodeURIComponent(f.name)}&text=${encodeURIComponent(i === 0 ? text : '')}&${new URLSearchParams(about)}`, { method: 'POST', body: f });
       jobSayFiles = jobSayFiles.filter(y => y !== f); if (i === 0) input.value = '';
       paintJobSayFiles();
     }
-    if (!files.length) await postJson('/messages', { text, job: id });
-    if (say.dataset.job === String(id)) input.value = '';
+    if (!files.length) await postJson('/messages', { text, ...about });
+    if (say.dataset.job === id) input.value = '';
     if (docState.jobDrafts) delete docState.jobDrafts[id];
     await tick();
-    if (docState.cur?.job === id) { await openJob(id); $('docbody').scrollTop = $('docbody').scrollHeight; }
+    const c = docState.cur;
+    if (about.job ? c?.job === about.job : c?.pr && `${c.pr.repo}#${c.pr.number}` === id) {
+      await (about.job ? openJob(about.job) : openPr(c.pr.repo, c.pr.number)); $('docbody').scrollTop = $('docbody').scrollHeight;
+    }
   } catch (err) { window.alert('Could not send it: ' + err.message); }
   finally { delete say.dataset.busy; }
 }
@@ -5037,7 +5159,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); await refreshReleases(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); await refreshReleases(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); if (docState.cur?.pr) openPr(docState.cur.pr.repo, docState.cur.pr.number).catch(() => {}); }
   } catch (e) { console.warn(e); }
 }
 
@@ -5193,7 +5315,7 @@ function renderPrs() {
       const row = document.createElement('div'); row.className = 'pr' + (p.ready ? ' ready' : '');
       const top = document.createElement('div'); top.className = 'top';
       const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener';
-      a.textContent = (repos.size > 1 ? p.repo.split('/')[1] : '') + '#' + p.number; a.title = `Open ${p.repo}#${p.number} on GitHub`;
+      a.textContent = (repos.size > 1 ? p.repo.split('/')[1] : '') + '#' + p.number; a.title = `Everything about ${p.repo}#${p.number}: its jobs, what's been said, and a link to GitHub`;
       top.append(a, ...prChips(p));
       const r = document.createElement('button'); r.type = 'button'; r.className = 'rdy'; r.textContent = p.ready ? 'Not ready' : 'Ready to merge';
       r.title = p.ready ? 'Move it back out of "Ready to merge" (nothing changes on GitHub)' : 'Move it to "Ready to merge" (nothing changes on GitHub)';
@@ -5336,8 +5458,8 @@ function renderWaiting() {
   for (const p of w.prs) {
     const c = p.checks || {};
     const checks = c.fail ? `✗ ${c.fail} failing` + ((p.failing || []).length ? ` (${p.failing.join(', ')})` : '') : c.pending ? `${c.pending} checks running` : c.pass ? 'checks passed' : '';
-    const { acts } = item(`#${p.number} ${p.title || ''}`, [`${p.ready_by || 'a computer'} said it's ready ${ago(p.ready)}`, checks, p.conflicts ? '⚠ conflicts' : '', p.doing ? `🔒 ${p.doing.by} is ${p.doing.what}` : ''].filter(Boolean).join(' · '), () => window.open(p.url, '_blank', 'noopener'));
-    const a = document.createElement('a'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Open on GitHub to merge'; a.style.color = 'var(--accent)'; a.style.fontSize = '12px'; acts.appendChild(a);
+    const { acts } = item(`#${p.number} ${p.title || ''}`, [`${p.ready_by || 'a computer'} said it's ready ${ago(p.ready)}`, checks, p.conflicts ? '⚠ conflicts' : '', p.doing ? `🔒 ${p.doing.by} is ${p.doing.what}` : ''].filter(Boolean).join(' · '), () => openPr(p.repo, p.number));
+    const a = document.createElement('a'); a.dataset.gh = ''; a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Open on GitHub to merge'; a.style.color = 'var(--accent)'; a.style.fontSize = '12px'; acts.appendChild(a);
     button(acts, 'Not ready', '', async () => { await postJson('/prs/ready', { ref: `${p.repo}#${p.number}`, ready: false }); await refreshPrs(); });
   }
 }
@@ -6541,7 +6663,7 @@ ghostFor($('text'), () => ({ key: `${state.room.id}/${state.topic || 0}/${state.
   () => !!$('suggest').querySelector('button'));
 // A note has nothing to reply to: the suggestion is the next note, and another is asked for once that one is added.
 ghostFor($('notetext'), () => ({ key: `${state.room.id}/note${state.topic || 0}/${notesHere().length}`, body: { note: 1, topic: state.topic || 0 } }));
-ghostFor($('jobsaytext'), () => ({ key: `${state.room.id}/job${$('jobsay').dataset.job}`, body: { job: Number($('jobsay').dataset.job) || 0 } }));
+ghostFor($('jobsaytext'), () => ({ key: `${state.room.id}/job${$('jobsay').dataset.job}`, topic: Number($('jobsay').dataset.topic) || 0, body: { job: Number($('jobsay').dataset.job) || 0, topic: Number($('jobsay').dataset.topic) || 0 } }));
 
 // The dialog shows the provider that is saved on the server; picking another one there saves that choice at once.
 function showPredictState(st, tried) {

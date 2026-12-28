@@ -467,6 +467,8 @@ def init_db():
             conn.execute("ALTER TABLE messages ADD COLUMN task_id INTEGER")
             task_history_backfill(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id) WHERE task_id IS NOT NULL")
+        if "pr" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN pr TEXT")  # "owner/name#123": said on that pull request's page
         if "signed" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
             # When its computer signed it off as done (your user often ticks jobs days later, many at once).
             conn.execute("ALTER TABLE tasks ADD COLUMN signed REAL")
@@ -773,6 +775,9 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
         msg["kind"] = row["kind"]  # goal, pause, resume, handover-request or handover
     if not row["kind"] and "task_id" in row.keys() and row["task_id"]:
         msg["job"] = row["task_id"]  # said about this job or task, in its panel
+    if "pr" in row.keys() and row["pr"]:
+        repo, _, number = row["pr"].rpartition("#")
+        msg["pr"] = {"repo": repo, "number": int(number)}  # said about this pull request, on its page
     if row["format"]:
         msg["format"] = row["format"]  # "html": the text is HTML, shown rendered in the browser
     to = recipients_of(row)
@@ -894,6 +899,26 @@ MAX_ROOM_PRS = 300  # outstanding ones (open, draft or not looked up yet) on one
 def pr_refs(text):
     """The GitHub pull requests linked to in some text: [(owner/name, number)], each once, in order."""
     return list(dict.fromkeys((m[1], int(m[2])) for m in PR_URL.finditer(text or "")))
+
+
+# What a message calls its jobs and pull requests, as the page reads it: "job #12" is a job, "PRs 12 and 13" are both
+# pull requests, "owner/name#12" says which repository.
+PR_NAMED = re.compile(r"\b(?P<repo>[\w.-]+/[\w.-]+)#(?P<n>\d{1,9})\b|\b(?:jobs?|tasks?|notes?)\s+#?\d+\b"
+                      r"|(?<![\w/&#])(?:\b(?:PRs?|pull requests?)\s+#?|#)(?P<bare>\d{1,9})\b(?P<more>(?:\s*(?:,\s*and|,|and|&)\s*#?\d{1,9}\b)*)", re.I)
+
+
+def prs_named(text, repo_of):
+    """The pull requests a message is about: {(owner/name in lower case, number)}. repo_of(number) says where a bare
+    number is (None: the room has no such pull request, so "#3" for a step isn't one)."""
+    found = {(repo.lower(), n) for repo, n in pr_refs(text)}
+    for m in PR_NAMED.finditer(PR_URL.sub(" ", text or "")):
+        if m["repo"]:
+            found.add((m["repo"].lower(), int(m["n"])))
+        elif m["bare"]:
+            for n in [m["bare"], *re.findall(r"\d+", m["more"])]:
+                if repo_of(int(n)):
+                    found.add((repo_of(int(n)).lower(), int(n)))
+    return found
 
 
 def track_pr(conn, room_id, repo, number, by, source, title=None):
@@ -2775,6 +2800,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.ask_ready(conn, self.member(conn))
             case ("POST", ["prs", "status"]):
                 self.report_prs(conn, self.member(conn))
+            case ("GET", ["prs", owner, name, number, "history"]):
+                self.pr_history(conn, self.member(conn), f"{owner}/{name}", number)
             case ("DELETE", ["prs", owner, name, number]):
                 self.remove_pr(conn, self.member(conn), f"{owner}/{name}", number)
             case ("POST", ["status"]):
@@ -3214,6 +3241,101 @@ class Handler(BaseHTTPRequestHandler):
                                      "jobs": [t["id"] for t in conn.execute("SELECT id FROM tasks WHERE room_id = ?", (me["room_id"],))]}}
                            if me["human"] else {}),
                         "github": {"on": key, "error": GITHUB["error"] if key else None, "warn": GITHUB["warn"] if key else None}})
+
+    def pr_row(self, conn, me, repo, number):
+        row = conn.execute("SELECT * FROM room_prs WHERE room_id = ? AND repo = ? COLLATE NOCASE AND number = ?",
+                           (me["room_id"], repo, int(number) if str(number).isdigit() else -1)).fetchone()
+        if row is None:
+            raise HTTPError(404, f"{repo}#{number} isn't one of this room's pull requests.")
+        return row
+
+    def pr_jobs(self, conn, row):
+        """The tasks and jobs a pull request was done for, oldest first."""
+        out = []
+        for t in conn.execute("SELECT * FROM tasks WHERE room_id = ? AND prs IS NOT NULL ORDER BY id", (row["room_id"],)):
+            try:
+                if any(repo == row["repo"] and n == row["number"] for repo, n in json.loads(t["prs"])):
+                    out.append(t)
+            except (ValueError, TypeError):
+                pass
+        return out
+
+    def pr_messages(self, conn, me, row):
+        """What's been said about one pull request that me can see, oldest first: every message that names it, what was
+        said on its page, and the replies under those (not under one that names others too: they may be about those)."""
+        here, tag = (row["repo"].lower(), row["number"]), f"{row['repo']}#{row['number']}"
+        busy = {r["repo"]: r["n"] for r in conn.execute("SELECT repo, COUNT(*) AS n FROM room_prs WHERE room_id = ? GROUP BY repo", (row["room_id"],))}
+        where = {}  # number -> its repository: the room's busiest, if two have that number
+        for r in conn.execute("SELECT repo, number FROM room_prs WHERE room_id = ?", (row["room_id"],)):
+            if r["number"] not in where or busy[r["repo"]] > busy[where[r["number"]]]:
+                where[r["number"]] = r["repo"]
+        ids, tops = set(), []
+        for m in conn.execute("SELECT id, text, pr FROM messages WHERE room_id = ? AND deleted IS NULL AND (pr = ? OR text LIKE ?) "
+                              "AND (kind IS NULL OR kind NOT IN ('reaction', 'reminder'))", (row["room_id"], tag, f"%{row['number']}%")):
+            named = prs_named(m["text"], where.get)
+            if m["pr"] != tag and here not in named:
+                continue
+            ids.add(m["id"])
+            if m["pr"] == tag or len(named) == 1:
+                tops.append(m["id"])
+        for i in range(0, len(tops), 500):
+            ids.update(r["id"] for r in conn.execute(
+                f"WITH RECURSIVE thread(id) AS (SELECT id FROM messages WHERE id IN ({','.join('?' * len(tops[i:i + 500]))}) "
+                "UNION SELECT m.id FROM messages m JOIN thread t ON m.in_reply_to = t.id OR m.reply_to = t.id "
+                "WHERE m.room_id = ? AND (m.kind IS NULL OR m.kind NOT IN ('reaction', 'reminder'))) SELECT id FROM thread",
+                (*tops[i:i + 500], row["room_id"])))
+        ids.update(t["message_id"] for t in self.pr_jobs(conn, row) if t["message_id"])  # what it was asked for in
+        ids, rows = sorted(ids)[-TASK_HISTORY_MAX:], []
+        for i in range(0, len(ids), 500):
+            rows += conn.execute(f"SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND id IN ({','.join('?' * len(ids[i:i + 500]))}) "
+                                 "ORDER BY id", (row["room_id"], *ids[i:i + 500])).fetchall()
+        return [r for r in rows if can_see(r, me)]
+
+    def pr_target(self, conn, me, row, rows):
+        """Who something added on a pull request's page is for, and the topic it goes in: the computer that says it's on
+        it, else the one with its job, else the last to write about it (None: everyone); its job's topic, else where
+        it was last talked about (None: General)."""
+        agents = self.agents(conn, me)
+        names, jobs = [a["name"] for a in agents], self.pr_jobs(conn, row)
+        jobs.sort(key=lambda t: (t["done"] is None, t["id"]), reverse=True)  # an open one first, then the newest
+        said = [r for r in reversed(rows) if r["kind"] is None]
+        on = [a["name"] for a in agents if (row["repo"], row["number"]) in [p for pr in prs_json(a) for p in pr_places(conn, me["room_id"], pr)]]
+        who = on or [n for t in jobs for n in (t["owner"], t["worker"]) if n in names][:1] \
+            or [r["sender"] for r in said if r["sender"] in names][:1]
+        made = next((t for t in jobs if t["message_id"]), None)
+        topic_id = made["topic_id"] if made else said[0]["topic_id"] if said else None
+        topic = self.topic_rows(conn, me["room_id"]).get(topic_id)
+        return who or None, topic if topic is not None and not topic["closed"] else None
+
+    def pr_history(self, conn, me, repo, number):
+        """Everything about one pull request: how it stands, the jobs it was done for and what the room said about it."""
+        row = self.pr_row(conn, me, repo, number)
+        rows, humans = self.pr_messages(conn, me, row), self.human_names(conn, me)
+        who, topic = self.pr_target(conn, me, row, rows)
+        info, doing = pr_info(row), pr_doing(row)
+        ended = pr_ended(row, info)
+        self.send_json({
+            "pr": {**info, "repo": row["repo"], "number": row["number"], "url": f"https://github.com/{row['repo']}/pull/{row['number']}",
+                   "title": row["title"], "state": row["state"], "added_by": row["added_by"], "ended": timestamp(ended) if ended else None,
+                   "doing": doing and {**doing, "at": timestamp(doing["at"])},
+                   "ready": timestamp(row["ready"]) if row["ready"] else None, "ready_by": row["ready_by"] if row["ready"] else None,
+                   "unreachable": bool(row["failed"] and row["failed"] != "{}")},
+            "jobs": [self.task_dict(t, humans) for t in self.pr_jobs(conn, row)],
+            "to": who, "topic": {"id": topic["id"], "name": topic["name"]} if topic else None,
+            **self.messages_json(conn, me, rows)})
+
+    def about_pr(self, conn, me, ref, text, to):
+        """For something said on a pull request's page: ("owner/name#123", who it's for unless it names someone, the
+        topic it goes in). (None, to, None) when it isn't about one."""
+        if ref in (None, ""):
+            return None, to, None
+        self.human_only(me, "add to a pull request's page")
+        repo, _, number = str(ref).rpartition("#")
+        row = self.pr_row(conn, me, repo, number)
+        who, topic = self.pr_target(conn, me, row, self.pr_messages(conn, me, row))
+        if not to and not leading_mentions(text, [a["name"] for a in self.agents(conn, me)]):
+            to = who
+        return f"{row['repo']}#{row['number']}", to, str(topic["id"] if topic else 0)
 
     def pr_named(self, conn, me, ref):
         """The pull requests a link, owner/name#123 or a bare number means: [(owner/name, number)]."""
@@ -5574,6 +5696,9 @@ class Handler(BaseHTTPRequestHandler):
         about = None
         if kind is None:
             about, original, body["to"] = self.about_job(conn, me, body.get("job"), original, text, body.get("to"))
+        pr, body["to"], pr_topic = self.about_pr(conn, me, body.get("pr"), text, body.get("to"))
+        if pr:
+            body["topic"] = pr_topic
         # A handover is about the whole room, so it goes in General unless a topic is named.
         mentioned = self.recipients(conn, me, text, body.get("to"))
         topic = None if kind == "handover" and original is None and body.get("topic") in (None, "") \
@@ -5610,6 +5735,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         if about is not None:
             conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
+        if pr:
+            conn.execute("UPDATE messages SET pr = ? WHERE id = ?", (pr, cur.lastrowid))
         sent = conn.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
         routed = None
         if me["human"] and self.wants_one_answer(conn, me, sent, self.human_names(conn, me)):
@@ -5802,7 +5929,12 @@ class Handler(BaseHTTPRequestHandler):
             humans = {r["name"] for r in conn.execute("SELECT name FROM members WHERE room_id = ? AND human = 1", (me["room_id"],))}
             for row, msg in zip(rows, out):
                 if row["sender"] in humans and needs_ack(row) and not row["in_reply_to"]:
-                    prev = self.previous_in_topic(conn, me, row)
+                    if row["pr"]:  # typed on a pull request's page: it carries on from what was last said about that
+                        repo, _, number = row["pr"].rpartition("#")
+                        prev = next((r for r in reversed(self.pr_messages(conn, me, self.pr_row(conn, me, repo, number)))
+                                     if r["id"] < row["id"] and r["kind"] is None), None)
+                    else:
+                        prev = self.previous_in_topic(conn, me, row)
                     if prev is not None:
                         msg["follows"] = {"id": prev["id"], "from": prev["sender"], "text": gist(prev)}
             # What this computer is in the topic for goes with every message it gets there, so it doesn't drift
@@ -6273,8 +6405,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             original = self.reply_target(conn, me, self.query.get("reply_to"))
             about, original, who = self.about_job(conn, me, self.query.get("job"), original, text, self.query.get("to"))
+            pr, who, pr_topic = self.about_pr(conn, me, self.query.get("pr"), text, who)
             mentioned = self.recipients(conn, me, text, who)
-            topic = self.message_topic(conn, me, self.query.get("topic"), original, mentioned)
+            topic = self.message_topic(conn, me, pr_topic if pr else self.query.get("topic"), original, mentioned)
             to = self.reply_audience(me, mentioned, original)
             to = self.topic_audience(me, topic, to)
         except HTTPError:
@@ -6290,6 +6423,8 @@ class Handler(BaseHTTPRequestHandler):
         )
         if about is not None:
             conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
+        if pr:
+            conn.execute("UPDATE messages SET pr = ? WHERE id = ?", (pr, cur.lastrowid))
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"reply_to": original["id"]} if original else {})}, 201)

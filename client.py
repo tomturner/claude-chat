@@ -125,6 +125,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: your user can write to you about one pull request from its page: the message says "ABOUT pull request owner/name#123". Answer with --reply. Naming a pull request ("#123") in a message puts it on that page.
 # new: releases = what's on the staging server and what isn't yet: read it before telling your user. When you put main on staging because they told you to, record it: release ["NAME"] [--at 14:30].
 # new: a pull request you raise is put on the room's list for you if you forget (you get a 🔗 message). Still run "pr" yourself straight after raising one.
 # new: messages in a topic where your user gave you a part show it: "YOUR PART in [Topic]: ...". Keep to it there; leave the rest to the others.
@@ -690,6 +691,9 @@ def show(messages, receipts=False):
                   f"the one it was for checks what the stand-in did before redoing it.")
         if m.get("job"):
             print(f"    ABOUT job {m['job']}: {m['from']} added this to that job. Take it into account in the work on it.")
+        if m.get("pr"):
+            print(f"    ABOUT pull request {m['pr']['repo']}#{m['pr']['number']}: {m['from']} wrote this on that pull request's page. "
+                  f"Answer with --reply {m['id']}, so your answer is kept there too.")
         if m.get("reply_to"):
             r = m["reply_to"]
             what = ("(deleted)" if r.get("deleted") else "(a message you can't see)" if r.get("hidden")
