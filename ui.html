@@ -6486,7 +6486,7 @@ $('text').addEventListener('click', updateTarget);
 // put in the box until Tab takes it, so Enter sends what was typed and no more.
 const predict = { on: false, seen: new Map(), trouble: '' };
 // Suggestions already paid for are kept for the tab's lifetime, so a reload or clicking back into a box doesn't ask again.
-try { for (const [k, v] of JSON.parse(sessionStorage.getItem('predicted') || '[]')) predict.seen.set(k, v); } catch (e) {}
+try { for (const [k, v] of JSON.parse(sessionStorage.getItem('predicted') || '[]')) if (v) predict.seen.set(k, v); } catch (e) {}  // a blank answer is asked again after a reload
 function keepPredicted(key, text) {
   if (predict.seen.size > 200) predict.seen.clear();
   predict.seen.set(key, text);

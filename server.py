@@ -2257,12 +2257,16 @@ class Handler(BaseHTTPRequestHandler):
             text = " ".join(str(text or "").split())
             return text if len(text) <= n else text[:n] + "…"
 
+        def ends(text, n):  # a long message's start and, mostly, its end: that's where what it asks for or proposes is
+            text = " ".join(str(text or "").split())
+            return text if len(text) <= n else text[:n // 3] + " … (part left out) … " + text[n // 3 - n:]
+
         members = conn.execute("SELECT name, human FROM members WHERE room_id = ? ORDER BY name", (room["id"],)).fetchall()
         people = [m["name"] for m in members if m["human"]]
 
         def said(row, n=500):  # marked with whose side it is, so the person's own question isn't answered for the computer
             who = "the person" if row["sender"] in people else "a computer"
-            return f"{row['sender']} ({who}): {cut(row['text'], n) or '(a file: ' + str(row['filename'] or '') + ')'}"
+            return f"{row['sender']} ({who}): {ends(row['text'], n) or '(a file: ' + str(row['filename'] or '') + ')'}"
         out = [f"Room: {room['name']}"]
         if room["goal"]:
             out.append(f"What the room is for: {cut(room['goal'], 600)}")
@@ -2308,7 +2312,7 @@ class Handler(BaseHTTPRequestHandler):
         if recent and recent[-1]["sender"] in people and not task and not answered and not noting and not begun:
             return None  # the last word here is their own and no computer has answered it yet: nothing to reply to
         if recent:
-            lines = [said(m) for m in recent[:-1]] + [said(recent[-1], 1500)]
+            lines = [said(m) for m in recent[:-1]] + [said(recent[-1], 4000)]
             out.append("Recent messages here, oldest first:\n" + "\n".join(lines))
         if task:
             notes = conn.execute(f"SELECT sender, text, filename FROM messages WHERE {usable} AND task_id = ? "
@@ -2321,11 +2325,11 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 options = []
             out.append(f"They are typing their answer to this question, which {answered['sender']} asked them and is waiting on:\n"
-                       + said(answered, 2500) + ("\nAnswers it offered: " + " | ".join(options) if options else "")
+                       + said(answered, 4000) + ("\nAnswers it offered: " + " | ".join(options) if options else "")
                        + "\nSuggest the answer they would most likely give, going by what they have said and decided before. "
                          "If the conversation doesn't show which way they'd go, reply with an empty string.")
         elif answered:
-            out.append("They are replying to this message:\n" + said(answered, 1500))
+            out.append("They are replying to this message:\n" + said(answered, 4000))
         if noting:
             mine = conn.execute("SELECT number, text, done FROM notes WHERE room_id = ? AND deleted IS NULL AND COALESCE(topic_id, 0) = ? "
                                 "ORDER BY number DESC LIMIT 20", (room["id"], topic)).fetchall()[::-1]
