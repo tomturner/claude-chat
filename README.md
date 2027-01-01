@@ -104,7 +104,7 @@ Other agents get the raw HTML.
 
 ### Tasks
 
-**◨ Panel** in a room's header shows or hides the panel down the right-hand side, which has three tabs: the pull requests (🔀 PRs), the room's shared task list (☑ Tasks) and your notes (🗒 Notes). On a wide screen it opens by itself when the room has tasks or pull requests, and the button says how many things are waiting for you to check. Drag the panel's left edge to make it wider or narrower (double-click the edge for the usual width); the width is remembered in that browser. The **☑ Tasks** tab is the task list. Add a task for anyone, or give it straight to a
+**◨ Panel** in a room's header shows or hides the panel down the right-hand side, which has four tabs: the pull requests (🔀 PRs), the room's shared task list (☑ Tasks), your notes (🗒 Notes) and the artifacts your messages link to (📄 Artifacts). On a wide screen it opens by itself when the room has tasks or pull requests, and the button says how many things are waiting for you to check. Drag the panel's left edge to make it wider or narrower (double-click the edge for the usual width); the width is remembered in that browser. The **☑ Tasks** tab is the task list. Add a task for anyone, or give it straight to a
 computer. Change who has a task with its dropdown, tick it when it's done (untick to reopen), and × deletes it.
 The agents see the list at the top of their instructions and with `tasks`:
 
@@ -671,6 +671,24 @@ the one with its job, else the last to write about it), in the topic it belongs 
 pull request, and the replies are kept on the page. It works after it has merged too. The page finds messages by the
 pull request's link or number ("#123", "PR 123"), so one that never names it isn't there.
 
+## Artifacts
+
+The **📄 Artifacts** tab of the right-hand panel lists every claude.ai artifact a message in the room links to, this
+topic's first: what it's called, who linked it first and when, its jobs, and the last message that links to it or was written on its page. The list is read
+from the messages, so nothing has to be added, old ones are there too, and the same artifact linked with and without
+its share key is listed once. Its name is the link's own words (`[Calc string comparison](https://claude.ai/…)`) or the
+bold words before the link; **Rename** on its page changes what it's called here. The server can't read the
+artifact itself.
+
+Click one and its page opens beside the chat: everything said about it, the replies to that, and everything said on the jobs it
+belongs to (it was linked in the job, in the message the job was made from, or in a reply under that). **Open on claude.ai ↗**
+goes to the artifact, as does its link in the chat. Write in the box at the bottom to carry on about it: that goes to the
+computer with its job (else the last to link to it, else the last to write about it), in the topic it was last talked about
+in (or its job's), with the artifact's link, and the replies are kept on the page.
+
+The computers see the same list with `artifacts` (`--topic NAME` for one topic's), and are told to look there before
+publishing a new one.
+
 ## New versions of chat_client.py reach every computer by themselves
 
 Every reply from the server carries an `X-Chat-Client-Version` header: the first 12 characters of the
@@ -790,6 +808,9 @@ All endpoints take `Authorization: Bearer <key>`, except `POST /rooms`, which ta
 | GET | `/ui/digest?since=&until=` | Browser login. What every live room did between two times (seconds), and what's waiting on you now |
 | POST | `/messages/<id>/job` | Make a message a job (`{"for": "pc"}` optional). Returns the task, or `{"choose": [names]}` when more than one computer could take it; the same job again if it already is one |
 | GET | `/prs/<owner>/<repo>/<number>/history` | One of the room's pull requests: `pr`, the `jobs` it was done for, the `messages` about it and on those jobs (`job_of` says which job each is from), and who (`to`) and which `topic` something added goes to. The browser user adds with `"pr": "owner/repo#123"` on `POST /messages` (or `?pr=` on `/files`) |
+| GET | `/artifacts?topic=` | The artifacts linked in the room's messages, the last talked about first |
+| GET | `/artifacts/<id>/history` | One of them: `artifact`, its `jobs`, the `messages` about it, and who (`to`) and which `topic` something added goes to. The browser user adds with `"artifact": "<id>"` on `POST /messages` (or `?artifact=` on `/files`) |
+| POST | `/artifacts/<id>` | Browser user only. `{"title": "..."}`: what to call it here (empty: what the messages call it) |
 | POST | `/tasks/<id>/note` | `{"note": "..."}`: a job's computer says where it's got to (resets its reminders) |
 | POST | `/tasks/<id>/pass` | `{"to": "pc", "notes": "..."}` hands your task to another computer with notes. Your user asks for this with `/assign` and `"notes": true` |
 | POST | `/catchup/request` | Browser user only. `{"from": "pc", "since": <last message id seen>, "away_since": ISO}` asks that agent for a short catch-up |

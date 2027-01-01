@@ -833,6 +833,10 @@
   #prtab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #prpanel:not([data-tab="prs"]) #prtab { display: none; }
   #sidetabs button { padding-left: 8px; padding-right: 8px; }
+  /* four tabs with their counts: no icons in a narrow panel, and a second line rather than one out of sight */
+  #prpanel > header { container-type: inline-size; }
+  #sidetabs { flex-wrap: wrap; }
+  @container (max-width: 480px) { #sidetabs .ic { display: none; } #sidetabs button { padding-left: 6px; padding-right: 6px; font-size: 13px; } }
   /* your notes too: the new-note box on top, each note's buttons on a row of their own beneath it */
   #prpanel #notepanel { flex: 1; min-height: 0; max-height: none; border-bottom: none; padding: 8px 12px 12px; }
   #prpanel #notepanel header { min-height: 22px; }
@@ -890,6 +894,19 @@
   #prlist .recent summary { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 12px 4px; cursor: pointer; }
   #prlist .pr.gone .title { color: var(--muted); }
   #prlist .none { color: var(--muted); font-size: 13px; padding: 14px 12px; }
+  /* the artifacts (pages on claude.ai) the room's messages link to */
+  #artpanel { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0; }
+  #prpanel:not([data-tab="arts"]) #artpanel { display: none; }
+  #artpanel .sect { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 8px 12px 2px; }
+  #artpanel .art { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #artpanel .top { display: flex; gap: 8px; align-items: baseline; }
+  #artpanel .top a { color: var(--accent); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+  #artpanel .top a:hover { text-decoration: underline; }
+  #artpanel .top .out { margin-left: auto; white-space: nowrap; font-weight: 400; }
+  #artpanel .sub { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  #artpanel .sub a { color: var(--accent); text-decoration: none; }
+  #artpanel .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  #artpanel .none { color: var(--muted); font-size: 13px; padding: 14px 12px; }
   #prfoot { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
   #prfoot .stale { color: #b9770e; }
   #prfoot .keyline button { border: none; background: none; color: var(--accent); padding: 0; font-size: 12px; text-decoration: underline; }
@@ -1110,7 +1127,7 @@
       <div><strong id="roomname">Pick a room</strong></div>
       <div class="tools">
         <button type="button" id="waitbtn" class="hidden" title="Everything in this room that's waiting on you, in one list: questions to answer, jobs to check and pull requests to merge">⏳ Waiting on you</button>
-        <button type="button" id="sidebtn" class="hidden" aria-pressed="false" title="Show or hide the panel on the right: the room's pull requests, its tasks and jobs, and your notes">◨ Panel<span class="n"></span></button>
+        <button type="button" id="sidebtn" class="hidden" aria-pressed="false" title="Show or hide the panel on the right: the room's pull requests, its tasks and jobs, your notes and its artifacts">◨ Panel<span class="n"></span></button>
         <button type="button" id="tasksbtn" class="hidden" title="The room's task list: who's doing what, and what's still free">☑ Tasks</button>
         <button type="button" id="notesbtn" class="hidden" aria-pressed="false" title="Your own notes on this topic: things to do, things to ask, notes from a meeting. No computer sees one until you refer to it in a message.">🗒 Notes<span class="n"></span></button>
         <button type="button" id="jobsbtn" class="hidden" aria-pressed="false" title="Every job and task in this room on one page: search them, and filter by open, waiting for your check or closed">📋 Jobs</button>
@@ -1174,13 +1191,14 @@
       <div class="muted">Enter to send, Shift+Enter for a new line. Paste or drop images to attach them. Start with @name so only that computer gets it.</div>
     </form>
   </section>
-  <aside id="prpanel" aria-label="Pull requests, tasks and your notes">
+  <aside id="prpanel" aria-label="Pull requests, tasks, your notes and artifacts">
     <div id="sidegrip" title="Drag to make the panel wider or narrower. Double-click for the usual width."></div>
     <header>
       <div id="sidetabs" role="tablist">
-        <button type="button" id="tabprs" role="tab" aria-controls="prtab" title="The room's open pull requests">🔀 PRs<span class="n"></span></button>
-        <button type="button" id="tabtasks" role="tab" aria-controls="taskpanel" title="The room's tasks and jobs: who's doing what, and what's waiting for you to check">☑ Tasks<span class="n"></span></button>
-        <button type="button" id="tabnotes" role="tab" aria-controls="notepanel" title="Your own notes on this topic: to-dos, questions, the notes of a meeting">🗒 Notes<span class="n"></span></button>
+        <button type="button" id="tabprs" role="tab" aria-controls="prtab" title="The room's open pull requests"><span class="ic">🔀 </span>PRs<span class="n"></span></button>
+        <button type="button" id="tabtasks" role="tab" aria-controls="taskpanel" title="The room's tasks and jobs: who's doing what, and what's waiting for you to check"><span class="ic">☑ </span>Tasks<span class="n"></span></button>
+        <button type="button" id="tabnotes" role="tab" aria-controls="notepanel" title="Your own notes on this topic: to-dos, questions, the notes of a meeting"><span class="ic">🗒 </span>Notes<span class="n"></span></button>
+        <button type="button" id="tabarts" role="tab" aria-controls="artpanel" title="The artifacts (pages on claude.ai) this room's messages link to"><span class="ic">📄 </span>Artifacts<span class="n"></span></button>
       </div>
       <button type="button" id="prclose" title="Hide this panel (◨ Panel at the top brings it back)">✕</button>
     </header>
@@ -1194,6 +1212,7 @@
         <div id="prmsg"></div>
       </div>
     </div>
+    <div id="artpanel" role="tabpanel" aria-label="Artifacts"></div>
     <div id="taskpanel" class="hidden" role="tabpanel"></div>
     <div id="notepanel" class="hidden" role="tabpanel" aria-label="Your notes">
       <header><span class="muted" id="notewhere"></span><label title="Show the notes of every topic in this room"><input type="checkbox" id="noteall"> Whole room</label></header>
@@ -1778,6 +1797,7 @@ function closeRoom() {
   $('roomname').textContent = 'Pick a room'; $('roominfo').textContent = '';
   state.me = null; renderRoomExtras(); renderProgress(); showColor(null);
   state.tasks = []; $('taskpanel').classList.add('hidden'); $('planpanel').classList.add('hidden'); state.plansShow = false;
+  state.arts = null; renderArts();
   state.notes = []; $('notesbtn').classList.add('hidden'); $('notepanel').classList.add('hidden');
   renderRooms(); renderSearchScope();
 }
@@ -1806,6 +1826,7 @@ async function openRoom(id) {
   $('prsbtn').classList.remove('hidden'); state.prs = null; renderPrs(); refreshPrs().catch(() => {}); $('statsbtn').classList.remove('hidden');
   if ($('relbox').open) $('relbox').close();
   $('relbtn').classList.remove('hidden'); state.releases = []; refreshReleases().catch(() => {});
+  state.arts = null; renderArts(); refreshArts().catch(() => {});
   $('notesbtn').classList.remove('hidden'); state.notes = []; noteUi.open.clear(); noteUi.editing = 0; $('notetext').value = ''; renderNotes(); refreshNotes().catch(() => {});
   $('jobsbtn').classList.remove('hidden'); hideJobsPage(); jobsPg.list = null; jobsPg.topic = ''; jobsPg.who = '';
   closeDoc();
@@ -3749,6 +3770,10 @@ function buildMessage(m) {
     const a = document.createElement('a'); a.className = 'aboutpr'; a.href = `https://github.com/${m.pr.repo}/pull/${m.pr.number}`;
     a.textContent = ` 🔀 about #${m.pr.number}`; a.title = 'Written on this pull request\'s page: open it'; meta.appendChild(a);
   }
+  if (m.artifact && !m.deleted) {
+    const a = document.createElement('a'); a.className = 'aboutpr'; a.href = '#'; a.textContent = ` 📄 about ${m.artifact.title ? (m.artifact.title.length > 40 ? m.artifact.title.slice(0, 40) + '…' : m.artifact.title) : 'an artifact'}`;
+    a.title = 'Written on this artifact\'s page: open it'; a.addEventListener('click', e => { e.preventDefault(); openArtifact(m.artifact.id); }); meta.appendChild(a);
+  }
   if (m.to && !sameAsTopic) { const to = document.createElement('span'); to.className = 'to'; to.textContent = ' → ' + m.to.join(', ') + ' only'; meta.appendChild(to); }
   if (m.redirected) {
     const rd = document.createElement('span'); rd.className = 'to';
@@ -4545,14 +4570,14 @@ function closeDoc() {
   if (jobsPg.on) renderJobsPage();  // nothing is picked out in the list any more
 }
 
-function docButtons(kind) {  // kind: 'list', 'file', 'message', 'job' or 'pr'
+function docButtons(kind) {  // kind: 'list', 'file', 'message', 'job', 'pr' or 'art'
   const doc = kind === 'file' || kind === 'message';
-  $('docback').classList.toggle('hidden', kind === 'list' || kind === 'job' || kind === 'pr');
+  $('docback').classList.toggle('hidden', kind === 'list' || kind === 'job' || kind === 'pr' || kind === 'art');
   for (const id of ['docsrc', 'doccopy']) $(id).classList.toggle('hidden', !doc);
   $('docdl').classList.toggle('hidden', kind !== 'file');
   $('docver').classList.add('hidden'); $('doctocbtn').classList.add('hidden'); $('doctoc').classList.add('hidden');
   $('docnew').classList.add('hidden');
-  if (kind !== 'job' && kind !== 'pr') $('jobsay').classList.add('hidden');
+  if (kind !== 'job' && kind !== 'pr' && kind !== 'art') $('jobsay').classList.add('hidden');
 }
 
 // Every document in the room, newest first, one row per name (the newest version).
@@ -4796,7 +4821,7 @@ function historyEntry(m, origin, trim) {
     return row;
 }
 
-// The box under a job's or pull request's history. key: the job's number, or "owner/name#123".
+// The box under a job's, pull request's or artifact's history. key: the job's number, "owner/name#123" or "artifact:<id>".
 function sayBox(open, key, topic, placeholder, hint) {
   const say = $('jobsay'); open = open && !state.room?.archived;
   say.classList.toggle('hidden', !open);
@@ -4847,6 +4872,38 @@ function prLines(m, number) {
   return mine.length && mine.length < lines.length ? mine.join('\n\n') + '\n\n*(from a longer message about several pull requests: ↗ shows all of it)*' : m.text;
 }
 
+// The jobs a pull request or an artifact belongs to, at the top of its page.
+function jobsBlock(title, jobs) {
+  const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text) x.textContent = text; return x; };
+  const l = el('div', 'last'); l.append(el('b', '', title));
+  for (const t of jobs) {
+    const d = el('div', 'prjob'), a = el('a', '', `${t.job ? '📌 Job' : '📋 Task'} ${t.id}`); a.href = '#'; a.title = 'Everything about it';
+    a.addEventListener('click', e => { e.preventDefault(); openJob(t.id); });
+    d.append(a, `: ${t.text.length > 300 ? t.text.slice(0, 300) + '…' : t.text} `,
+      el('span', 'muted', t.state === 'done' ? (t.obe ? '(no longer needed)' : '(done)') : t.for_user ? '(signed off, for you to check)' : t.owner ? `(${t.owner} has it)` : '(nobody has it yet)'));
+    l.append(d);
+  }
+  return l;
+}
+// One message on a pull request's or an artifact's page. lines(): its text cut down to what's about this one.
+function aboutEntry(m, jobs, jobOf, lines) {
+  const from = jobs.find(t => t.job && t.job.message === m.id);
+  const job = jobs.find(t => t.id === (jobOf || {})[m.id]);  // part of a job it belongs to: shown as that job's page does
+  const row = historyEntry(job ? m : { ...m, text: lines() }, from ? `the message job ${from.id} was made from` : '', job && (s => jobNoteText(s, job)));
+  if (job && !from) {
+    const a = document.createElement('a'); a.className = 'chip'; a.textContent = `${job.job ? '📌 job' : '📋 task'} ${job.id}`; a.href = '#';
+    a.title = 'Part of what was said on this ' + (job.job ? 'job' : 'task') + ': open it';
+    a.addEventListener('click', e => { e.preventDefault(); openJob(job.id); });
+    row.firstChild.children[1].after(a);
+  }
+  const r = m.reply_to;  // what it answers, which often says what it's about
+  if (r && r.text) {
+    const q = document.createElement('div'); q.className = 'prquote'; q.textContent = `↩ ${r.from === state.user ? 'You' : r.from}: ${r.text}`;
+    row.firstChild.after(q);
+  }
+  return row;
+}
+
 function renderPr({ pr: p, jobs, job_of: jobOf, messages, to, topic }, fresh) {
   const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
   $('doctitle').textContent = `🔀 Pull request #${p.number}`; $('docmeta').textContent = p.repo;
@@ -4862,36 +4919,110 @@ function renderPr({ pr: p, jobs, job_of: jobOf, messages, to, topic }, fresh) {
   head.append(el('div', 'what', p.title || `Pull request #${p.number}`), facts);
   if (!gone && p.failing && p.failing.length) head.append(el('div', 'last', '✗ Failing: ' + p.failing.join(', ')));
   head.append(gh);
-  if (jobs.length) {
-    const l = el('div', 'last'); l.append(el('b', '', 'What it was done for'));
-    for (const t of jobs) {
-      const d = el('div', 'prjob'), a = el('a', '', `${t.job ? '📌 Job' : '📋 Task'} ${t.id}`); a.href = '#'; a.title = 'Everything about it';
-      a.addEventListener('click', e => { e.preventDefault(); openJob(t.id); });
-      d.append(a, `: ${t.text.length > 300 ? t.text.slice(0, 300) + '…' : t.text} `,
-        el('span', 'muted', t.state === 'done' ? (t.obe ? '(no longer needed)' : '(done)') : t.for_user ? '(signed off, for you to check)' : t.owner ? `(${t.owner} has it)` : '(nobody has it yet)'));
-      l.append(d);
-    }
-    head.append(l);
-  }
+  if (jobs.length) head.append(jobsBlock('What it was done for', jobs));
   box.append(head);
   if (!messages.length) box.append(el('div', 'none', "Nothing in this room's chat names this pull request yet" + (p.added_by ? ` (${p.added_by} put it on the list)` : '') + '. Add something below to start.'));
-  for (const m of messages) {
-    const from = jobs.find(t => t.job && t.job.message === m.id);
-    const job = jobs.find(t => t.id === (jobOf || {})[m.id]);  // part of a job it was done for: shown as that job's page does
-    const row = historyEntry(job ? m : { ...m, text: prLines(m, p.number) }, from ? `the message job ${from.id} was made from` : '', job && (s => jobNoteText(s, job)));
-    if (job && !from) {
-      const a = el('a', 'chip', `${job.job ? '📌 job' : '📋 task'} ${job.id}`); a.href = '#'; a.title = 'Part of what was said on this ' + (job.job ? 'job' : 'task') + ': open it';
-      a.addEventListener('click', e => { e.preventDefault(); openJob(job.id); });
-      row.firstChild.children[1].after(a);
-    }
-    const r = m.reply_to;  // what it answers, which often says what the pull request is for
-    if (r && r.text) row.firstChild.after(el('div', 'prquote', `↩ ${r.from === state.user ? 'You' : r.from}: ${r.text}`));
-    box.append(row);
-  }
+  for (const m of messages) box.append(aboutEntry(m, jobs, jobOf, () => prLines(m, p.number)));
   body.replaceChildren(box);
   if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;
   sayBox(true, `${p.repo}#${p.number}`, topic?.id, `Add more about pull request #${p.number}…`,
     (to ? `Goes to ${to.join(', ')}` : 'Goes to every computer') + ` in ${topic ? '# ' + topic.name : 'General'}, and is kept here`);
+}
+
+// ---- everything about one artifact (a page on claude.ai), in the reader: its jobs and what's been said about it ----
+
+const artName = a => a.title || `Untitled artifact (${a.id.slice(0, 6)})`;
+async function openArtifact(id) {
+  const room = state.room, is = () => docState.cur?.art === id, fresh = !is();
+  if (fresh) {
+    docState.cur = { art: id }; docState.jobKey = '';
+    docShow(true); docButtons('art'); $('jobsay').classList.add('hidden');
+    $('doctitle').textContent = '📄 Artifact'; $('docmeta').textContent = '';
+    $('docbody').replaceChildren(Object.assign(document.createElement('div'), { className: 'doclist', textContent: 'Loading…' }));
+  }
+  let data;
+  try { data = await keyed(`/artifacts/${id}/history`); }
+  catch (e) { if (fresh && is()) $('docbody').firstChild.textContent = e.message; return; }
+  if (room !== state.room || !is()) return;
+  const key = JSON.stringify(data);
+  if (key === docState.jobKey) return;
+  docState.jobKey = key;
+  renderArtifact(data, fresh);
+}
+
+// A long message that only mentions it, or lists several: just the lines that link to this one.
+function artLines(m, id) {
+  if (m.format === 'html') return m.text;
+  const named = new Set([...m.text.matchAll(/claude\.(?:ai|site)\/(?:code\/|public\/)?artifacts?\/([\w-]+)/g)].map(x => x[1]));
+  if (!named.has(id) || (named.size < 2 && m.text.length < 4000)) return m.text;
+  const lines = m.text.split('\n'), mine = lines.filter(l => l.includes(id));
+  return mine.length < lines.length ? mine.join('\n\n') + '\n\n*(from a longer message: ↗ shows all of it)*' : m.text;
+}
+
+function renderArtifact({ artifact: a, jobs, job_of: jobOf, messages, to, topic }, fresh) {
+  const body = $('docbody'), wasAtEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+  $('doctitle').textContent = '📄 Artifact'; $('docmeta').textContent = a.topics.map(t => t.id ? '# ' + t.name : roomTopics().length ? 'General' : '').filter(Boolean).join(', ');
+  const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text) x.textContent = text; return x; };
+  const box = el('div', 'jobhist'), head = el('div', 'jobhead'), facts = el('div', 'facts');
+  facts.append(el('span', 'chip', `first linked by ${a.by === state.user ? 'you' : a.by} ${ago(a.time)}`));
+  const go = el('a', 'ghlink', 'Open on claude.ai ↗'); go.href = a.url; go.target = '_blank'; go.rel = 'noopener noreferrer';
+  head.append(el('div', 'what', artName(a)), facts, go);
+  if (!state.room.archived) {
+    const b = el('button', 'ghlink', 'Rename'); b.type = 'button'; b.style.marginLeft = '6px'; b.style.background = 'none';
+    b.title = 'What to call it here. Nothing changes on claude.ai.';
+    b.addEventListener('click', async () => {
+      const title = window.prompt('What to call this artifact here (empty: what the messages call it)', a.title || '');
+      if (title === null) return;
+      try { await postJson(`/artifacts/${a.id}`, { title }); await Promise.all([refreshArts(), openArtifact(a.id)]); } catch (err) { window.alert(err.message); }
+    });
+    head.append(b);
+  }
+  if (jobs.length) head.append(jobsBlock(jobs.length === 1 ? 'The job it belongs to' : 'The jobs it belongs to', jobs));
+  box.append(head);
+  for (const m of messages) box.append(aboutEntry(m, jobs, jobOf, () => artLines(m, a.id)));
+  body.replaceChildren(box);
+  if (!fresh && wasAtEnd) body.scrollTop = body.scrollHeight;
+  sayBox(true, `artifact:${a.id}`, topic?.id, 'Add more about this artifact…',
+    (to ? `Goes to ${to.join(', ')}` : 'Goes to every computer') + ` in ${topic ? '# ' + topic.name : 'General'}, with the artifact's link, and is kept here`);
+}
+
+async function refreshArts() {
+  const room = state.room;
+  if (!room || !state.key) return;
+  const { artifacts } = await keyed('/artifacts');
+  if (room !== state.room) return;
+  state.arts = artifacts; renderArts();
+}
+
+// The Artifacts tab: this topic's first, then the rest of the room's.
+function renderArts() {
+  const list = state.arts || [], here = state.topic || 0;
+  $('tabarts').querySelector('.n').textContent = list.length ? ' ' + list.length : '';
+  if (paintSide('arts') !== 'arts') return;
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const box = $('artpanel'), topics = roomTopics(), at = box.scrollTop; box.replaceChildren();
+  if (!state.arts) { box.append(mk('div', 'none', 'Loading…')); return; }
+  if (!list.length) { box.append(mk('div', 'none', "No artifacts yet. When a message in this room links to one on claude.ai, it's listed here.")); return; }
+  const mine = list.filter(a => a.topics.some(t => t.id === here)), rest = list.filter(a => !mine.includes(a));
+  const name = here ? '# ' + (topics.find(t => t.id === here)?.name || 'this topic') : 'General';
+  for (const [title, arts] of topics.length ? [[name, mine], ['Elsewhere in this room', rest]] : [['', list]]) {
+    if (!arts.length) continue;
+    if (title) box.append(mk('div', 'sect', `${title} · ${arts.length}`));
+    for (const a of arts) {
+      const row = mk('div', 'art'), top = mk('div', 'top'), open = mk('a', '', artName(a)), out = mk('a', 'out', 'open ↗');
+      open.href = '#'; open.title = "Everything said about it, and its jobs";
+      open.addEventListener('click', e => { e.preventDefault(); openArtifact(a.id); });
+      out.href = a.url; out.target = '_blank'; out.rel = 'noopener noreferrer'; out.title = 'Open it on claude.ai';
+      top.append(open, out); row.append(top);
+      const sub = mk('div', 'sub', `linked by ${a.by === state.user ? 'you' : a.by} ${ago(a.time)}`); sub.title = new Date(a.time).toLocaleString();
+      const where = topics.length ? a.topics.filter(t => arts === rest || t.id !== here).map(t => t.id ? '# ' + t.name : 'General').join(', ') : '';
+      if (where) sub.append(arts === rest ? ` · ${where}` : ` · also in ${where}`);
+      prJobs(sub, a.jobs, true);
+      row.append(sub, mk('div', 'sub said', `${a.last.from === state.user ? 'You' : a.last.from}, ${ago(a.last.time)}: ${a.last.text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+/g, '(link)').replace(/\*\*|`/g, '')}`));
+      box.append(row);
+    }
+  }
+  box.scrollTop = at;
 }
 
 let jobSayFiles = [];  // pictures and files waiting to go with what's typed in the job's box
@@ -4921,7 +5052,7 @@ $('jobsay').addEventListener('drop', e => {
   e.preventDefault(); e.stopPropagation(); addJobSayFiles(e.dataTransfer.files);
 });
 async function sendJobSay() {
-  const say = $('jobsay'), input = $('jobsaytext'), id = say.dataset.job, about = id.includes('#') ? { pr: id } : { job: Number(id) }, text = input.value.trim(), files = jobSayFiles.slice();
+  const say = $('jobsay'), input = $('jobsaytext'), id = say.dataset.job, about = id.startsWith('artifact:') ? { artifact: id.slice(9) } : id.includes('#') ? { pr: id } : { job: Number(id) }, text = input.value.trim(), files = jobSayFiles.slice();
   if ((!text && !files.length) || !id || say.dataset.busy) return;
   say.dataset.busy = '1';
   try {
@@ -4936,8 +5067,8 @@ async function sendJobSay() {
     if (docState.jobDrafts) delete docState.jobDrafts[id];
     await tick();
     const c = docState.cur;
-    if (about.job ? c?.job === about.job : c?.pr && `${c.pr.repo}#${c.pr.number}` === id) {
-      await (about.job ? openJob(about.job) : openPr(c.pr.repo, c.pr.number)); $('docbody').scrollTop = $('docbody').scrollHeight;
+    if (about.job ? c?.job === about.job : about.artifact ? c?.art === about.artifact : c?.pr && `${c.pr.repo}#${c.pr.number}` === id) {
+      await (about.job ? openJob(about.job) : about.artifact ? openArtifact(about.artifact) : openPr(c.pr.repo, c.pr.number)); $('docbody').scrollTop = $('docbody').scrollHeight;
     }
   } catch (err) { window.alert('Could not send it: ' + err.message); }
   finally { delete say.dataset.busy; }
@@ -5165,7 +5296,7 @@ async function refreshAll() {
     const fresh = state.room && state.rooms.find(r => r.id === state.room.id);
     if (state.room && !fresh) { location.hash = ''; closeRoom(); return; }  // deleted in another browser
     if (fresh && (!!fresh.archived !== !!state.room.archived || fresh.color !== state.room.color)) { state.room = fresh; showArchived(fresh); }
-    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); await refreshReleases(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); if (docState.cur?.pr) openPr(docState.cur.pr.repo, docState.cur.pr.number).catch(() => {}); }
+    if (state.room) { await fetchMessages(); await refreshReceipts(); await refreshQuestions(); await refreshInfo(); await refreshTasks(); await refreshNotes(); await refreshPrs(); await refreshReleases(); await refreshArts(); if (docState.cur?.job) openJob(docState.cur.job).catch(() => {}); if (docState.cur?.pr) openPr(docState.cur.pr.repo, docState.cur.pr.number).catch(() => {}); if (docState.cur?.art) openArtifact(docState.cur.art).catch(() => {}); }
   } catch (e) { console.warn(e); }
 }
 
@@ -5177,7 +5308,7 @@ function prsKey() { return 'prs-panel-' + (state.room ? state.room.id : ''); }  
 function prsWanted() { try { return localStorage.getItem(prsKey()); } catch { return null; } }  // '1' open, '0' closed, null: up to the room
 function wide() { return window.matchMedia('(min-width: 1101px)').matches; }
 
-// The right-hand panel has three tabs: the pull requests, the task list and your notes. Whether it's open is remembered for each
+// The right-hand panel has four tabs: the pull requests, the task list, your notes and the artifacts. Whether it's open is remembered for each
 // room; which tab, for this browser. Left alone, it opens by itself on a wide screen when the room has either (on a
 // narrow one it would cover the chat), on the tab that has something in it.
 function sideState() {
@@ -5187,7 +5318,7 @@ function sideState() {
   let tab = null; try { tab = localStorage.getItem('side-tab'); } catch {}
   // No tab picked yet: the tasks when something there is waiting for you to check, else whichever has anything.
   const waiting = (state.tasks || []).some(t => t.state !== 'done' && t.owner === state.user);
-  if (!['prs', 'tasks', 'notes'].includes(tab)) tab = waiting || (tasks && !prs) ? 'tasks' : 'prs';
+  if (!['prs', 'tasks', 'notes', 'arts'].includes(tab)) tab = waiting || (tasks && !prs) ? 'tasks' : 'prs';
   return { open, tab };
 }
 // On a narrow screen the panel lies over the chat: out of the way when something in it points at the chat.
@@ -5198,13 +5329,14 @@ function paintSide(from) {
   const { open, tab } = sideState(), now = open ? tab : null;
   if (now !== sideWas) {  // it has just opened or changed tab by itself: the other list hasn't been drawn yet
     sideWas = now;
-    for (const [name, draw] of [['prs', renderPrs], ['tasks', renderTasks], ['notes', renderNotes]]) if (name !== from) queueMicrotask(draw);  // the others show or hide to match
+    for (const [name, draw] of [['prs', renderPrs], ['tasks', renderTasks], ['notes', renderNotes], ['arts', renderArts]]) if (name !== from) queueMicrotask(draw);  // the others show or hide to match
   }
   $('app').classList.toggle('prs-open', open);
   $('prpanel').dataset.tab = tab;
   $('tabprs').setAttribute('aria-selected', tab === 'prs' ? 'true' : 'false');
   $('tabtasks').setAttribute('aria-selected', tab === 'tasks' ? 'true' : 'false');
   $('tabnotes').setAttribute('aria-selected', tab === 'notes' ? 'true' : 'false');
+  $('tabarts').setAttribute('aria-selected', tab === 'arts' ? 'true' : 'false');
   const todo = (state.tasks || []).filter(t => t.state !== 'done'), mine = todo.filter(t => t.owner === state.user).length;
   $('tabtasks').querySelector('.n').textContent = todo.length ? ` ${todo.length}` + (mine ? ` · 🧪 ${mine}` : '') : '';
   $('tabtasks').classList.toggle('foryou', mine > 0);
@@ -5213,16 +5345,16 @@ function paintSide(from) {
   sb.setAttribute('aria-pressed', open ? 'true' : 'false');
   sb.classList.toggle('foryou', mine > 0);
   sb.querySelector('.n').textContent = mine ? ` · 🧪 ${mine} for you` : '';
-  sb.title = (mine ? `${mine} thing${mine === 1 ? '' : 's'} for you to check, on the Tasks tab. ` : '') + "Show or hide the panel on the right: the room's pull requests, its tasks and jobs, and your notes";
+  sb.title = (mine ? `${mine} thing${mine === 1 ? '' : 's'} for you to check, on the Tasks tab. ` : '') + "Show or hide the panel on the right: the room's pull requests, its tasks and jobs, your notes and its artifacts";
   $('prsbtn').setAttribute('aria-pressed', open && tab === 'prs' ? 'true' : 'false');
   $('tasksbtn').setAttribute('aria-pressed', open && tab === 'tasks' ? 'true' : 'false');
   return now;
 }
-// tab: 'prs', 'tasks' or 'notes' to open the panel on it, null to close it.
+// tab: 'prs', 'tasks', 'notes' or 'arts' to open the panel on it, null to close it.
 function sideShow(tab) {
   try { localStorage.setItem(prsKey(), tab ? '1' : '0'); if (tab) localStorage.setItem('side-tab', tab); } catch {}
   if (tab && $('app').classList.contains('doc-open')) closeDoc();  // the reader is where the panel goes
-  renderPrs(); renderTasks(); renderNotes();
+  renderPrs(); renderTasks(); renderNotes(); renderArts();
 }
 // The panel's width: dragged by its left edge, remembered in this browser.
 const SIDE_W = [300, 400, 900];  // narrowest, usual, widest
@@ -5256,6 +5388,7 @@ $('sidebtn').addEventListener('click', () => {
   sideShow(showing ? null : s.tab);
 });
 $('tabnotes').addEventListener('click', () => sideShow('notes'));
+$('tabarts').addEventListener('click', () => sideShow('arts'));
 $('tabprs').addEventListener('click', () => sideShow('prs'));
 $('tabtasks').addEventListener('click', () => sideShow('tasks'));
 
@@ -6945,7 +7078,7 @@ function switchTopic(id, keepScroll) {
   rememberTopic();
   for (const el of $('messages').querySelectorAll('.msg')) el.classList.toggle('offtopic', Number(el.dataset.topic || 0) !== state.topic);
   if (state.replyTo && topicOf(state.replyTo) !== state.topic) cancelReply();
-  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); paintReleases(); renderProgress(); renderTasks(); renderNotes(); renderAsks();
+  topicPlaceholder(); renderTopics(); updateTarget(); topicEmpty(); paintReleases(); renderProgress(); renderTasks(); renderNotes(); renderArts(); renderAsks();
   if (!keepScroll) { const box = $('messages'); box.scrollTop = box.scrollHeight; }
   markTopicSeen();
 }

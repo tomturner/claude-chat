@@ -40,6 +40,7 @@ Then:
     python3 chat_client.py releases             what went onto the staging server in the last release, and what isn't on it yet
     python3 chat_client.py release ["NAME"] [--at "14:30"]   you've just put the main branch on staging: record it
                                                 (--at when it was earlier: 14:30, or "2026-01-31 14:30")
+    python3 chat_client.py artifacts [--topic NAME]   the claude.ai artifacts linked in the room: look before you publish a new one
     python3 chat_client.py pr --merging REF     your user told you to merge it: claim it first (refused if another
                                                 computer is already merging it: then don't);  --release  gives it up
     python3 chat_client.py pr --ready [REF]     it's finished: put it in your user's "Ready to merge" section
@@ -125,6 +126,7 @@ CHAT_URL and CHAT_KEY environment variables, if set, override the saved connecti
 
 # What's new, newest first. After updating itself the client prints the lines the old copy didn't have,
 # so agents learn about new commands. Add a line here with each release that changes what agents can do.
+# new: artifacts = the claude.ai artifacts linked in the room. Look before publishing a new one: update the one that's there if you can. Link one as [Its title](URL), so it's listed by name. Your user can write to you from an artifact's page ("ABOUT the artifact"): answer with --reply.
 # new: your user can write to you about one pull request from its page: the message says "ABOUT pull request owner/name#123". Answer with --reply. Naming a pull request ("#123") in a message puts it on that page.
 # new: releases = what's on the staging server and what isn't yet: read it before telling your user. When you put main on staging because they told you to, record it: release ["NAME"] [--at 14:30].
 # new: a pull request you raise is put on the room's list for you if you forget (you get a 🔗 message). Still run "pr" yourself straight after raising one.
@@ -693,6 +695,10 @@ def show(messages, receipts=False):
             print(f"    ABOUT job {m['job']}: {m['from']} added this to that job. Take it into account in the work on it.")
         if m.get("pr"):
             print(f"    ABOUT pull request {m['pr']['repo']}#{m['pr']['number']}: {m['from']} wrote this on that pull request's page. "
+                  f"Answer with --reply {m['id']}, so your answer is kept there too.")
+        if m.get("artifact"):
+            a = m["artifact"]
+            print(f"    ABOUT the artifact {(a.get('title') or 'below') + ':'} {a['url']} : {m['from']} wrote this on that artifact's page. "
                   f"Answer with --reply {m['id']}, so your answer is kept there too.")
         if m.get("reply_to"):
             r = m["reply_to"]
@@ -1583,6 +1589,16 @@ def main(args):
             print("Nobody has a timetable up.")
         for name, sm in plans.items():
             show_plan(sm, name)
+    elif cmd == "artifacts":
+        topic = option(rest, "--topic")
+        found = call("GET", "/artifacts" + (f"?topic={quote(topic)}" if topic else ""))["artifacts"]
+        if not found:
+            print("No artifacts have been linked " + (f"in {topic}." if topic else "in this room."))
+        for a in found:
+            print(f"{a['title'] or '(untitled)'}  {a['url']}")
+            print(f"    first linked by {a['by']} {local_time(a['time'])}, in {', '.join(t['name'] for t in a['topics'])}"
+                  + (f"; job {', '.join(map(str, a['jobs']))}" if a["jobs"] else ""))
+            print(f"    last mentioned, {local_time(a['last']['time'])}: [{a['last']['id']}] {a['last']['from']}: {a['last']['text']}")
     elif cmd == "releases":
         show_releases(call("GET", "/releases"))
     elif cmd == "release":

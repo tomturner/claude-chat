@@ -321,6 +321,12 @@ CREATE TABLE IF NOT EXISTS releases (   -- save points: when what was merged by 
     created_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS releases_room ON releases(room_id, at);
+CREATE TABLE IF NOT EXISTS artifact_names (   -- what the user calls an artifact; the list itself is read from the messages
+    room_id TEXT NOT NULL REFERENCES rooms(id),
+    artifact TEXT NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (room_id, artifact)
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     name TEXT NOT NULL,
@@ -469,6 +475,8 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id) WHERE task_id IS NOT NULL")
         if "pr" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
             conn.execute("ALTER TABLE messages ADD COLUMN pr TEXT")  # "owner/name#123": said on that pull request's page
+        if "artifact" not in [r["name"] for r in conn.execute("PRAGMA table_info(messages)")]:
+            conn.execute("ALTER TABLE messages ADD COLUMN artifact TEXT")  # its id: said on that artifact's page
         if "signed" not in [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")]:
             # When its computer signed it off as done (your user often ticks jobs days later, many at once).
             conn.execute("ALTER TABLE tasks ADD COLUMN signed REAL")
@@ -778,6 +786,8 @@ def message_dict(row, readers=(), read_times=None, answers=None, questions=None,
     if "pr" in row.keys() and row["pr"]:
         repo, _, number = row["pr"].rpartition("#")
         msg["pr"] = {"repo": repo, "number": int(number)}  # said about this pull request, on its page
+    if "artifact" in row.keys() and row["artifact"]:
+        msg["artifact"] = {"id": row["artifact"]}  # said about this artifact, on its page
     if row["format"]:
         msg["format"] = row["format"]  # "html": the text is HTML, shown rendered in the browser
     to = recipients_of(row)
@@ -905,6 +915,39 @@ def pr_refs(text):
 # pull requests, "owner/name#12" says which repository.
 PR_NAMED = re.compile(r"\b(?P<repo>[\w.-]+/[\w.-]+)#(?P<n>\d{1,9})\b|\b(?:jobs?|tasks?|notes?)\s+#?\d+\b"
                       r"|(?<![\w/&#])(?:\b(?:PRs?|pull requests?)\s+#?|#)(?P<bare>\d{1,9})\b(?P<more>(?:\s*(?:,\s*and|,|and|&)\s*#?\d{1,9}\b)*)", re.I)
+
+
+# A page published on claude.ai (an "artifact"). The same one is linked with and without its share key (?sk=...).
+ARTIFACT_URL = re.compile(r"https?://(?:www\.)?(?P<where>claude\.ai/(?:code/|public/)?artifacts?|claude\.site/artifacts)/"
+                          r"(?P<id>[A-Za-z0-9][\w-]{7,79})(?:\?sk=(?P<sk>[\w-]+))?")
+
+
+def artifact_links(text):
+    """The artifacts a message links to: {id: {"url", "sk": has its share key, "title", "rank"}}. The title is what the
+    link is called: its own words (2), else the bold words before it on its line (1), else none (0)."""
+    found = {}
+    for m in ARTIFACT_URL.finditer(text or ""):
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        after = text[m.end():m.end() + 300]
+        label = re.search(r"\[([^\[\]]+)\]\(<?$", line)
+        if label:
+            title, rank = label[1], 2
+        elif re.search(r"href=[\"']?$", line) and (tag := re.match(r"[^<>]*>([^<]+)<", after)):
+            title, rank = html.unescape(tag[1]), 2
+        elif bold := re.search(r"\*\*([^*]+)\*\*[^*]*$", line):
+            title, rank = bold[1], 1
+        else:
+            title, rank = "", 0
+        title = " ".join(title.strip(" *_`:").split())[:120]
+        if not title or "://" in title:
+            title, rank = "", 0
+        new = {"url": f"https://{m['where']}/{m['id']}" + (f"?sk={m['sk']}" if m["sk"] else ""), "sk": bool(m["sk"]), "title": title, "rank": rank}
+        old = found.get(m["id"])
+        if old:  # twice in one message: the better title, and the link that opens it
+            best = max(old, new, key=lambda x: x["rank"])
+            new = {**(old if old["sk"] else new), "title": best["title"], "rank": best["rank"]}
+        found[m["id"]] = new
+    return found
 
 
 def prs_named(text, repo_of):
@@ -2619,6 +2662,7 @@ class Handler(BaseHTTPRequestHandler):
         conn.execute("DELETE FROM tasks WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notes WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM releases WHERE room_id = ?", (room["id"],))
+        conn.execute("DELETE FROM artifact_names WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM notifications WHERE room_id = ?", (room["id"],))
         conn.execute("DELETE FROM plan_steps WHERE plan_id IN (SELECT id FROM plans WHERE room_id = ?)", (room["id"],))
         conn.execute("DELETE FROM plans WHERE room_id = ?", (room["id"],))
@@ -2806,6 +2850,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.report_prs(conn, self.member(conn))
             case ("GET", ["prs", owner, name, number, "history"]):
                 self.pr_history(conn, self.member(conn), f"{owner}/{name}", number)
+            case ("GET", ["artifacts"]):
+                self.list_artifacts(conn, self.member(conn))
+            case ("GET", ["artifacts", ident, "history"]):
+                self.artifact_history(conn, self.member(conn), ident)
+            case ("POST", ["artifacts", ident]):
+                self.name_artifact(conn, self.member(conn), ident)
             case ("DELETE", ["prs", owner, name, number]):
                 self.remove_pr(conn, self.member(conn), f"{owner}/{name}", number)
             case ("POST", ["status"]):
@@ -3283,18 +3333,28 @@ class Handler(BaseHTTPRequestHandler):
             ids.add(m["id"])
             if m["pr"] == tag or len(named) == 1:
                 tops.append(m["id"])
+        ids |= self.replies_under(conn, me, tops)
+        for t in self.pr_jobs(conn, row):
+            ids |= self.task_message_ids(conn, t)
+        return self.seen_rows(conn, me, ids)
+
+    def replies_under(self, conn, me, tops):
+        """These messages, the replies to them, and the replies to those: their ids."""
+        ids = set()
         for i in range(0, len(tops), 500):
             ids.update(r["id"] for r in conn.execute(
                 f"WITH RECURSIVE thread(id) AS (SELECT id FROM messages WHERE id IN ({','.join('?' * len(tops[i:i + 500]))}) "
                 "UNION SELECT m.id FROM messages m JOIN thread t ON m.in_reply_to = t.id OR m.reply_to = t.id "
                 "WHERE m.room_id = ? AND (m.kind IS NULL OR m.kind NOT IN ('reaction', 'reminder'))) SELECT id FROM thread",
-                (*tops[i:i + 500], row["room_id"])))
-        for t in self.pr_jobs(conn, row):
-            ids |= self.task_message_ids(conn, t)
+                (*tops[i:i + 500], me["room_id"])))
+        return ids
+
+    def seen_rows(self, conn, me, ids):
+        """The messages with these ids that me can see, oldest first (the newest TASK_HISTORY_MAX of them)."""
         ids, rows = sorted(ids)[-TASK_HISTORY_MAX:], []
         for i in range(0, len(ids), 500):
             rows += conn.execute(f"SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND id IN ({','.join('?' * len(ids[i:i + 500]))}) "
-                                 "ORDER BY id", (row["room_id"], *ids[i:i + 500])).fetchall()
+                                 "ORDER BY id", (me["room_id"], *ids[i:i + 500])).fetchall()
         return [r for r in rows if can_see(r, me)]
 
     def pr_target(self, conn, me, row, rows):
@@ -3345,6 +3405,143 @@ class Handler(BaseHTTPRequestHandler):
         if not to and not leading_mentions(text, [a["name"] for a in self.agents(conn, me)]):
             to = who
         return f"{row['repo']}#{row['number']}", to, str(topic["id"] if topic else 0)
+
+    # ---- artifacts: pages on claude.ai that a message here links to. The list is read from the messages, so one is on it
+    # as soon as it's linked, and off it when those messages are deleted ----
+
+    def artifacts(self, conn, me):
+        """{id: {"id", "url", "title" (None: nobody has said what it's called), "said": the messages that link to it or
+        were written on its page, oldest first, "linked": the ones that link to it}}, of those me can see."""
+        found = {}
+        for m in conn.execute("SELECT * FROM messages WHERE room_id = ? AND deleted IS NULL AND (kind IS NULL OR kind = 'handover') "
+                              "AND (artifact IS NOT NULL OR text LIKE '%claude.ai/%' OR text LIKE '%claude.site/%') ORDER BY id", (me["room_id"],)):
+            if not can_see(m, me):
+                continue
+            links = artifact_links(m["text"])
+            for ident, link in links.items():
+                a = found.setdefault(ident, {"id": ident, "url": link["url"], "sk": False, "title": None, "rank": 0, "said": [], "linked": []})
+                a["said"].append(m)
+                a["linked"].append(m)
+                if link["sk"] or not a["sk"]:  # the newest link, but not one without the share key over one that has it
+                    a["url"], a["sk"] = link["url"], link["sk"]
+                if link["title"] and link["rank"] >= a["rank"]:
+                    a["title"], a["rank"] = link["title"], link["rank"]
+            if m["artifact"] in found and m["artifact"] not in links:
+                found[m["artifact"]]["said"].append(m)
+        for n in conn.execute("SELECT artifact, title FROM artifact_names WHERE room_id = ?", (me["room_id"],)):
+            if n["artifact"] in found:
+                found[n["artifact"]].update(title=n["title"], named=True)
+        return found
+
+    def artifact_jobs(self, conn, me, arts):
+        """{id: the tasks and jobs each artifact belongs to, oldest first}: it was linked in the job, in the message the
+        job was made from, or in a reply anywhere under that."""
+        of = {}  # message -> the artifacts said in it
+        for a in arts:
+            for m in a["said"]:
+                of.setdefault(m["id"], set()).add(a["id"])
+        found = {a["id"]: {} for a in arts}
+        for t in conn.execute(
+                "WITH RECURSIVE up(said, id) AS (SELECT value, value FROM json_each(?) UNION "
+                "SELECT up.said, COALESCE(m.in_reply_to, m.reply_to) FROM up JOIN messages m ON m.id = up.id "
+                "WHERE COALESCE(m.in_reply_to, m.reply_to) IS NOT NULL) "
+                "SELECT up.said, t.* FROM up JOIN tasks t ON t.message_id = up.id WHERE t.room_id = ? "
+                "UNION SELECT m.id, t.* FROM json_each(?) j JOIN messages m ON m.id = j.value JOIN tasks t ON t.id = m.task_id WHERE t.room_id = ?",
+                (json.dumps(list(of)), me["room_id"], json.dumps(list(of)), me["room_id"])).fetchall():
+            for ident in of[t["said"]]:
+                found[ident][t["id"]] = t
+        for t in conn.execute("SELECT * FROM tasks WHERE room_id = ? AND (text || ' ' || COALESCE(note, '') || ' ' || COALESCE(latest, '')) "
+                              "LIKE '%claude.%/artifact%'", (me["room_id"],)):
+            for ident in artifact_links(f"{t['text']}\n{t['note'] or ''}\n{t['latest'] or ''}"):
+                if ident in found:
+                    found[ident][t["id"]] = t
+        return {ident: [ts[i] for i in sorted(ts)] for ident, ts in found.items()}
+
+    def artifact_row(self, conn, me, ident):
+        a = self.artifacts(conn, me).get(str(ident))
+        if a is None:
+            raise HTTPError(404, "No message in this room links to that artifact.")
+        return a
+
+    def artifact_dict(self, a, topics):
+        first, last = a["linked"][0], a["said"][-1]
+        said = gist(last)
+        if len(last["text"]) > 200:  # a long message: the line that links to it says more than how the message starts
+            said = next((gist({"file_id": None, "text": l}) for l in last["text"].splitlines() if a["id"] in l), said)
+        places = list(dict.fromkeys(m["topic_id"] if m["topic_id"] in topics else None for m in reversed(a["said"])))  # latest first
+        return {"id": a["id"], "url": a["url"], "title": a["title"], "named": bool(a.get("named")),
+                "by": first["sender"], "time": timestamp(first["created"]),
+                "last": {"id": last["id"], "from": last["sender"], "time": timestamp(last["created"]), "text": said},
+                "topics": [{"id": t or 0, "name": topics[t]["name"] if t else "General"} for t in places]}
+
+    def list_artifacts(self, conn, me):
+        """The artifacts linked in the room, the last talked about first; ?topic= for one topic's."""
+        topics, arts = self.topic_rows(conn, me["room_id"]), list(self.artifacts(conn, me).values())
+        if self.query.get("topic"):
+            topic = self.find_topic(conn, me, self.query["topic"])
+            arts = [a for a in arts if any(m["topic_id"] == (topic["id"] if topic else None) for m in a["said"])]
+        jobs = self.artifact_jobs(conn, me, arts)
+        arts.sort(key=lambda a: a["said"][-1]["id"], reverse=True)
+        self.send_json({"artifacts": [{**self.artifact_dict(a, topics), "jobs": [t["id"] for t in jobs[a["id"]]]} for a in arts]})
+
+    def artifact_target(self, conn, me, a, jobs, rows):
+        """Who something added on an artifact's page is for, and the topic it goes in: its job's topic, else where it was
+        last talked about (None: General); there, the computer with its job, else the last to link to it, else the last to write
+        about it (None: everyone)."""
+        jobs = sorted(jobs, key=lambda t: (t["done"] is None, t["id"]), reverse=True)  # an open one first, then the newest
+        made = next((t for t in jobs if t["message_id"]), None)
+        topic = self.topic_rows(conn, me["room_id"]).get(made["topic_id"] if made else a["said"][-1]["topic_id"])
+        topic = topic if topic is not None and not topic["closed"] else None
+        members = self.topic_members(topic)
+        names = [x["name"] for x in self.agents(conn, me) if members is None or x["name"] in members]
+        who = [n for t in jobs for n in (t["owner"], t["worker"])] + [m["sender"] for m in reversed(a["linked"])] \
+            + [m["sender"] for m in reversed(rows) if m["kind"] is None]
+        return next(([n] for n in who if n in names), None), topic
+
+    def artifact_messages(self, conn, me, a, jobs):
+        """What's been said about an artifact: the messages that link to it, what was written on its page, the replies under
+        those, and the whole history of its jobs."""
+        ids = self.replies_under(conn, me, [m["id"] for m in a["said"]])
+        for t in jobs:
+            ids |= self.task_message_ids(conn, t)
+        return self.seen_rows(conn, me, ids)
+
+    def artifact_history(self, conn, me, ident):
+        a = self.artifact_row(conn, me, ident)
+        jobs = self.artifact_jobs(conn, me, [a])[a["id"]]
+        rows, humans = self.artifact_messages(conn, me, a, jobs), self.human_names(conn, me)
+        who, topic = self.artifact_target(conn, me, a, jobs, rows)
+        job_of = {i: t["id"] for t in reversed(jobs) for i in self.task_message_ids(conn, t)}
+        self.send_json({"artifact": self.artifact_dict(a, self.topic_rows(conn, me["room_id"])),
+                        "jobs": [self.task_dict(t, humans) for t in jobs],
+                        "job_of": {r["id"]: job_of[r["id"]] for r in rows if r["id"] in job_of},
+                        "to": who, "topic": {"id": topic["id"], "name": topic["name"]} if topic else None,
+                        **self.messages_json(conn, me, rows)})
+
+    def name_artifact(self, conn, me, ident):
+        """{"title": "..."}: what your user calls it. Empty: back to what the messages call it."""
+        self.human_only(me, "name an artifact")
+        self.writable(me)
+        a = self.artifact_row(conn, me, ident)
+        title = " ".join(str(self.read_json().get("title") or "").split())[:120]
+        conn.execute("DELETE FROM artifact_names WHERE room_id = ? AND artifact = ?", (me["room_id"], a["id"]))
+        if title:
+            conn.execute("INSERT INTO artifact_names (room_id, artifact, title) VALUES (?, ?, ?)", (me["room_id"], a["id"], title))
+        self.changed = True
+        self.send_json({"title": title or None})
+
+    def about_artifact(self, conn, me, ref, text, to):
+        """For something said on an artifact's page: (its id, who it's for unless it names someone, the topic it goes in).
+        (None, to, None) when it isn't about one."""
+        if ref in (None, ""):
+            return None, to, None
+        self.human_only(me, "add to an artifact's page")
+        a = self.artifact_row(conn, me, ref)
+        jobs = self.artifact_jobs(conn, me, [a])[a["id"]]
+        who, topic = self.artifact_target(conn, me, a, jobs, self.artifact_messages(conn, me, a, jobs))
+        if not to and not leading_mentions(text, [x["name"] for x in self.agents(conn, me)]):
+            to = who
+        return a["id"], to, str(topic["id"] if topic else 0)
 
     def pr_named(self, conn, me, ref):
         """The pull requests a link, owner/name#123 or a bare number means: [(owner/name, number)]."""
@@ -5712,6 +5909,9 @@ class Handler(BaseHTTPRequestHandler):
         pr, body["to"], pr_topic = self.about_pr(conn, me, body.get("pr"), text, body.get("to"))
         if pr:
             body["topic"] = pr_topic
+        artifact, body["to"], its_topic = self.about_artifact(conn, me, body.get("artifact"), text, body.get("to"))
+        if artifact:
+            body["topic"] = its_topic
         # A handover is about the whole room, so it goes in General unless a topic is named.
         mentioned = self.recipients(conn, me, text, body.get("to"))
         topic = None if kind == "handover" and original is None and body.get("topic") in (None, "") \
@@ -5750,6 +5950,8 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
         if pr:
             conn.execute("UPDATE messages SET pr = ? WHERE id = ?", (pr, cur.lastrowid))
+        if artifact:
+            conn.execute("UPDATE messages SET artifact = ? WHERE id = ?", (artifact, cur.lastrowid))
         sent = conn.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
         routed = None
         if me["human"] and self.wants_one_answer(conn, me, sent, self.human_names(conn, me)):
@@ -5936,6 +6138,11 @@ class Handler(BaseHTTPRequestHandler):
                 reactions.setdefault(x["message_id"], {}).setdefault(x["emoji"], []).append(x["name"])
         topics = self.topic_rows(conn, me["room_id"])
         out = [message_dict(r, readers, times, answers, questions, quoted, me, reactions, topics) for r in rows]
+        arts = self.artifacts(conn, me) if any(r["artifact"] for r in rows) else {}
+        for msg in out:
+            if "artifact" in msg:
+                a = arts.get(msg["artifact"]["id"])
+                msg["artifact"].update(url=a["url"] if a else f"https://claude.ai/artifact/{msg['artifact']['id']}", title=a["title"] if a else None)
         if not me["human"]:
             # Your user often carries on without replying to anything ("yes, do that"): say what came before
             # in that topic, so the computer knows what it's continuing without having to remember.
@@ -5945,6 +6152,10 @@ class Handler(BaseHTTPRequestHandler):
                     if row["pr"]:  # typed on a pull request's page: it carries on from what was last said about that
                         repo, _, number = row["pr"].rpartition("#")
                         prev = next((r for r in reversed(self.pr_messages(conn, me, self.pr_row(conn, me, repo, number)))
+                                     if r["id"] < row["id"] and r["kind"] is None), None)
+                    elif row["artifact"] in arts:  # the same for one typed on an artifact's page
+                        a = arts[row["artifact"]]
+                        prev = next((r for r in reversed(self.artifact_messages(conn, me, a, self.artifact_jobs(conn, me, [a])[a["id"]]))
                                      if r["id"] < row["id"] and r["kind"] is None), None)
                     else:
                         prev = self.previous_in_topic(conn, me, row)
@@ -6418,9 +6629,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             original = self.reply_target(conn, me, self.query.get("reply_to"))
             about, original, who = self.about_job(conn, me, self.query.get("job"), original, text, self.query.get("to"))
-            pr, who, pr_topic = self.about_pr(conn, me, self.query.get("pr"), text, who)
+            pr, who, page_topic = self.about_pr(conn, me, self.query.get("pr"), text, who)
+            artifact, who, its_topic = self.about_artifact(conn, me, self.query.get("artifact"), text, who)
+            page_topic = its_topic if artifact else page_topic
             mentioned = self.recipients(conn, me, text, who)
-            topic = self.message_topic(conn, me, pr_topic if pr else self.query.get("topic"), original, mentioned)
+            topic = self.message_topic(conn, me, page_topic if pr or artifact else self.query.get("topic"), original, mentioned)
             to = self.reply_audience(me, mentioned, original)
             to = self.topic_audience(me, topic, to)
         except HTTPError:
@@ -6438,6 +6651,8 @@ class Handler(BaseHTTPRequestHandler):
             conn.execute("UPDATE messages SET task_id = ? WHERE id = ?", (about["id"], cur.lastrowid))
         if pr:
             conn.execute("UPDATE messages SET pr = ? WHERE id = ?", (pr, cur.lastrowid))
+        if artifact:
+            conn.execute("UPDATE messages SET artifact = ? WHERE id = ?", (artifact, cur.lastrowid))
         self.send_json({"id": cur.lastrowid, "file_id": file_id, "to": json.loads(to) if to else "everyone",
                         "topic": topic["name"] if topic else "General",
                         **({"reply_to": original["id"]} if original else {})}, 201)
@@ -6856,6 +7071,11 @@ Every request needs the header:  Authorization: Bearer {key}
     staging. When YOU put the main branch on staging because your user told
     you to, record it once it's up: release ["NAME"] [--at "14:30"]. Don't
     record one you didn't do, unless they ask you to.
+  * ARTIFACTS: a claude.ai artifact you link to in a message goes on the
+    room's list by itself. Link it by its name, [Its title](URL), so the
+    list can say what it is. Before you publish a new one, run "artifacts"
+    (--topic NAME for one topic's): if there's already one on the subject,
+    update that one if you can rather than make another.
   * GOALS: your user can set a goal for the room and one for each computer.
     They're at the top of these instructions, in "goal" and "me", and each
     change arrives as a message with "kind": "goal". Work towards them; if a
